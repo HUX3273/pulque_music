@@ -86,7 +86,37 @@ async function adaptiveForeground(logoBuf, size) {
 }
 
 async function adaptiveBackground(srcPath, size) {
-  return sharp(srcPath).resize(size, size).png().toBuffer()
+  const { data, info } = await sharp(srcPath).raw().toBuffer({ resolveWithObject: true })
+  const ch = info.channels
+  const patch = 24
+  const avg = (x0, y0) => {
+    let r = 0, g = 0, b = 0, n = 0
+    for (let y = y0; y < Math.min(info.height, y0 + patch); y++) {
+      for (let x = x0; x < Math.min(info.width, x0 + patch); x++) {
+        const i = (y * info.width + x) * ch
+        r += data[i]; g += data[i + 1]; b += data[i + 2]; n++
+      }
+    }
+    return [r / n, g / n, b / n]
+  }
+  const tl = avg(0, 0)
+  const tr = avg(info.width - patch, 0)
+  const bl = avg(0, info.height - patch)
+  const br = avg(info.width - patch, info.height - patch)
+  const buf = Buffer.alloc(size * size * 3)
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1)
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1)
+      const o = (y * size + x) * 3
+      for (let c = 0; c < 3; c++) {
+        const top = tl[c] * (1 - u) + tr[c] * u
+        const bottom = bl[c] * (1 - u) + br[c] * u
+        buf[o + c] = Math.round(top * (1 - v) + bottom * v)
+      }
+    }
+  }
+  return sharp(buf, { raw: { width: size, height: size, channels: 3 } }).png().toBuffer()
 }
 
 // Windows / Electron icons (rounded corners to match the desktop icon style)

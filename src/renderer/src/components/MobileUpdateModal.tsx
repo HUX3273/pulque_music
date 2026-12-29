@@ -15,7 +15,7 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
   const [loading, setLoading] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [error, setError] = useState('')
-  const [currentVersion, setCurrentVersion] = useState('1.3.1')
+  const [currentVersion, setCurrentVersion] = useState('1.3.2')
   const [downloading, setDownloading] = useState(false)
   const [downloadedPath, setDownloadedPath] = useState('')
   const [installError, setInstallError] = useState('')

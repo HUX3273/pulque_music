@@ -159,15 +159,15 @@
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.3.1-setup.exe`：安装版，支持选择安装目录、创建桌面与开始菜单快捷方式（快捷方式名「谱雀」）。
-- `Pulque-Music-1.3.1-portable.exe`：便携版，无需安装，双击即可运行。
+- `Pulque-Music-1.3.2-setup.exe`：安装版，支持选择安装目录、创建桌面与开始菜单快捷方式（快捷方式名「谱雀」）。
+- `Pulque-Music-1.3.2-portable.exe`：便携版，无需安装，双击即可运行。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.3.1-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.3.2-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。
