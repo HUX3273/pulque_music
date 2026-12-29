@@ -23,7 +23,7 @@ export function ArtistPage({ id, title }: { id: string; title?: string }) {
     setLoading(true)
     setError('')
     try {
-      const res = await window.puque.api.artist(id)
+      const res = await window.pulque.api.artist(id)
       setData(res)
     } catch (err) {
       setError(safeError(err))

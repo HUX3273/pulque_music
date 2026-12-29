@@ -94,8 +94,8 @@ export function MobileFullPlayer() {
 
   useEffect(() => {
     const onOpenQueue = () => setSheet('queue')
-    window.addEventListener('puque:open-queue', onOpenQueue)
-    return () => window.removeEventListener('puque:open-queue', onOpenQueue)
+    window.addEventListener('pulque:open-queue', onOpenQueue)
+    return () => window.removeEventListener('pulque:open-queue', onOpenQueue)
   }, [])
 
   useEffect(() => {

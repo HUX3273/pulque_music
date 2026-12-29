@@ -130,7 +130,7 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
       icon: <FolderOpen size={16} />,
       onClick: () => {
         if (options.onReveal) options.onReveal()
-        else if (track.filePath) window.puque.local.reveal(track.filePath)
+        else if (track.filePath) window.pulque.local.reveal(track.filePath)
       }
     })
     if (track.filePath) {
@@ -146,7 +146,7 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
             `确定永久删除本地文件「${track.name}」吗？\n文件将从磁盘删除，无法恢复；同时会移除同名 .lrc 歌词文件。`
           )
           if (!ok) return
-          window.puque.local
+          window.pulque.local
             .deleteFiles([filePath])
             .then(async (res) => {
               if (res.needPermission) {

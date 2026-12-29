@@ -1,7 +1,7 @@
 import { Preferences } from '@capacitor/preferences'
 import type { DownloadQuality, DownloadTask, PlayUrlResult, Track } from '@shared/types'
 import { mobileApi } from './api'
-import { PuqueNative, type NativeDownloadInfo } from './native'
+import { PulqueNative, type NativeDownloadInfo } from './native'
 
 interface MobileTask extends DownloadTask {
   nativeId?: number
@@ -157,7 +157,7 @@ async function reconcile(): Promise<void> {
   }
   let result: { items: NativeDownloadInfo[] }
   try {
-    result = await PuqueNative.queryDownloads()
+    result = await PulqueNative.queryDownloads()
   } catch {
     return
   }
@@ -225,7 +225,7 @@ async function reconcile(): Promise<void> {
         task.retriedFresh = true
         const oldNativeId = task.nativeId
         task.nativeId = undefined
-        if (oldNativeId) PuqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
+        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
         task.status = 'resolving'
         task.error = undefined
         task.progress = 0
@@ -259,9 +259,9 @@ async function runTask(task: MobileTask): Promise<void> {
     const headers: Record<string, string> = {
       Referer: task.track.source === 'joox' ? 'https://www.joox.com/' : 'https://music.163.com/'
     }
-    const enqueued = await PuqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
+    const enqueued = await PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
     if (task.status !== 'resolving') {
-      PuqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
+      PulqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
       return
     }
     task.nativeId = enqueued.id
@@ -347,7 +347,7 @@ export const mobileDownloads = {
     const task = tasks.find((t) => t.id === id)
     if (!task) return
     if (task.nativeId) {
-      await PuqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
+      await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
       task.nativeId = undefined
     }
     task.status = 'paused'
@@ -383,7 +383,7 @@ export const mobileDownloads = {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (!task) return
-    if (task.nativeId) await PuqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
+    if (task.nativeId) await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
     tasks = tasks.filter((t) => t.id !== id)
     emit()
     schedulePersist()
@@ -394,9 +394,9 @@ export const mobileDownloads = {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (!task) return
-    if (task.nativeId) await PuqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
+    if (task.nativeId) await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
     if (deleteFile) {
-      await PuqueNative.deleteFile({ path: task.filePath, uri: task.localUri }).catch(() => undefined)
+      await PulqueNative.deleteFile({ path: task.filePath, uri: task.localUri }).catch(() => undefined)
     }
     tasks = tasks.filter((t) => t.id !== id)
     emit()
@@ -415,9 +415,9 @@ export const mobileDownloads = {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (task && (task.localUri || task.filePath)) {
-      await PuqueNative.openDownloadedFile({ uri: task.localUri, path: task.filePath, mime: mimeFromName(task.fileName || '') }).catch(() => undefined)
+      await PulqueNative.openDownloadedFile({ uri: task.localUri, path: task.filePath, mime: mimeFromName(task.fileName || '') }).catch(() => undefined)
     } else {
-      await PuqueNative.openFolder({ path: 'Music/谱雀音乐' }).catch(() => undefined)
+      await PulqueNative.openFolder({ path: 'Music/谱雀音乐' }).catch(() => undefined)
     }
   },
 
@@ -425,7 +425,7 @@ export const mobileDownloads = {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (task && (task.localUri || task.filePath)) {
-      await PuqueNative.openDownloadedFile({ uri: task.localUri, path: task.filePath, mime: mimeFromName(task.fileName || '') }).catch(() => undefined)
+      await PulqueNative.openDownloadedFile({ uri: task.localUri, path: task.filePath, mime: mimeFromName(task.fileName || '') }).catch(() => undefined)
     }
   },
 

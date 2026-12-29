@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
-import type { PuqueApi } from '../../preload'
+import type { PulqueApi } from '../../preload'
 
 declare global {
   interface Window {
-    puque: PuqueApi
+    pulque: PulqueApi
   }
 }
 

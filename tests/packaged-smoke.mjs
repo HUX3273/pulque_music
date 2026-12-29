@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { _electron as electron } from 'playwright-core'
 
 const root = path.resolve(import.meta.dirname, '..')
-const exe = path.join(root, 'release', 'win-unpacked', 'PuqueMusic.exe')
+const exe = path.join(root, 'release', 'win-unpacked', 'PulqueMusic.exe')
 const userData = path.join(root, '.cache', 'test-user-data', 'packaged')
 fs.rmSync(userData, { recursive: true, force: true })
 fs.mkdirSync(userData, { recursive: true })

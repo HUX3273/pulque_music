@@ -23,7 +23,7 @@ export function AlbumPage({ id, title }: { id: string; title?: string }) {
     setLoading(true)
     setError('')
     try {
-      const res = await window.puque.api.album(id)
+      const res = await window.pulque.api.album(id)
       setData(res)
     } catch (err) {
       setError(safeError(err))

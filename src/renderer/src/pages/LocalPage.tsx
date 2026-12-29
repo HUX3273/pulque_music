@@ -75,7 +75,7 @@ export function LocalPage() {
     setScanning(true)
     setProgress({ current: 0, total: 0, file: '' })
     try {
-      const res = await window.puque.local.scan(mobile ? [] : folders, mobile ? [] : files)
+      const res = await window.pulque.local.scan(mobile ? [] : folders, mobile ? [] : files)
       setLocalTracks(res.tracks, Date.now())
       toast.success(
         '扫描完成',
@@ -93,14 +93,14 @@ export function LocalPage() {
   runScanRef.current = runScan
 
   useEffect(() => {
-    const off = window.puque.local.onProgress((p) => setProgress(p))
+    const off = window.pulque.local.onProgress((p) => setProgress(p))
     const onRescan = () => {
       runScanRef.current().catch(() => undefined)
     }
-    window.addEventListener('puque:rescan-local', onRescan)
+    window.addEventListener('pulque:rescan-local', onRescan)
     return () => {
       off()
-      window.removeEventListener('puque:rescan-local', onRescan)
+      window.removeEventListener('pulque:rescan-local', onRescan)
     }
   }, [])
 
@@ -113,7 +113,7 @@ export function LocalPage() {
   }, [lastScanAt])
 
   const addFolder = async () => {
-    const dirs = await window.puque.local.addFolderDialog()
+    const dirs = await window.pulque.local.addFolderDialog()
     if (!dirs.length) return
     dirs.forEach((d) => addLocalFolder(d))
     const next = Array.from(new Set([...allFoldersRef.current, ...dirs]))
@@ -121,7 +121,7 @@ export function LocalPage() {
   }
 
   const addFiles = async () => {
-    const files = await window.puque.local.addFilesDialog()
+    const files = await window.pulque.local.addFilesDialog()
     if (!files.length) return
     addLocalFiles(files)
     const nextFiles = Array.from(new Set([...localFilesRef.current, ...files]))
@@ -187,7 +187,7 @@ export function LocalPage() {
     if (!ok) return
     try {
       const paths = selectedTracks.map((t) => t.filePath).filter(Boolean) as string[]
-      const res = await window.puque.local.deleteFiles(paths)
+      const res = await window.pulque.local.deleteFiles(paths)
       if (res.needPermission) {
         toast.warning('需要授予「所有文件访问权限」', '请在系统设置中开启后重试删除')
         return

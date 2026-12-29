@@ -48,7 +48,7 @@ export function PlaylistPage({ id, kind, title, cover }: PlaylistPageProps) {
     setLoading(true)
     setError('')
     try {
-      const pl = await window.puque.api.playlist(id)
+      const pl = await window.pulque.api.playlist(id)
       setData(pl)
     } catch (err) {
       setError(safeError(err))

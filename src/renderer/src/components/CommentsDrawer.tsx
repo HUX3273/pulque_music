@@ -72,7 +72,7 @@ export function CommentsDrawer() {
     }
     try {
       const offset = reset ? 0 : comments.length
-      const res = await window.puque.api.comments(target.id, 20, offset)
+      const res = await window.pulque.api.comments(target.id, 20, offset)
       if (reqId !== requestRef.current) return
       if (reset) {
         setHot(res.hot || [])

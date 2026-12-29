@@ -11,9 +11,9 @@ import './styles/index.css'
 async function boot(): Promise<void> {
   try {
     const [settingsData, libraryData, playerData] = await Promise.all([
-      window.puque.store.get('settings'),
-      window.puque.store.get('library'),
-      window.puque.store.get('player')
+      window.pulque.store.get('settings'),
+      window.pulque.store.get('library'),
+      window.pulque.store.get('player')
     ])
     useSettingsStore.getState().hydrate(settingsData)
     applyAppearance(useSettingsStore.getState().settings)

@@ -21,13 +21,13 @@ function DesktopLyric() {
   const [state, setState] = useState<DesktopLyricPayload>(DEFAULT_STATE)
 
   useEffect(() => {
-    window.puque.lyrics
+    window.pulque.lyrics
       .getState()
       .then((s) => {
         if (s) setState(s)
       })
       .catch(() => undefined)
-    return window.puque.lyrics.onState((payload) => {
+    return window.pulque.lyrics.onState((payload) => {
       if (payload) setState(payload)
     })
   }, [])
@@ -44,7 +44,7 @@ function DesktopLyric() {
         <button
           type="button"
           className="dl-tool-btn"
-          onClick={() => window.puque.lyrics.setLocked(!state.locked)}
+          onClick={() => window.pulque.lyrics.setLocked(!state.locked)}
           title={state.locked ? '解锁桌面歌词' : '锁定桌面歌词（鼠标穿透）'}
           aria-label={state.locked ? '解锁桌面歌词' : '锁定桌面歌词'}
         >
@@ -53,7 +53,7 @@ function DesktopLyric() {
         <button
           type="button"
           className="dl-tool-btn"
-          onClick={() => window.puque.lyrics.close()}
+          onClick={() => window.pulque.lyrics.close()}
           title="关闭桌面歌词"
           aria-label="关闭桌面歌词"
         >

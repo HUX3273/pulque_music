@@ -42,7 +42,7 @@ function persist(settings: Settings): void {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = setTimeout(() => {
     persistTimer = null
-    window.puque.store.set('settings', settings).catch(() => undefined)
+    window.pulque.store.set('settings', settings).catch(() => undefined)
   }, 120)
 }
 

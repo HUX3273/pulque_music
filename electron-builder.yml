@@ -1,6 +1,6 @@
-appId: com.puque.music
+appId: com.pulque.music
 productName: 谱雀
-copyright: Copyright © 2026 Puque Music
+copyright: Copyright © 2026 Pulque Music
 directories:
   output: release
   buildResources: resources
@@ -14,7 +14,7 @@ electronDist: node_modules/electron/dist
 compression: normal
 win:
   icon: resources/icon.ico
-  executableName: PuqueMusic
+  executableName: PulqueMusic
   requestedExecutionLevel: asInvoker
   target:
     - target: nsis
@@ -36,7 +36,7 @@ nsis:
   installerHeaderIcon: resources/icon.ico
   runAfterFinish: true
   deleteAppDataOnUninstall: false
-  artifactName: Puque-Music-${version}-setup.${ext}
+  artifactName: Pulque-Music-${version}-setup.${ext}
 portable:
-  artifactName: Puque-Music-${version}-portable.${ext}
-  unpackDirName: PuqueMusic
+  artifactName: Pulque-Music-${version}-portable.${ext}
+  unpackDirName: PulqueMusic

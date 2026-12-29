@@ -112,7 +112,7 @@ export function SearchPage() {
       setTotal(undefined)
     }
     try {
-      const res = await window.puque.api.search(keyword, src, pageNo, 20)
+      const res = await window.pulque.api.search(keyword, src, pageNo, 20)
       if (reqId !== requestRef.current) return
       if (append) {
         setResults((prev) => {
@@ -157,8 +157,8 @@ export function SearchPage() {
       inputRef.current?.focus()
       inputRef.current?.select()
     }
-    window.addEventListener('puque:focus-search', focus)
-    return () => window.removeEventListener('puque:focus-search', focus)
+    window.addEventListener('pulque:focus-search', focus)
+    return () => window.removeEventListener('pulque:focus-search', focus)
   }, [])
 
   const cancelSuggest = () => {
@@ -195,7 +195,7 @@ export function SearchPage() {
     }
     suggestTimer.current = window.setTimeout(async () => {
       try {
-        const list = await window.puque.api.suggest(value.trim())
+        const list = await window.pulque.api.suggest(value.trim())
         if (reqId !== suggestReqRef.current) return
         setSuggestions(list || [])
         setShowSuggest(Boolean(list && list.length))

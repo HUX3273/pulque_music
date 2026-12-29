@@ -44,7 +44,7 @@ export function HomePage() {
     setLoading(!homeCache)
     setError('')
     try {
-      const d = await window.puque.api.home(force)
+      const d = await window.pulque.api.home(force)
       homeCache = d
       setData(d)
       setSlide(0)
@@ -71,7 +71,7 @@ export function HomePage() {
 
   const playOnlinePlaylist = async (id: string, title?: string) => {
     try {
-      const pl = await window.puque.api.playlist(id)
+      const pl = await window.pulque.api.playlist(id)
       if (!pl.tracks?.length) {
         toast.info('歌单暂无歌曲', pl.name)
         return

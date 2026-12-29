@@ -18,7 +18,7 @@ export function MobileHeader() {
 
   const openSearch = () => {
     if (page.name !== 'search') navigate({ name: 'search' })
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:focus-search')), 60)
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:focus-search')), 60)
   }
 
   return (

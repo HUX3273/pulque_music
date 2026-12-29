@@ -47,8 +47,8 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-@CapacitorPlugin(name = "PuqueNative")
-public class PuqueNativePlugin extends Plugin {
+@CapacitorPlugin(name = "PulqueNative")
+public class PulqueNativePlugin extends Plugin {
 
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -562,7 +562,7 @@ public class PuqueNativePlugin extends Plugin {
     public void downloadUpdateApk(PluginCall call) {
         try {
             String url = call.getString("url");
-            String fileName = sanitizeFileName(call.getString("fileName", "puque-update.apk"));
+            String fileName = sanitizeFileName(call.getString("fileName", "pulque-update.apk"));
             if (url == null || url.isEmpty()) {
                 call.reject("更新地址为空");
                 return;

@@ -13,9 +13,9 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
-        <item name="android:windowBackground">@color/puque_bg</item>
-        <item name="android:statusBarColor">@color/puque_bg</item>
-        <item name="android:navigationBarColor">@color/puque_bg</item>
+        <item name="android:windowBackground">@color/pulque_bg</item>
+        <item name="android:statusBarColor">@color/pulque_bg</item>
+        <item name="android:navigationBarColor">@color/pulque_bg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>

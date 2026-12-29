@@ -28,7 +28,7 @@ export interface NativeAudioItem {
   dateAdded?: number
 }
 
-export interface PuqueNativePlugin {
+export interface PulqueNativePlugin {
   enqueueDownload(options: {
     url: string
     fileName: string
@@ -61,4 +61,4 @@ export interface PuqueNativePlugin {
   }): Promise<{ status: number; text: string }>
 }
 
-export const PuqueNative = registerPlugin<PuqueNativePlugin>('PuqueNative')
+export const PulqueNative = registerPlugin<PulqueNativePlugin>('PulqueNative')

@@ -59,7 +59,7 @@ export function PlaylistSquarePage() {
     }
     try {
       const offset = reset ? 0 : playlists.length
-      const res = await window.puque.api.playlistSquare(cat, order, 24, offset)
+      const res = await window.pulque.api.playlistSquare(cat, order, 24, offset)
       if (reqId !== requestRef.current) return
       if (reset) setPlaylists(res.playlists)
       else {
@@ -88,7 +88,7 @@ export function PlaylistSquarePage() {
 
   const playPlaylist = async (pl: OnlinePlaylist) => {
     try {
-      const detail = await window.puque.api.playlist(pl.id)
+      const detail = await window.pulque.api.playlist(pl.id)
       if (!detail.tracks?.length) {
         toast.info('歌单暂无歌曲', detail.name)
         return

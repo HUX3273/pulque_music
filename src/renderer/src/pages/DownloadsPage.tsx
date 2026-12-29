@@ -167,7 +167,7 @@ export function DownloadsPage() {
 
   const changeDir = async () => {
     try {
-      const dir = await window.puque.settings.chooseDownloadDir()
+      const dir = await window.pulque.settings.chooseDownloadDir()
       if (dir) {
         updateSettings({ downloadDir: dir })
         toast.success('下载目录已更新', dir)
@@ -247,7 +247,7 @@ export function DownloadsPage() {
               批量管理
             </button>
           )}
-          <button type="button" className="btn btn-secondary" onClick={() => window.puque.app.openPath(settings.downloadDir)}>
+          <button type="button" className="btn btn-secondary" onClick={() => window.pulque.app.openPath(settings.downloadDir)}>
             <FolderOpen size={16} />
             打开下载目录
           </button>

@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import type { LocalScanProgress, LocalScanResult, Track } from '@shared/types'
-import { PuqueNative } from './native'
+import { PulqueNative } from './native'
 import { normalizeLocalTrackMeta } from '@/lib/localSync'
 
 const progressListeners = new Set<(p: LocalScanProgress) => void>()
@@ -44,7 +44,7 @@ export const mobileLocal = {
   async scan(_folders: string[], _files: string[]): Promise<LocalScanResult> {
     const started = Date.now()
     emitProgress({ current: 0, total: 0, file: '正在扫描手机中的音乐…' })
-    const res = await PuqueNative.scanAudio()
+    const res = await PulqueNative.scanAudio()
     const items = res.items || []
     const tracks: Track[] = []
     let skipped = 0
@@ -96,7 +96,7 @@ export const mobileLocal = {
     if (!filePath) return ''
     const lrcPath = filePath.replace(/\.[^./]+$/, '.lrc')
     try {
-      const res = await PuqueNative.readTextFile({ path: lrcPath })
+      const res = await PulqueNative.readTextFile({ path: lrcPath })
       return res.text || ''
     } catch {
       return ''
@@ -109,7 +109,7 @@ export const mobileLocal = {
 
   async reveal(filePath: string): Promise<void> {
     if (!filePath) return
-    await PuqueNative.openFileByPath({ path: filePath }).catch(() => undefined)
+    await PulqueNative.openFileByPath({ path: filePath }).catch(() => undefined)
   },
 
   onProgress(cb: (p: LocalScanProgress) => void): () => void {

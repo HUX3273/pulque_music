@@ -243,10 +243,10 @@ export async function matchOnlineTrack(localTrack: Track): Promise<Track | null>
   const keyword = [localTrack.name, ...(localTrack.artist || [])].filter(Boolean).join(' ').trim()
   if (!keyword) return null
   try {
-    const res = await window.puque.api.search(keyword, 'netease', 1, 8)
+    const res = await window.pulque.api.search(keyword, 'netease', 1, 8)
     let best = pickBestOnlineMatch(localTrack, res?.items || [])
     if (!best) {
-      const joox = await window.puque.api.search(keyword, 'joox', 1, 6).catch(() => null)
+      const joox = await window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null)
       best = pickBestOnlineMatch(localTrack, joox?.items || [])
     }
     onlineMatchCache.set(key, best)

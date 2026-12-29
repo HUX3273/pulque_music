@@ -203,7 +203,7 @@ export function PlaylistsPage() {
     if (importing) return
     setImporting(true)
     try {
-      const pl = await window.puque.api.playlist(id)
+      const pl = await window.pulque.api.playlist(id)
       const newId = importPlaylist(pl)
       setImportOpen(false)
       setImportInput('')

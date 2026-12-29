@@ -53,7 +53,7 @@ export function MobileMiniPlayer() {
           onClick={(e) => {
             e.stopPropagation()
             setFullPlayerOpen(true)
-            window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:open-queue')), 80)
+            window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:open-queue')), 80)
           }}
           aria-label="播放队列"
         >

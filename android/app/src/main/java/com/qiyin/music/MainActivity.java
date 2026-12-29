@@ -11,7 +11,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(PuqueNativePlugin.class);
+        registerPlugin(PulqueNativePlugin.class);
         super.onCreate(savedInstanceState);
         requestRuntimePermissions();
     }

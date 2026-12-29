@@ -28,11 +28,11 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
     setDownloadedPath('')
     setInstallError('')
     try {
-      const appInfo: any = await window.puque.app.info()
+      const appInfo: any = await window.pulque.app.info()
       const version = String(appInfo?.version || '1.2.0')
       setCurrentVersion(version)
       const currentCode = Number(appInfo?.versionCode || 3)
-      const result = await window.puque.update.check(currentCode)
+      const result = await window.pulque.update.check(currentCode)
       setInfo(result)
     } catch (err: any) {
       setError(String(err?.message || err || '检查更新失败'))
@@ -50,7 +50,7 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
     setInstalling(true)
     setInstallError('')
     try {
-      await window.puque.update.install(path)
+      await window.pulque.update.install(path)
     } catch (err: any) {
       setInstallError(String(err?.message || err || '打开安装器失败'))
     } finally {
@@ -64,7 +64,7 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
     setError('')
     setInstallError('')
     try {
-      const res = await window.puque.update.download(info)
+      const res = await window.pulque.update.download(info)
       setDownloadedPath(res.path)
       await install(res.path)
     } catch (err: any) {

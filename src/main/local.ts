@@ -171,14 +171,14 @@ export class LocalLibrary {
           await fs.promises.writeFile(coverFile, Buffer.from(picture.data))
         }
         coverCachePath = coverFile
-        pic = `puque://cover/${b64url(coverFile)}`
+        pic = `pulque://cover/${b64url(coverFile)}`
       } catch {
         pic = null
       }
     }
     if (!pic) {
       const sidecar = this.findSidecarCover(filePath)
-      if (sidecar) pic = `puque://cover/${b64url(sidecar)}`
+      if (sidecar) pic = `pulque://cover/${b64url(sidecar)}`
     }
 
     const ext = path.extname(filePath).toLowerCase()

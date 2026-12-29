@@ -64,7 +64,7 @@ export function NowPlayingPanel() {
       return
     }
     let alive = true
-    extractPalette(currentTrack.pic, currentTrack.name || 'puque').then((p) => {
+    extractPalette(currentTrack.pic, currentTrack.name || 'pulque').then((p) => {
       if (alive) setPalette(p)
     })
     return () => {
@@ -407,7 +407,7 @@ export function NowPlayingPanel() {
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => window.puque.local.reveal(currentTrack.filePath!)}
+                      onClick={() => window.pulque.local.reveal(currentTrack.filePath!)}
                     >
                       <FolderOpen size={15} />
                       在文件夹中显示

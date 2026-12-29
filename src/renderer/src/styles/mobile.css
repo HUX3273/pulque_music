@@ -1,5 +1,5 @@
 @font-face {
-  font-family: 'Puque Sans';
+  font-family: 'Pulque Sans';
   src: url('../assets/fonts/oppo-sans-subset.woff2') format('woff2');
   font-weight: 100 900;
   font-style: normal;
@@ -8,7 +8,7 @@
 
 /* Mobile shell: simplified QQ Music-like layout */
 .mobile-shell {
-  font-family: 'Puque Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: 'Pulque Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   height: 100vh;
   height: 100dvh;
   background: var(--bg);
@@ -794,7 +794,7 @@
 }
 
 .mobile-full-player {
-  font-family: 'Puque Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: 'Pulque Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   position: fixed;
   top: 0;
   right: 0;

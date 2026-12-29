@@ -39,7 +39,7 @@ export function Cover({
         width: size,
         height: size,
         borderRadius: radius,
-        background: showImage ? undefined : gradientFor(seed || alt || 'puque'),
+        background: showImage ? undefined : gradientFor(seed || alt || 'pulque'),
         ...style
       }}
     >

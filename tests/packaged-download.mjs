@@ -4,7 +4,7 @@ import { _electron as electron } from 'playwright-core'
 import { parseFile } from 'music-metadata'
 
 const root = path.resolve(import.meta.dirname, '..')
-const exe = path.join(root, 'release', 'win-unpacked', 'PuqueMusic.exe')
+const exe = path.join(root, 'release', 'win-unpacked', 'PulqueMusic.exe')
 const userData = path.join(root, '.cache', 'test-user-data', 'packaged-dl')
 const downloadDir = path.join(root, '.cache', 'test-downloads', 'packaged-dl')
 fs.rmSync(userData, { recursive: true, force: true })

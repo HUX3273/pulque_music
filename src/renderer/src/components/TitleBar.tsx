@@ -18,13 +18,13 @@ export function TitleBar() {
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
-    window.puque.window.isMaximized().then(setMaximized).catch(() => undefined)
-    return window.puque.window.onMaximized((v) => setMaximized(v))
+    window.pulque.window.isMaximized().then(setMaximized).catch(() => undefined)
+    return window.pulque.window.onMaximized((v) => setMaximized(v))
   }, [])
 
   const openSearch = () => {
     if (page.name !== 'search') navigate({ name: 'search' })
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:focus-search')), 60)
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:focus-search')), 60)
   }
 
   return (
@@ -56,7 +56,7 @@ export function TitleBar() {
           <ChevronRight size={18} />
         </button>
       </div>
-      <div className="titlebar-drag" onDoubleClick={() => window.puque.window.toggleMaximize()}>
+      <div className="titlebar-drag" onDoubleClick={() => window.pulque.window.toggleMaximize()}>
         <button type="button" className="titlebar-search no-drag" onClick={openSearch}>
           <Search size={14} />
           <span>搜索歌曲、歌手、专辑或歌单</span>
@@ -98,7 +98,7 @@ export function TitleBar() {
           <button
             type="button"
             className="window-btn"
-            onClick={() => window.puque.window.minimize()}
+            onClick={() => window.pulque.window.minimize()}
             title="最小化"
             aria-label="最小化"
           >
@@ -107,7 +107,7 @@ export function TitleBar() {
           <button
             type="button"
             className="window-btn"
-            onClick={() => window.puque.window.toggleMaximize()}
+            onClick={() => window.pulque.window.toggleMaximize()}
             title={maximized ? '还原' : '最大化'}
             aria-label={maximized ? '还原' : '最大化'}
           >
@@ -116,7 +116,7 @@ export function TitleBar() {
           <button
             type="button"
             className="window-btn window-close"
-            onClick={() => window.puque.window.close()}
+            onClick={() => window.pulque.window.close()}
             title="关闭"
             aria-label="关闭"
           >

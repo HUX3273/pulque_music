@@ -97,12 +97,12 @@ function parseVorbisComments(data: Buffer): { vendor: string; comments: string[]
     }
     return { vendor, comments }
   } catch {
-    return { vendor: 'Puque Music 1.0', comments: [] }
+    return { vendor: 'Pulque Music 1.0', comments: [] }
   }
 }
 
 function buildVorbisComment(vendor: string, comments: string[]): Buffer {
-  const vendorBuf = Buffer.from(vendor || 'Puque Music 1.0', 'utf8')
+  const vendorBuf = Buffer.from(vendor || 'Pulque Music 1.0', 'utf8')
   const parts: Buffer[] = []
   const vlen = Buffer.alloc(4)
   vlen.writeUInt32LE(vendorBuf.length, 0)
@@ -191,7 +191,7 @@ async function writeFlacTags(filePath: string, options: TagOptions): Promise<Tag
   const streamInfo = blocks.find((b) => b.type === 0)
   if (!streamInfo) throw new Error('FLAC 缺少 STREAMINFO')
 
-  let vendor = 'Puque Music 1.0'
+  let vendor = 'Pulque Music 1.0'
   let existingComments: string[] = []
   const existingVorbis = blocks.find((b) => b.type === 4)
   if (existingVorbis) {
@@ -211,7 +211,7 @@ async function writeFlacTags(filePath: string, options: TagOptions): Promise<Tag
     `TITLE=${options.title}`,
     `ARTIST=${options.artist}`,
     `ALBUM=${options.album}`,
-    'ENCODER=Puque Music 1.0'
+    'ENCODER=Pulque Music 1.0'
   ]
   if (options.embedLyrics && options.lyric) newComments.push(`LYRICS=${options.lyric}`)
   const vorbisBlock = buildVorbisComment(vendor, [...keptComments, ...newComments])
@@ -232,7 +232,7 @@ async function writeFlacTags(filePath: string, options: TagOptions): Promise<Tag
   // Small padding block for future tag edits
   newBlocks.push({ type: 1, data: Buffer.alloc(1024) })
 
-  const tmpPath = `${filePath}.puque-tag-${process.pid}-${Date.now()}.tmp`
+  const tmpPath = `${filePath}.pulque-tag-${process.pid}-${Date.now()}.tmp`
   const out = fs.createWriteStream(tmpPath)
   try {
     out.write(Buffer.from('fLaC', 'ascii'))
@@ -283,7 +283,7 @@ async function writeMp3Tags(filePath: string, options: TagOptions): Promise<TagR
     title: options.title,
     artist: options.artist,
     album: options.album,
-    encodedBy: 'Puque Music 1.0'
+    encodedBy: 'Pulque Music 1.0'
   }
   let coverEmbedded = false
   if (options.embedCover && options.cover) {

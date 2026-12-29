@@ -152,7 +152,7 @@ async function serveRemoteStream(request: Request, target: string): Promise<Resp
   }
 }
 
-export function registerPuqueProtocol(): void {
+export function registerPulqueProtocol(): void {
   const handler = async (request: Request): Promise<Response> => {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders() })
@@ -170,6 +170,6 @@ export function registerPuqueProtocol(): void {
     if (host === 'cover') return serveLocalFile(request, target, IMAGE_EXT)
     return new Response('Not found', { status: 404, headers: corsHeaders() })
   }
-  protocol.handle('puque', handler)
+  protocol.handle('pulque', handler)
   protocol.handle('qiyin', handler)
 }

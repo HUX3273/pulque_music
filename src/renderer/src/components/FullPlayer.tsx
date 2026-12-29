@@ -70,7 +70,7 @@ export function FullPlayer() {
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openComments = useAppStore((s) => s.openComments)
 
-  const [palette, setPalette] = useState<Palette>(() => fallbackPalette(currentTrack?.name || 'puque'))
+  const [palette, setPalette] = useState<Palette>(() => fallbackPalette(currentTrack?.name || 'pulque'))
 
   useEffect(() => {
     if (!open) return
@@ -84,7 +84,7 @@ export function FullPlayer() {
   useEffect(() => {
     if (!open) return
     let alive = true
-    extractPalette(currentTrack?.pic, currentTrack?.name || 'puque').then((p) => {
+    extractPalette(currentTrack?.pic, currentTrack?.name || 'pulque').then((p) => {
       if (alive) setPalette(p)
     })
     return () => {

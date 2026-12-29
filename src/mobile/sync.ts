@@ -8,7 +8,7 @@ import type {
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
-import { PuqueNative } from './native'
+import { PulqueNative } from './native'
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -141,7 +141,7 @@ async function davRequest(
   options: { method: string; headers?: Record<string, string>; data?: string; timeout?: number }
 ): Promise<{ status: number; text: string }> {
   try {
-    const res = await PuqueNative.webdavRequest({
+    const res = await PulqueNative.webdavRequest({
       url,
       method: options.method,
       headers: {
@@ -174,7 +174,7 @@ async function loadConfig(): Promise<SyncConfig> {
   let deviceName = saved.deviceName || ''
   if (!deviceName) {
     try {
-      const res = await PuqueNative.getDeviceName()
+      const res = await PulqueNative.getDeviceName()
       deviceName = res.name || 'Android 设备'
     } catch {
       deviceName = 'Android 设备'
@@ -407,15 +407,15 @@ export const mobileSync = {
       throw new Error('请先登录云账号（WebDAV）')
     }
     const url = joinUrl(config.url, info.apkPath)
-    return PuqueNative.downloadUpdateApk({
+    return PulqueNative.downloadUpdateApk({
       url,
       headers: { Authorization: authHeader(config.username, secrets.password) },
-      fileName: `puque-${info.versionName || info.versionCode}.apk`
+      fileName: `pulque-${info.versionName || info.versionCode}.apk`
     })
   },
 
   async installUpdate(path: string): Promise<void> {
-    await PuqueNative.installApk({ path })
+    await PulqueNative.installApk({ path })
   },
 
 }

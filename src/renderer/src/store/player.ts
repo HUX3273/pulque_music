@@ -100,13 +100,13 @@ function persistPlayer(immediate = false): void {
       clearTimeout(persistTimer)
       persistTimer = null
     }
-    window.puque.store.set('player', snapshot()).catch(() => undefined)
+    window.pulque.store.set('player', snapshot()).catch(() => undefined)
     return
   }
   if (persistTimer) return
   persistTimer = setTimeout(() => {
     persistTimer = null
-    window.puque.store.set('player', snapshot()).catch(() => undefined)
+    window.pulque.store.set('player', snapshot()).catch(() => undefined)
   }, 500)
 }
 
@@ -114,7 +114,7 @@ function persistVolumeSoon(): void {
   if (volumeTimer) clearTimeout(volumeTimer)
   volumeTimer = setTimeout(() => {
     volumeTimer = null
-    window.puque.store.set('player', snapshot()).catch(() => undefined)
+    window.pulque.store.set('player', snapshot()).catch(() => undefined)
   }, 120)
 }
 
@@ -239,11 +239,11 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
   const sourceTrack = localMatch || track
   let res: PlayUrlResult
   try {
-    res = await window.puque.api.playUrl(sourceTrack, quality, forceRefresh)
+    res = await window.pulque.api.playUrl(sourceTrack, quality, forceRefresh)
   } catch (err) {
     if (requestId !== playRequestId) return
     try {
-      res = await window.puque.api.playUrl(track, quality, true)
+      res = await window.pulque.api.playUrl(track, quality, true)
     } catch (err2) {
       if (requestId !== playRequestId) return
       failPlayback(safeError(err2))
@@ -296,7 +296,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
   if (nextIdx >= 0 && nextIdx !== index) {
     const nextTrack = usePlayerStore.getState().queue[nextIdx]
     if (nextTrack && nextTrack.source !== 'local') {
-      window.puque.api.prefetch(nextTrack, quality).catch(() => undefined)
+      window.pulque.api.prefetch(nextTrack, quality).catch(() => undefined)
     }
   }
   persistPlayer()
@@ -696,13 +696,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setDesktopLyricVisible: (visible) => {
     set({ desktopLyricVisible: visible })
     useSettingsStore.getState().update({ desktopLyricVisible: visible })
-    window.puque.lyrics.setVisible(visible).catch(() => undefined)
+    window.pulque.lyrics.setVisible(visible).catch(() => undefined)
   },
 
   setDesktopLyricLocked: (locked) => {
     set({ desktopLyricLocked: locked })
     useSettingsStore.getState().update({ desktopLyricLocked: locked })
-    window.puque.lyrics.setLocked(locked).catch(() => undefined)
+    window.pulque.lyrics.setLocked(locked).catch(() => undefined)
   }
 }))
 

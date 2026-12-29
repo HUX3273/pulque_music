@@ -22,7 +22,7 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   hydrated: false,
   hydrate: async () => {
     try {
-      const tasks = await window.puque.downloads.list()
+      const tasks = await window.pulque.downloads.list()
       set({ tasks, hydrated: true })
     } catch {
       set({ hydrated: true })
@@ -30,32 +30,32 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   },
   setTasks: (tasks) => set({ tasks }),
   add: async (track, quality) => {
-    const task = await window.puque.downloads.add(track, quality)
+    const task = await window.pulque.downloads.add(track, quality)
     return task
   },
   addMany: async (tracks, quality) => {
-    return window.puque.downloads.addMany(tracks, quality)
+    return window.pulque.downloads.addMany(tracks, quality)
   },
   pause: async (id) => {
-    await window.puque.downloads.pause(id)
+    await window.pulque.downloads.pause(id)
   },
   resume: async (id) => {
-    await window.puque.downloads.resume(id)
+    await window.pulque.downloads.resume(id)
   },
   cancel: async (id) => {
-    await window.puque.downloads.cancel(id)
+    await window.pulque.downloads.cancel(id)
   },
   remove: async (id, deleteFile = false) => {
-    await window.puque.downloads.remove(id, deleteFile)
+    await window.pulque.downloads.remove(id, deleteFile)
   },
   clearCompleted: async () => {
-    await window.puque.downloads.clearCompleted()
+    await window.pulque.downloads.clearCompleted()
   },
   openFolder: async (id) => {
-    await window.puque.downloads.openFolder(id)
+    await window.pulque.downloads.openFolder(id)
   },
   openFile: async (id) => {
-    await window.puque.downloads.openFile(id)
+    await window.pulque.downloads.openFile(id)
   }
 }))
 

@@ -27,7 +27,7 @@ import { JsonStore } from './store'
 import { MusicApi } from './api'
 import { DownloadManager } from './downloader'
 import { LocalLibrary } from './local'
-import { registerPuqueProtocol } from './media'
+import { registerPulqueProtocol } from './media'
 import { SyncService } from './sync'
 
 if (process.env.QIYIN_USER_DATA) {
@@ -60,7 +60,7 @@ const protocolPrivileges = {
   bypassCSP: true
 }
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'puque', privileges: protocolPrivileges },
+  { scheme: 'pulque', privileges: protocolPrivileges },
   { scheme: 'qiyin', privileges: protocolPrivileges }
 ])
 
@@ -787,7 +787,7 @@ function registerIpc(): void {
     const stamp = new Date().toISOString().slice(0, 10)
     const res = await saveDialog({
       title: '导出谱雀备份',
-      defaultPath: path.join(app.getPath('documents'), `puque-backup-${stamp}.json`),
+      defaultPath: path.join(app.getPath('documents'), `pulque-backup-${stamp}.json`),
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
     })
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
@@ -813,9 +813,9 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
-  app.setAppUserModelId('com.puque.music')
+  app.setAppUserModelId('com.pulque.music')
   Menu.setApplicationMenu(null)
-  registerPuqueProtocol()
+  registerPulqueProtocol()
 
   store = new JsonStore(app.getPath('userData'))
   settings = loadSettings()

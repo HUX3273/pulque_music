@@ -9,7 +9,7 @@ import { mobileApi } from './api'
 import { mobileSync } from './sync'
 import { mobileDownloads } from './downloads'
 import { mobileLocal } from './local'
-import { PuqueNative } from './native'
+import { PulqueNative } from './native'
 
 const noop = () => () => undefined
 
@@ -37,7 +37,7 @@ async function writeStore(ns: string, value: unknown): Promise<boolean> {
 
 async function applyStatusBar(theme: string): Promise<void> {
   try {
-    await PuqueNative.setStatusBarTheme({ theme })
+    await PulqueNative.setStatusBarTheme({ theme })
   } catch {
     // ignore
   }
@@ -118,10 +118,10 @@ export function installMobileShim(): void {
         }
       },
       showItemInFolder: async (path: string) => {
-        if (path) PuqueNative.openFileByPath({ path }).catch(() => undefined)
+        if (path) PulqueNative.openFileByPath({ path }).catch(() => undefined)
       },
       openPath: async (path: string) => {
-        PuqueNative.openFolder({ path: path || 'Music/谱雀音乐' }).catch(() => undefined)
+        PulqueNative.openFolder({ path: path || 'Music/谱雀音乐' }).catch(() => undefined)
         return ''
       },
       openDataDir: async () => undefined,
@@ -184,9 +184,9 @@ export function installMobileShim(): void {
         const list = paths || []
         if (list.length) {
           try {
-            const access = await PuqueNative.hasAllFilesAccess()
+            const access = await PulqueNative.hasAllFilesAccess()
             if (!access?.granted) {
-              await PuqueNative.requestAllFilesAccess()
+              await PulqueNative.requestAllFilesAccess()
               return { deleted: 0, failed: list, needPermission: true }
             }
           } catch {
@@ -197,7 +197,7 @@ export function installMobileShim(): void {
         const failed: string[] = []
         for (const p of list) {
           try {
-            await PuqueNative.deleteFile({ path: p })
+            await PulqueNative.deleteFile({ path: p })
             deleted++
           } catch {
             failed.push(p)
@@ -226,13 +226,13 @@ export function installMobileShim(): void {
       install: (path: string) => mobileSync.installUpdate(path)
     },
     playback: {
-      updateState: (state: any) => PuqueNative.updatePlaybackState(state).catch(() => undefined),
-      updateProgress: (state: any) => PuqueNative.updatePlaybackProgress(state).catch(() => undefined),
-      stop: () => PuqueNative.stopPlaybackService().catch(() => undefined),
+      updateState: (state: any) => PulqueNative.updatePlaybackState(state).catch(() => undefined),
+      updateProgress: (state: any) => PulqueNative.updatePlaybackProgress(state).catch(() => undefined),
+      stop: () => PulqueNative.stopPlaybackService().catch(() => undefined),
       onAction: (cb: (action: string, data?: any) => void) => {
         let handle: any = null
         let disposed = false
-        PuqueNative.addListener('playbackAction', (data: any) => cb(String(data?.action || ''), data))
+        PulqueNative.addListener('playbackAction', (data: any) => cb(String(data?.action || ''), data))
           .then((h: any) => {
             if (disposed) h.remove?.()
             else handle = h
@@ -261,7 +261,7 @@ export function installMobileShim(): void {
       export: async (data: BackupData) => {
         try {
           const stamp = new Date().toISOString().slice(0, 10)
-          const fileName = `puque-backup-${stamp}.json`
+          const fileName = `pulque-backup-${stamp}.json`
           await Filesystem.writeFile({
             path: fileName,
             data: JSON.stringify(data, null, 2),
@@ -280,10 +280,10 @@ export function installMobileShim(): void {
     getPathForFile: () => ''
   }
 
-  ;(window as any).puque = api
+  ;(window as any).pulque = api
 
   App.addListener('backButton', () => {
-    window.dispatchEvent(new CustomEvent('puque:back'))
+    window.dispatchEvent(new CustomEvent('pulque:back'))
   }).catch(() => undefined)
 
   StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)

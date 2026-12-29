@@ -90,7 +90,7 @@ export function PlayerBar() {
           onContextMenu={onTrackContext}
           title={currentTrack ? '打开沉浸播放' : '暂无播放'}
         >
-          <Cover src={currentTrack?.pic} seed={currentTrack?.name || 'puque'} size={56} radius={12} />
+          <Cover src={currentTrack?.pic} seed={currentTrack?.name || 'pulque'} size={56} radius={12} />
           {currentTrack && (
             <span className="player-cover-hover">
               <Maximize2 size={16} />

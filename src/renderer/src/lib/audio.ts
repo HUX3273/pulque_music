@@ -1,6 +1,6 @@
 import { clamp } from './utils'
 
-const IS_MOBILE = typeof window !== 'undefined' && (window as any).puque?.platform === 'android'
+const IS_MOBILE = typeof window !== 'undefined' && (window as any).pulque?.platform === 'android'
 
 function mediaErrorMessage(audio: HTMLAudioElement): string {
   const err = audio.error

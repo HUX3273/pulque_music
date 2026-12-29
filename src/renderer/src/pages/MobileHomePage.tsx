@@ -23,7 +23,7 @@ export function MobileHomePage() {
     if (!force && mobileHomeCache) return
     setLoading(!mobileHomeCache)
     try {
-      const d = await window.puque.api.home(force)
+      const d = await window.pulque.api.home(force)
       mobileHomeCache = d
       setData(d)
     } catch (err) {
@@ -41,7 +41,7 @@ export function MobileHomePage() {
     if (busyId) return
     setBusyId(pl.id)
     try {
-      const full = await window.puque.api.playlist(pl.id)
+      const full = await window.pulque.api.playlist(pl.id)
       if (!full.tracks?.length) {
         toast.info('歌单暂无歌曲', full.name)
         return

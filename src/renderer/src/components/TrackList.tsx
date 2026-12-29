@@ -215,7 +215,7 @@ export function TrackList({
                       className="row-action"
                       onClick={(e) => {
                         e.stopPropagation()
-                        if (track.filePath) window.puque.local.reveal(track.filePath)
+                        if (track.filePath) window.pulque.local.reveal(track.filePath)
                       }}
                       title="在文件夹中显示"
                       aria-label="在文件夹中显示"

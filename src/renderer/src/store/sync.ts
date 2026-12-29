@@ -276,20 +276,20 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   lastMessage: '',
 
   loadStatus: async () => {
-    const status = await window.puque.sync.status()
+    const status = await window.pulque.sync.status()
     set({ status })
     return status
   },
 
   saveConfig: async (input) => {
-    const status = await window.puque.sync.saveConfig(input)
+    const status = await window.pulque.sync.saveConfig(input)
     set({ status })
     lastSyncedHash = null
     return status
   },
 
   test: async (input) => {
-    return window.puque.sync.test(input)
+    return window.pulque.sync.test(input)
   },
 
   syncNow: async (mode) => {
@@ -303,19 +303,19 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     try {
       const local = buildLocalPayload(status)
       if (mode === 'push') {
-        await window.puque.sync.push(local)
-        await window.puque.sync.setLastSync(Date.now())
+        await window.pulque.sync.push(local)
+        await window.pulque.sync.setLastSync(Date.now())
         await get().loadStatus()
         lastSyncedHash = fingerprint(local)
         const message = '已上传到云端'
         set({ lastMessage: message })
         return { ok: true, message }
       }
-      const remote = await window.puque.sync.pull()
+      const remote = await window.pulque.sync.pull()
       if (mode === 'pull') {
         if (!remote.exists || !remote.payload) throw new Error('云端还没有同步数据')
         applyPayload(remote.payload, true)
-        await window.puque.sync.setLastSync(Date.now())
+        await window.pulque.sync.setLastSync(Date.now())
         await get().loadStatus()
         lastSyncedHash = fingerprint(remote.payload)
         const message = '已从云端恢复数据'
@@ -323,8 +323,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         return { ok: true, message }
       }
       if (!remote.exists || !remote.payload) {
-        await window.puque.sync.push(local)
-        await window.puque.sync.setLastSync(Date.now())
+        await window.pulque.sync.push(local)
+        await window.pulque.sync.setLastSync(Date.now())
         await get().loadStatus()
         lastSyncedHash = fingerprint(local)
         const message = '云端暂无数据，已上传本地数据'
@@ -336,15 +336,15 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       const remoteFp = fingerprint(remote.payload)
       applyPayload(payload, settingsFromRemote)
       if (mergedFp === remoteFp) {
-        await window.puque.sync.setLastSync(Date.now())
+        await window.pulque.sync.setLastSync(Date.now())
         await get().loadStatus()
         lastSyncedHash = mergedFp
         const message = '已是最新，无需上传'
         set({ lastMessage: message })
         return { ok: true, message }
       }
-      await window.puque.sync.push(payload)
-      await window.puque.sync.setLastSync(Date.now())
+      await window.pulque.sync.push(payload)
+      await window.pulque.sync.setLastSync(Date.now())
       await get().loadStatus()
       lastSyncedHash = mergedFp
       const message = '同步完成，云端与本地已合并'
@@ -356,7 +356,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   },
 
   logout: async () => {
-    const status = await window.puque.sync.logout()
+    const status = await window.pulque.sync.logout()
     set({ status, lastMessage: '' })
     lastSyncedHash = null
     return status

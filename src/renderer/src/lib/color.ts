@@ -47,8 +47,8 @@ function rgbString(r: number, g: number, b: number): string {
   return `rgb(${Math.round(r)} ${Math.round(g)} ${Math.round(b)})`
 }
 
-export function fallbackPalette(seed = 'puque'): Palette {
-  const h = hashString(seed || 'puque') % 360
+export function fallbackPalette(seed = 'pulque'): Palette {
+  const h = hashString(seed || 'pulque') % 360
   const [r1, g1, b1] = hslToRgb(h, 0.46, 0.42)
   const [r2, g2, b2] = hslToRgb((h + 52) % 360, 0.5, 0.28)
   const [r3, g3, b3] = hslToRgb((h + 20) % 360, 0.62, 0.6)

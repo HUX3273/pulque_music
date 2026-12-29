@@ -31,19 +31,19 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     try {
       let parsed: ParsedLyrics
       if (track.source === 'local') {
-        const raw = await window.puque.local.getLyric(track.filePath || '')
+        const raw = await window.pulque.local.getLyric(track.filePath || '')
         parsed = parseLyrics(raw)
         if (!parsed.lines.length) {
           const onlineTrack = track.online
             ? { ...track, source: track.online.source, id: track.online.id, lyric_id: track.online.lyric_id, url_id: track.online.url_id, pic: track.online.pic || track.pic }
             : await matchOnlineTrack(track)
           if (onlineTrack) {
-            const res = await window.puque.api.lyric(onlineTrack)
+            const res = await window.pulque.api.lyric(onlineTrack)
             parsed = parseLyrics(res?.lyric || '', res?.tlyric || '')
           }
         }
       } else {
-        const res = await window.puque.api.lyric(track)
+        const res = await window.pulque.api.lyric(track)
         parsed = parseLyrics(res?.lyric || '', res?.tlyric || '')
       }
       set((s) => ({

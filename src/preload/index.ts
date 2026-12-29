@@ -143,6 +143,6 @@ const api = {
   }
 }
 
-contextBridge.exposeInMainWorld('puque', api)
+contextBridge.exposeInMainWorld('pulque', api)
 
-export type PuqueApi = typeof api
+export type PulqueApi = typeof api

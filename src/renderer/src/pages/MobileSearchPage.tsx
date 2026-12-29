@@ -59,7 +59,7 @@ export function MobileSearchPage() {
       setTotal(undefined)
     }
     try {
-      const res = await window.puque.api.search(keyword, src, pageNo, 20)
+      const res = await window.pulque.api.search(keyword, src, pageNo, 20)
       if (reqId !== requestRef.current) return
       if (append) {
         setResults((prev) => {
@@ -85,9 +85,9 @@ export function MobileSearchPage() {
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus()
-    window.addEventListener('puque:focus-search', focus)
+    window.addEventListener('pulque:focus-search', focus)
     if (initialQuery) runSearch(initialQuery, source, 1, false).catch(() => undefined)
-    return () => window.removeEventListener('puque:focus-search', focus)
+    return () => window.removeEventListener('pulque:focus-search', focus)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

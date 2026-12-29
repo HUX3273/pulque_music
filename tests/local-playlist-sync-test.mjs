@@ -75,7 +75,7 @@ console.log('B playlist row (no file):', (await page.locator('.user-playlist-pag
 await page.locator('.user-playlist-page .track-row').first().locator('.row-cover').click()
 await page.waitForTimeout(3000)
 console.log('B toast 3s:', await page.locator('.toast').allInnerTexts())
-console.log('B player 3s:', await page.evaluate(async () => { const p = await window.puque.store.get('player'); return { queue: p?.queue?.length, current: p?.currentTrack?.name, source: p?.currentTrack?.source }; }))
+console.log('B player 3s:', await page.evaluate(async () => { const p = await window.pulque.store.get('player'); return { queue: p?.queue?.length, current: p?.currentTrack?.name, source: p?.currentTrack?.source }; }))
 await page.waitForTimeout(6000)
 console.log('B toast 9s:', await page.locator('.toast').allInnerTexts())
 console.log('B playing:', await page.locator('.player-title').innerText(), await page.locator('.time-label').allInnerTexts())

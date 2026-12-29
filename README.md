@@ -1,4 +1,4 @@
-# 谱雀 Puque Music
+# 谱雀 Pulque Music
 
 > 为 Windows 打造的桌面音乐播放器与下载器 —— 让每一首歌，都有归处。
 
@@ -6,7 +6,7 @@
 
 ![首页](docs/screenshots/home.png)
 
-> 项目仓库：[HUX3273/puque_music](https://github.com/HUX3273/puque_music)。谱雀由原「栖音 Qiyin Music」更名而来；为兼容已有云端同步数据与本地配置，默认同步路径仍保留 `Qiyin/qiyin-sync.json`，Android 包名仍保留 `com.qiyin.music`，旧版可直接覆盖升级并保留数据。
+> 项目仓库：[HUX3273/pulque_music](https://github.com/HUX3273/pulque_music)。谱雀由原「栖音 Qiyin Music」更名而来；为兼容已有云端同步数据与本地配置，默认同步路径仍保留 `Qiyin/qiyin-sync.json`，Android 包名仍保留 `com.qiyin.music`，旧版可直接覆盖升级并保留数据。
 
 ## 功能特性
 
@@ -99,7 +99,7 @@
 - **检查更新**：Android「我的 → 检查更新」通过当前登录的 WebDAV 读取 `Qiyin/updates/android-latest.json`，比较 `versionCode`；发现新版本后下载 APK 到应用缓存并打开系统安装器（首次需允许谱雀安装未知应用）。
 - **后台播放与通知栏/锁屏控制**：`PlaybackService` 前台服务 + MediaSession；通知栏与锁屏显示专辑封面、歌名、歌手、可拖动进度条与当前/总时长，提供上一首/播放暂停/下一首、喜欢/取消喜欢、播放队列操作；锁屏与蓝牙/耳机媒体键可控制播放与拖动进度；拔出耳机自动暂停；`POST_NOTIFICATIONS` 权限用于显示播放通知。
 - **睡眠定时**：全屏播放器「定时」支持 15 / 30 / 60 / 120 分钟与「播完当前歌曲后暂停」，可随时关闭并显示剩余时间。
-- **原生能力**：`PuqueNative` 插件提供系统 DownloadManager 下载、MediaStore 本地音乐扫描、内嵌封面提取、文件打开/分享、WebDAV 原生请求（OkHttp）、状态栏与窗口主题适配、播放服务状态同步等。
+- **原生能力**：`PulqueNative` 插件提供系统 DownloadManager 下载、MediaStore 本地音乐扫描、内嵌封面提取、文件打开/分享、WebDAV 原生请求（OkHttp）、状态栏与窗口主题适配、播放服务状态同步等。
 - **图标**：Windows 与 Android 使用同一套绿色「音符飞鸟」图标，提供浅色 / 深色两套：系统浅色模式使用白底图标，系统深色模式使用深绿底图标（Android 通过 `mipmap-night-*` 资源自动切换；Windows 窗口/任务栏图标随系统主题切换，安装包与快捷方式使用浅色版）。Android 自适应图标前景按 61% 安全区缩放，修复此前图标显示偏大的问题；启动页同步更新。
 - **登录与云同步**：与桌面端相同的 WebDAV 登录与端到端加密同步，使用 PBKDF2 + AES-256-GCM，可与 Windows 版互通同步文件。
 - **下载**：调用系统 DownloadManager 保存到公共目录 `Music/谱雀音乐`，支持通知栏进度、取消、重试与删除；Android 版受分区存储限制暂不内嵌封面/歌词标签。
@@ -159,15 +159,15 @@
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- `Puque-Music-1.3.0-setup.exe`：安装版，支持选择安装目录、创建桌面与开始菜单快捷方式（快捷方式名「谱雀」）。
-- `Puque-Music-1.3.0-portable.exe`：便携版，无需安装，双击即可运行。
+- `Pulque-Music-1.3.0-setup.exe`：安装版，支持选择安装目录、创建桌面与开始菜单快捷方式（快捷方式名「谱雀」）。
+- `Pulque-Music-1.3.0-portable.exe`：便携版，无需安装，双击即可运行。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Puque-Music-1.3.0-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.3.0-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。
@@ -193,7 +193,7 @@ cd android
 ./gradlew.bat assembleRelease # 生成签名的 release APK（需配置签名）
 ```
 
-Android 工程位于 `android/`，原生插件源码位于 `android/app/src/main/java/com/qiyin/music/PuqueNativePlugin.java`。
+Android 工程位于 `android/`，原生插件源码位于 `android/app/src/main/java/com/qiyin/music/PulqueNativePlugin.java`。
 
 ## 使用说明
 
@@ -221,7 +221,7 @@ Android 工程位于 `android/`，原生插件源码位于 `android/app/src/main
 ## 技术架构
 
 ```
-puque/
+pulque/
 ├─ src/
 │  ├─ main/                 Electron 主进程
 │  │  ├─ index.ts           窗口、托盘、快捷键、IPC、桌面歌词窗口
@@ -229,16 +229,16 @@ puque/
 │  │  ├─ downloader.ts      下载队列、断点续传、进度与标签写入
 │  │  ├─ tagger.ts          MP3 ID3v2 与 FLAC Vorbis Comment / PICTURE 写入
 │  │  ├─ local.ts           本地音乐扫描、元数据与内嵌歌词读取
-│  │  ├─ media.ts           puque:// 自定义协议（本地音频 Range、远程流代理、封面）
+│  │  ├─ media.ts           pulque:// 自定义协议（本地音频 Range、远程流代理、封面）
 │  │  ├─ sync.ts            WebDAV 云同步、AES-256-GCM 加解密、safeStorage 凭据保存
 │  │  └─ store.ts           JSON 持久化
 │  ├─ mobile/               Android 移动端适配层（Capacitor 8）
-│  │  ├─ shim.ts            浏览器/原生桥接，实现 window.puque API
+│  │  ├─ shim.ts            浏览器/原生桥接，实现 window.pulque API
 │  │  ├─ api.ts             移动端音乐接口客户端（CapacitorHttp）
 │  │  ├─ sync.ts            WebDAV 同步与 Web Crypto 加解密
 │  │  ├─ downloads.ts       系统 DownloadManager 下载队列
 │  │  ├─ local.ts           MediaStore 本地音乐扫描
-│  │  └─ native.ts          PuqueNative 原生插件声明
+│  │  └─ native.ts          PulqueNative 原生插件声明
 │  ├─ preload/              contextBridge 安全 API
 │  ├─ shared/               主进程 / 渲染进程共享类型与音质定义
 │  └─ renderer/             React 界面
@@ -260,7 +260,7 @@ puque/
 - **回退**：网易云不可用时尝试 Joox 同名歌曲；Joox 不可用时尝试网易云；无损不可用时回退 320K / 192K / 128K，并在界面中标注「已回退」或实际音质。
 
 ### 数据目录
-- 配置、歌单、喜欢、播放队列、下载记录、云同步配置：`%APPDATA%/puque-music/`（首次启动会自动从旧版 `%APPDATA%/qiyin-music/` 迁移配置；可通过环境变量 `QIYIN_USER_DATA` 覆盖）。
+- 配置、歌单、喜欢、播放队列、下载记录、云同步配置：`%APPDATA%/pulque-music/`（首次启动会自动从旧版 `%APPDATA%/qiyin-music/` 迁移配置；可通过环境变量 `QIYIN_USER_DATA` 覆盖）。
 - 云同步的 WebDAV 密码与同步密码使用 Windows DPAPI 加密后保存在数据目录的 `syncSecrets.json` 中，不保存明文。
 - 默认下载目录：`%USERPROFILE%/Music/谱雀音乐/`，可在设置中更改。
 - 接口缓存与本地封面缓存：数据目录下的 `cache/`。

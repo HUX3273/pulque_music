@@ -193,7 +193,7 @@ export class MusicApi {
   }
 
   private streamUrl(url: string): string {
-    return `puque://stream/${base64url(url)}`
+    return `pulque://stream/${base64url(url)}`
   }
 
   private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
@@ -760,7 +760,7 @@ export class MusicApi {
   }
 
   async getPic(track: Track, size = 500): Promise<string | null> {
-    if (track.pic && (track.pic.startsWith('puque://') || track.pic.startsWith('qiyin://'))) return track.pic
+    if (track.pic && (track.pic.startsWith('pulque://') || track.pic.startsWith('qiyin://'))) return track.pic
     if (track.pic && track.pic.startsWith('http')) return neImage(track.pic, size) || track.pic
     if (track.source === 'local') return null
     const id = track.pic_id || track.id
@@ -1055,7 +1055,7 @@ export class MusicApi {
   ): Promise<PlayUrlResult> {
     if (track.source === 'local') {
       if (!track.filePath) throw new Error('本地文件路径缺失')
-      const url = `puque://media/${base64url(track.filePath)}`
+      const url = `pulque://media/${base64url(track.filePath)}`
       return {
         url,
         streamUrl: url,

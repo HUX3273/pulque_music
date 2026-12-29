@@ -143,7 +143,7 @@ export function SettingsPage() {
   const [syncFormLoaded, setSyncFormLoaded] = useState(false)
 
   useEffect(() => {
-    window.puque.app.info().then(setInfo).catch(() => undefined)
+    window.pulque.app.info().then(setInfo).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -167,7 +167,7 @@ export function SettingsPage() {
 
   const chooseDir = async () => {
     try {
-      const dir = await window.puque.settings.chooseDownloadDir()
+      const dir = await window.pulque.settings.chooseDownloadDir()
       if (dir) {
         update({ downloadDir: dir })
         toast.success('下载目录已更新', dir)
@@ -199,7 +199,7 @@ export function SettingsPage() {
     setTesting(true)
     setTestResult(null)
     try {
-      const res = await window.puque.api.test()
+      const res = await window.pulque.api.test()
       setTestResult(res)
       if (res.ok) toast.success('连接测试完成', res.message)
       else toast.error('连接测试失败', res.message)
@@ -214,7 +214,7 @@ export function SettingsPage() {
 
   const clearCache = async () => {
     try {
-      await window.puque.api.clearCache()
+      await window.pulque.api.clearCache()
       toast.success('接口缓存已清除', '下次请求会重新获取最新数据')
     } catch (err) {
       toast.error('清除缓存失败', safeError(err))
@@ -252,7 +252,7 @@ export function SettingsPage() {
           currentTrack: pl.currentTrack
         }
       }
-      const res = await window.puque.backup.export(data)
+      const res = await window.pulque.backup.export(data)
       if (res.canceled) return
       if (res.ok) toast.success('备份已导出', res.path)
       else toast.error('导出备份失败')
@@ -267,7 +267,7 @@ export function SettingsPage() {
     if (backupBusy) return
     setBackupBusy(true)
     try {
-      const res = await window.puque.backup.import()
+      const res = await window.pulque.backup.import()
       if (res.canceled) return
       if (!res.ok || !res.data) {
         toast.error('导入备份失败', res.error || '文件格式不正确')
@@ -842,7 +842,7 @@ export function SettingsPage() {
               </button>
             </SettingRow>
             <SettingRow title="打开数据目录" desc={info?.paths.userData || '本地配置与缓存目录'}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.puque.app.openDataDir()}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.pulque.app.openDataDir()}>
                 <FolderOpen size={15} />
                 打开目录
               </button>
@@ -853,7 +853,7 @@ export function SettingsPage() {
             <div className="about-hero">
               <Logo size={54} />
               <div>
-                <div className="about-name">谱雀 Puque Music</div>
+                <div className="about-name">谱雀 Pulque Music</div>
                 <div className="about-version">版本 {info?.version || '1.0.0'} · Windows 桌面音乐播放器与下载器</div>
               </div>
             </div>
@@ -899,15 +899,15 @@ export function SettingsPage() {
               </div>
             </div>
             <div className="about-links">
-              <button type="button" className="text-btn" onClick={() => window.puque.app.openExternal('https://github.com/DJChanahCJD/otter-music')}>
+              <button type="button" className="text-btn" onClick={() => window.pulque.app.openExternal('https://github.com/DJChanahCJD/otter-music')}>
                 <ExternalLink size={14} />
                 otter-music 开源项目
               </button>
-              <button type="button" className="text-btn" onClick={() => window.puque.app.openExternal('https://music.gdstudio.xyz/')}>
+              <button type="button" className="text-btn" onClick={() => window.pulque.app.openExternal('https://music.gdstudio.xyz/')}>
                 <ExternalLink size={14} />
                 GD 音乐台
               </button>
-              <button type="button" className="text-btn" onClick={() => window.puque.app.openExternal('https://music.163.com/')}>
+              <button type="button" className="text-btn" onClick={() => window.pulque.app.openExternal('https://music.163.com/')}>
                 <ExternalLink size={14} />
                 网易云音乐
               </button>

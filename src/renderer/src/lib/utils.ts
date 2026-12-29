@@ -136,7 +136,7 @@ export function hashString(input: string): number {
 }
 
 export function gradientFor(seed: string): string {
-  const h = hashString(seed || 'puque') % 360
+  const h = hashString(seed || 'pulque') % 360
   const h2 = (h + 48) % 360
   return `linear-gradient(135deg, hsl(${h} 42% 32%), hsl(${h2} 48% 18%))`
 }

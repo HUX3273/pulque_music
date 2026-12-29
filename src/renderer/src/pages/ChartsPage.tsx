@@ -22,7 +22,7 @@ export function ChartsPage() {
     setLoading(true)
     setError('')
     try {
-      const list = await window.puque.api.charts()
+      const list = await window.pulque.api.charts()
       setCharts(list || [])
     } catch (err) {
       setError(safeError(err))
@@ -39,7 +39,7 @@ export function ChartsPage() {
     if (busyId) return
     setBusyId(chart.id)
     try {
-      const pl = await window.puque.api.playlist(chart.id)
+      const pl = await window.pulque.api.playlist(chart.id)
       if (!pl.tracks?.length) {
         toast.info('榜单暂无歌曲', pl.name)
         return

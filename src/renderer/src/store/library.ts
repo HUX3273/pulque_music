@@ -70,7 +70,7 @@ function schedulePersist(): void {
   if (persistTimer) return
   persistTimer = setTimeout(() => {
     persistTimer = null
-    window.puque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+    window.pulque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
   }, 220)
 }
 
@@ -79,7 +79,7 @@ function persistNow(): void {
     clearTimeout(persistTimer)
     persistTimer = null
   }
-  window.puque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+  window.pulque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({

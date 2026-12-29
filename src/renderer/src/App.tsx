@@ -71,7 +71,7 @@ export default function App() {
   useEffect(() => {
     applyAppearance({ theme, accent, reduceMotion })
     if (isMobileApp()) {
-      const fn = (window.puque.app as any)?.setStatusBarTheme
+      const fn = (window.pulque.app as any)?.setStatusBarTheme
       if (typeof fn === 'function') fn(theme).catch(() => undefined)
     }
   }, [theme, accent, reduceMotion])
@@ -108,10 +108,10 @@ export default function App() {
         app.back()
         return
       }
-      window.puque.app.quit().catch(() => undefined)
+      window.pulque.app.quit().catch(() => undefined)
     }
-    window.addEventListener('puque:back', onBack)
-    return () => window.removeEventListener('puque:back', onBack)
+    window.addEventListener('pulque:back', onBack)
+    return () => window.removeEventListener('pulque:back', onBack)
   }, [])
 
   useEffect(() => {
@@ -144,10 +144,10 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const offChanged = window.puque.downloads.onChanged((tasks) => {
+    const offChanged = window.pulque.downloads.onChanged((tasks) => {
       useDownloadsStore.getState().setTasks(tasks)
     })
-    const offCompleted = window.puque.downloads.onCompleted((task) => {
+    const offCompleted = window.pulque.downloads.onCompleted((task) => {
       toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
     })
     return () => {
@@ -157,7 +157,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const off = window.puque.player.onCommand((command) => {
+    const off = window.pulque.player.onCommand((command) => {
       const p = usePlayerStore.getState()
       if (command === 'play-pause') p.togglePlay().catch(() => undefined)
       else if (command === 'next') p.next().catch(() => undefined)
@@ -168,11 +168,11 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const offLock = window.puque.lyrics.onLockChange((locked) => {
+    const offLock = window.pulque.lyrics.onLockChange((locked) => {
       usePlayerStore.setState({ desktopLyricLocked: locked })
       useSettingsStore.getState().update({ desktopLyricLocked: locked })
     })
-    const offVisible = window.puque.lyrics.onVisibleChange((visible) => {
+    const offVisible = window.pulque.lyrics.onVisibleChange((visible) => {
       usePlayerStore.setState({ desktopLyricVisible: visible })
       useSettingsStore.getState().update({ desktopLyricVisible: visible })
     })
@@ -183,7 +183,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    window.puque.player
+    window.pulque.player
       .sync({
         isPlaying,
         trackName: currentTrack?.name,
@@ -218,7 +218,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isMobileApp()) return
-    const playback = (window.puque as any).playback
+    const playback = (window.pulque as any).playback
     if (!playback) return
     if (!currentTrack) {
       playback.stop?.()
@@ -239,7 +239,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isMobileApp() || !currentTrack) return
-    const playback = (window.puque as any).playback
+    const playback = (window.pulque as any).playback
     if (!playback?.updateProgress) return
     const timer = window.setInterval(() => {
       const p = usePlayerStore.getState()
@@ -250,7 +250,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isMobileApp()) return
-    const playback = (window.puque as any).playback
+    const playback = (window.pulque as any).playback
     if (!playback?.onAction) return
     const off = playback.onAction((action: string, data?: any) => {
       const p = usePlayerStore.getState()
@@ -275,7 +275,7 @@ export default function App() {
         }
       } else if (action === 'queue') {
         p.setFullPlayerOpen(true)
-        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:open-queue')), 80)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:open-queue')), 80)
       }
     })
     return () => off?.()
@@ -336,7 +336,7 @@ export default function App() {
       opacity: settings.desktopLyricOpacity,
       showTranslation: settings.desktopLyricShowTranslation
     }
-    window.puque.lyrics.update(payload).catch(() => undefined)
+    window.pulque.lyrics.update(payload).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     desktopLyricVisible,
@@ -360,7 +360,7 @@ export default function App() {
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         if (useAppStore.getState().page.name !== 'search') useAppStore.getState().navigate({ name: 'search' })
-        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:focus-search')), 60)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:focus-search')), 60)
         return
       }
       if (editing) return
@@ -418,10 +418,10 @@ export default function App() {
       dragDepth.current = 0
       setDragging(false)
       const files = Array.from(e.dataTransfer?.files || [])
-      const paths = files.map((f) => window.puque.getPathForFile(f)).filter(Boolean)
+      const paths = files.map((f) => window.pulque.getPathForFile(f)).filter(Boolean)
       if (!paths.length) return
       try {
-        const res = await window.puque.local.classifyPaths(paths)
+        const res = await window.pulque.local.classifyPaths(paths)
         if (!res.folders.length && !res.files.length) {
           toast.info('没有可导入的音乐文件', '请拖入音频文件或包含音乐的文件夹')
           return
@@ -429,7 +429,7 @@ export default function App() {
         res.folders.forEach((f) => useLibraryStore.getState().addLocalFolder(f))
         if (res.files.length) useLibraryStore.getState().addLocalFiles(res.files)
         useAppStore.getState().navigate({ name: 'local' })
-        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:rescan-local')), 220)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:rescan-local')), 220)
         toast.success('已添加本地音乐', `文件夹 ${res.folders.length} 个 · 文件 ${res.files.length} 个，正在扫描…`)
       } catch (err) {
         toast.error('导入本地音乐失败', safeError(err))
