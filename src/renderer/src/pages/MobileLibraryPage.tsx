@@ -10,7 +10,6 @@ import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { safeError } from '@/lib/utils'
 import { Modal } from '@/components/Modal'
-import { MobileUpdateModal } from '@/components/MobileUpdateModal'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { QqBag, QqCamera, QqChevronRight, QqDownloadCircle, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 
@@ -30,7 +29,6 @@ export function MobileLibraryPage() {
   const updateSettings = useSettingsStore((s) => s.update)
   const playAll = usePlayerStore((s) => s.playAll)
   const [createOpen, setCreateOpen] = useState(false)
-  const [updateOpen, setUpdateOpen] = useState(false)
   const [name, setName] = useState('')
   const [tab, setTab] = useState<'created' | 'collected'>('created')
   const [dragId, setDragId] = useState<string | null>(null)
@@ -71,12 +69,6 @@ export function MobileLibraryPage() {
   const lastSyncText = status?.config.lastSyncAt
     ? `上次同步 ${new Date(status.config.lastSyncAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
     : '尚未同步'
-
-  useEffect(() => {
-    const onOpenUpdate = () => setUpdateOpen(true)
-    window.addEventListener('pulque:open-update', onOpenUpdate)
-    return () => window.removeEventListener('pulque:open-update', onOpenUpdate)
-  }, [])
 
   const dragOffsets = useMemo(() => {
     const map = new Map<string, number>()
@@ -563,7 +555,6 @@ export function MobileLibraryPage() {
           }}
         />
       </Modal>
-      <MobileUpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} />
     </div>
   )
 }

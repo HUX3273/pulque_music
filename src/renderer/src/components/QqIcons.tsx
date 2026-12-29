@@ -208,10 +208,8 @@ export function QqUser(props: IconProps) {
 export function QqSettings(props: IconProps) {
   return (
     <svg {...base(props.size, props.className, props.style)}>
-      <path d="M4 7h7M15 7h5M4 12h3M11 12h9M4 17h9M17 17h3" />
-      <circle cx="13" cy="7" r="2" />
-      <circle cx="9" cy="12" r="2" />
-      <circle cx="15" cy="17" r="2" />
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
     </svg>
   )
 }
@@ -477,6 +475,25 @@ export function QqPauseBars(props: IconProps) {
   return (
     <svg {...base(props.size, props.className, props.style)}>
       <path d="M8.2 5.5v13M15.8 5.5v13" strokeWidth="2.6" />
+    </svg>
+  )
+}
+
+export function QqList(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M8.5 6.2h11.5M8.5 12h11.5M8.5 17.8h11.5" />
+      <circle cx="4.2" cy="6.2" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="4.2" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="4.2" cy="17.8" r="1.3" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqCloud(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M7.2 18.2h9.6a4.2 4.2 0 0 0 .7-8.3A6 6 0 0 0 6 9.2a4.5 4.5 0 0 0 1.2 9Z" />
     </svg>
   )
 }

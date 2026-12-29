@@ -11,11 +11,19 @@ interface UpdateInfo {
   apkPath: string
 }
 
-export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function MobileUpdateModal({
+  open,
+  onClose,
+  initialInfo
+}: {
+  open: boolean
+  onClose: () => void
+  initialInfo?: UpdateInfo | null
+}) {
   const [loading, setLoading] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [error, setError] = useState('')
-  const [currentVersion, setCurrentVersion] = useState('1.6.2')
+  const [currentVersion, setCurrentVersion] = useState('1.7.0')
   const [downloading, setDownloading] = useState(false)
   const [downloadedPath, setDownloadedPath] = useState('')
   const [installError, setInstallError] = useState('')
@@ -24,15 +32,14 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
   const check = async () => {
     setLoading(true)
     setError('')
-    setInfo(null)
     setDownloadedPath('')
     setInstallError('')
     try {
       const appInfo: any = await window.pulque.app.info()
       const version = String(appInfo?.version || '1.2.0')
       setCurrentVersion(version)
-      const currentCode = Number(appInfo?.versionCode || 3)
-      const result = await window.pulque.update.check(currentCode)
+      const mobile = appInfo?.platform === 'android'
+      const result = await window.pulque.update.check(mobile ? Number(appInfo?.versionCode || 0) : version)
       setInfo(result)
     } catch (err: any) {
       setError(String(err?.message || err || '检查更新失败'))
@@ -42,9 +49,23 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
   }
 
   useEffect(() => {
-    if (open) check().catch(() => undefined)
+    if (!open) return
+    if (initialInfo) {
+      setLoading(false)
+      setError('')
+      setInfo(initialInfo)
+      setDownloadedPath('')
+      setInstallError('')
+      window.pulque.app
+        .info()
+        .then((appInfo: any) => setCurrentVersion(String(appInfo?.version || '1.2.0')))
+        .catch(() => undefined)
+      return
+    }
+    setInfo(null)
+    check().catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [open, initialInfo])
 
   const install = async (path: string) => {
     setInstalling(true)
@@ -75,7 +96,7 @@ export function MobileUpdateModal({ open, onClose }: { open: boolean; onClose: (
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="检查更新" subtitle={`当前版本 v${currentVersion}`} width={440}>
+    <Modal open={open} onClose={onClose} title={initialInfo ? '发现新版本' : '检查更新'} subtitle={`当前版本 v${currentVersion}`} width={440}>
       <div className="mobile-update-body">
         {loading && (
           <div className="mobile-update-state">

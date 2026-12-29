@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { usePlayerStore, MODE_LABELS } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
+import { useSettingsStore } from '@/store/settings'
 import { useAppStore } from '@/store/app'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
@@ -65,6 +66,7 @@ export function FullPlayer() {
   const setRightTab = usePlayerStore((s) => s.setRightTab)
 
   const favorites = useLibraryStore((s) => s.favorites)
+  const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
@@ -266,6 +268,7 @@ export function FullPlayer() {
                 variant="full"
                 loading={lyricLoading}
                 emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
+                showTranslation={showLyricTranslation}
               />
             </div>
           </div>

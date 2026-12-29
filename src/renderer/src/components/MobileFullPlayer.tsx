@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { CheckCircle2, Image as ImageIcon, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
+import { useSettingsStore } from '@/store/settings'
 import { useAppStore } from '@/store/app'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
@@ -13,6 +14,7 @@ import { openTrackMenu } from '@/lib/menus'
 import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
+import { MarqueeText } from './MarqueeText'
 import {
   QqChevronDown,
   QqClose,
@@ -69,6 +71,7 @@ export function MobileFullPlayer() {
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer)
 
   const favorites = useLibraryStore((s) => s.favorites)
+  const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
@@ -275,7 +278,7 @@ export function MobileFullPlayer() {
                 </div>
                 <div className="mobile-full-title-row">
                   <div className="mobile-full-title-text">
-                    <h1>{currentTrack.name}</h1>
+                    <h1><MarqueeText text={currentTrack.name} /></h1>
                   </div>
                   <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
                     <QqHeart size={28} filled={isFav} />
@@ -372,7 +375,7 @@ export function MobileFullPlayer() {
               <div className="mobile-full-main mobile-full-lyrics-mode">
                 <div className="mobile-full-lyrics-head">
                   <div className="mobile-full-title-text">
-                    <h1>{currentTrack.name}</h1>
+                    <h1><MarqueeText text={currentTrack.name} /></h1>
                     <p>{currentTrack.artist.join(' / ') || '未知歌手'}</p>
                   </div>
                   <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
@@ -388,6 +391,7 @@ export function MobileFullPlayer() {
                     loading={lyricLoading}
                     emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
                     scrollRatio={0.17}
+                    showTranslation={showLyricTranslation}
                   />
                   {lyricError && (
                     <button type="button" className="mobile-full-lyric-retry" onClick={() => reloadLyrics(currentTrack).catch(() => undefined)}>

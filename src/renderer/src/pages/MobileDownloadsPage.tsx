@@ -1,0 +1,273 @@
+import { useMemo, useState } from 'react'
+import type { DownloadTask, Track } from '@shared/types'
+import { qualityShort } from '@shared/quality'
+import { useAppStore } from '@/store/app'
+import { useDownloadsStore, activeDownloadCount } from '@/store/downloads'
+import { useSettingsStore } from '@/store/settings'
+import { useLibraryStore } from '@/store/library'
+import { usePlayerStore } from '@/store/player'
+import { toast } from '@/store/toast'
+import { openDownloadTaskMenu } from '@/lib/menus'
+import { formatBytes, formatDateTime, formatEta, formatSpeed, safeError } from '@/lib/utils'
+import { MobileQqHeader } from '@/components/MobileQqHeader'
+import {
+  QqCheckList,
+  QqDiamond,
+  QqDownload,
+  QqDownloadCircle,
+  QqMore,
+  QqPause,
+  QqPlay
+} from '@/components/QqIcons'
+
+const ACTIVE_STATUSES = new Set(['queued', 'resolving', 'downloading', 'paused', 'processing'])
+
+function statusText(task: DownloadTask): string {
+  switch (task.status) {
+    case 'queued':
+      return '排队中，点击可暂停'
+    case 'resolving':
+      return '正在解析下载地址…'
+    case 'downloading':
+      return `${formatBytes(task.receivedBytes)} / ${formatBytes(task.totalBytes)} · ${formatSpeed(task.speed)} · 剩余 ${formatEta(task.eta)}`
+    case 'paused':
+      return '点击继续下载'
+    case 'processing':
+      return '下载完成，正在写入封面与歌词…'
+    case 'completed': {
+      const parts = [formatBytes(task.totalBytes || task.receivedBytes), formatDateTime(task.completedAt)]
+      return parts.filter(Boolean).join(' · ')
+    }
+    case 'error':
+      return task.error || '下载失败，点击重试'
+    default:
+      return ''
+  }
+}
+
+export function MobileDownloadsPage() {
+  const navigate = useAppStore((s) => s.navigate)
+  const openContextMenu = useAppStore((s) => s.openContextMenu)
+  const tasks = useDownloadsStore((s) => s.tasks)
+  const settings = useSettingsStore((s) => s.settings)
+  const playTrack = usePlayerStore((s) => s.playTrack)
+  const [showCompleted, setShowCompleted] = useState(true)
+  const [starting, setStarting] = useState(false)
+
+  const activeCount = activeDownloadCount(tasks)
+  const pausedTasks = tasks.filter((t) => t.status === 'paused' || t.status === 'error')
+  const completedCount = tasks.filter((t) => t.status === 'completed').length
+  const activeTasks = tasks.filter((t) => ['queued', 'resolving', 'downloading', 'processing'].includes(t.status))
+  const startCount = pausedTasks.length + activeTasks.length
+
+  const visible = useMemo(() => {
+    const order: Record<string, number> = { downloading: 0, resolving: 1, queued: 2, processing: 3, paused: 4, error: 5, completed: 6 }
+    const list = tasks.filter((t) => showCompleted || t.status !== 'completed')
+    return [...list].sort((a, b) => {
+      const d = (order[a.status] ?? 9) - (order[b.status] ?? 9)
+      return d !== 0 ? d : (b.createdAt || 0) - (a.createdAt || 0)
+    })
+  }, [tasks, showCompleted])
+
+  const playLocalTask = (task: DownloadTask) => {
+    if (!task.filePath) return
+    const local = useLibraryStore.getState().localTracks.find((t) => t.filePath === task.filePath)
+    const track: Track =
+      local ||
+      ({
+        ...task.track,
+        id: `local:dl:${task.id}`,
+        source: 'local',
+        filePath: task.filePath,
+        fileName: task.fileName,
+        url_id: task.filePath,
+        lyric_id: task.filePath
+      } as Track)
+    playTrack(track).catch(() => undefined)
+  }
+
+  const removeTask = async (task: DownloadTask, deleteFile = false) => {
+    if (deleteFile) {
+      const ok = window.confirm(`确定删除本地文件「${task.fileName || task.track.name}」吗？\n文件将从磁盘永久删除，无法恢复。`)
+      if (!ok) return
+    }
+    try {
+      await useDownloadsStore.getState().remove(task.id, deleteFile)
+      if (deleteFile && task.filePath) {
+        const lib = useLibraryStore.getState()
+        for (const t of lib.localTracks) {
+          if (t.filePath === task.filePath) lib.removeLocalTrack(t.id, true)
+        }
+      }
+      toast.success(deleteFile ? '已删除下载记录和本地文件' : '已删除下载记录', task.track.name)
+    } catch (err) {
+      toast.error('操作失败', safeError(err))
+    }
+  }
+
+  const openTaskMenu = (e: React.MouseEvent, task: DownloadTask) => {
+    e.stopPropagation()
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openDownloadTaskMenu(task.id, Math.max(12, rect.right - 220), rect.bottom + 4, {
+      title: task.track.name,
+      subtitle: `${task.track.artist.join(' / ')} · ${qualityShort(task.actualBr || task.quality)}`,
+      cover: task.track.pic,
+      filePath: task.filePath,
+      status: task.status,
+      onOpenFile: () => useDownloadsStore.getState().openFile(task.id).catch(() => undefined),
+      onOpenFolder: () => useDownloadsStore.getState().openFolder(task.id).catch(() => undefined),
+      onRetry: task.status === 'error' || task.status === 'paused' ? () => useDownloadsStore.getState().resume(task.id).catch(() => undefined) : undefined,
+      onRemove: () => removeTask(task, false).catch(() => undefined),
+      onDeleteFile: task.status === 'completed' ? () => removeTask(task, true).catch(() => undefined) : undefined
+    })
+  }
+
+  const startAll = async () => {
+    if (starting) return
+    if (!pausedTasks.length) {
+      if (activeCount > 0) toast.info('任务正在下载中', `当前有 ${activeCount} 个任务进行中`)
+      else toast.info('暂无可开始的任务')
+      return
+    }
+    setStarting(true)
+    try {
+      for (const task of pausedTasks) {
+        await useDownloadsStore.getState().resume(task.id).catch(() => undefined)
+      }
+      toast.success(`已开始 ${pausedTasks.length} 个下载任务`)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const openHeaderMenu = (e: React.MouseEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openContextMenu({
+      x: Math.max(12, rect.right - 220),
+      y: rect.bottom + 6,
+      items: [
+        { id: 'dir', label: '打开下载目录', icon: <QqDownloadCircle size={16} />, onClick: () => window.pulque.app.openPath(settings.downloadDir).catch(() => undefined) },
+        { id: 'settings', label: '下载与音质设置', icon: <QqMore size={16} />, onClick: () => navigate({ name: 'settings' }) },
+        {
+          id: 'clear',
+          label: '清除已完成记录',
+          icon: <QqCheckList size={16} />,
+          disabled: completedCount === 0,
+          onClick: () => {
+            useDownloadsStore.getState().clearCompleted().catch(() => undefined)
+            toast.success('已清除完成记录', '本地文件不会被删除')
+          }
+        }
+      ]
+    })
+  }
+
+  const openTask = (task: DownloadTask) => {
+    if (task.status === 'completed') {
+      playLocalTask(task)
+      return
+    }
+    if (task.status === 'paused' || task.status === 'error') {
+      useDownloadsStore.getState().resume(task.id).catch((err) => toast.error('继续下载失败', safeError(err)))
+      return
+    }
+    if (task.status === 'downloading') {
+      useDownloadsStore.getState().pause(task.id).catch((err) => toast.error('暂停失败', safeError(err)))
+      return
+    }
+    toast.info('正在处理下载任务', task.track.name)
+  }
+
+  return (
+    <div className="qq-subpage qq-dlpage">
+      <MobileQqHeader
+        title="正在下载"
+        right={
+          <button type="button" className="qq-dl-head-ring" onClick={openHeaderMenu} aria-label="下载选项">
+            <span>{tasks.length}</span>
+          </button>
+        }
+      />
+
+      <div className="qq-dl-banner">
+        <span className="qq-dl-banner-ic"><QqDiamond size={26} /></span>
+        <div className="qq-dl-banner-text">
+          <strong>下载完成自动保存到 Music/谱雀音乐</strong>
+          <span>支持后台下载与通知栏进度 · 已启用无损回退校验</span>
+        </div>
+        <button type="button" onClick={() => window.pulque.app.openPath(settings.downloadDir).catch(() => undefined)}>
+          打开目录
+        </button>
+      </div>
+
+      <div className="qq-play-toolbar qq-dl-toolbar">
+        <button
+          type="button"
+          className="qq-play-all qq-dl-start"
+          disabled={!startCount || starting}
+          onClick={() => startAll().catch(() => undefined)}
+        >
+          <span><QqDownload size={20} /></span>
+          全部开始({startCount})
+        </button>
+        <div className="qq-toolbar-icons">
+          <button
+            type="button"
+            className={showCompleted ? 'active' : ''}
+            onClick={() => setShowCompleted((v) => !v)}
+            aria-label="显示已完成"
+            title={showCompleted ? '隐藏已完成任务' : '显示已完成任务'}
+          >
+            <QqCheckList size={24} />
+          </button>
+        </div>
+      </div>
+
+      {visible.length === 0 ? (
+        <div className="qq-sub-empty">
+          <QqDownloadCircle size={44} />
+          <strong>{tasks.length ? '没有显示中的下载任务' : '还没有下载任务'}</strong>
+          <span>{tasks.length ? '点击右上角列表图标可重新显示已完成任务' : '在歌曲菜单中选择下载，即可离线畅听'}</span>
+          {!tasks.length && <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'search' })}>去搜索歌曲</button>}
+        </div>
+      ) : (
+        <div className="qq-dl-list">
+          {visible.map((task) => {
+            const vip = Number(task.track.fee || 0) === 1 || Number(task.track.fee || 0) === 4
+            const hq = (task.actualBr || task.quality || 0) >= 320 || task.track.lossless
+            const isActive = task.status === 'downloading' || task.status === 'resolving' || task.status === 'queued' || task.status === 'processing'
+            const pct = Math.max(0, Math.min(100, Math.round(task.progress || 0)))
+            return (
+              <div
+                key={task.id}
+                className={`qq-dl-row${task.status === 'completed' ? ' completed' : ''}${task.status === 'error' ? ' error' : ''}`}
+                onClick={() => openTask(task)}
+              >
+                <div className="qq-dl-row-main">
+                  <div className="qq-dl-title">
+                    <span>{task.track.name}</span>
+                    {hq && <em className="qq-mini-badge hq">HQ</em>}
+                    {vip && <em className="qq-mini-badge vip">VIP</em>}
+                  </div>
+                  <div className="qq-dl-sub">
+                    {isActive && task.status === 'downloading' && <QqPause size={13} />}
+                    {task.status === 'paused' && <QqPlay size={13} />}
+                    <span>{statusText(task)}</span>
+                  </div>
+                  {(task.status === 'downloading' || task.status === 'processing') && (
+                    <div className="qq-dl-progress">
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                  )}
+                </div>
+                <button type="button" className="qq-dl-more" onClick={(e) => openTaskMenu(e, task)} aria-label="更多操作">
+                  <QqMore size={22} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

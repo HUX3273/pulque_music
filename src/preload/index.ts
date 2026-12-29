@@ -107,9 +107,9 @@ const api = {
     onCommand: (cb: (command: string) => void) => on('player:command', cb)
   },
   update: {
-    check: async (_currentVersionCode: number) => null as any,
-    download: async (_info: any) => ({ path: '', size: 0 }),
-    install: async (_path: string) => undefined
+    check: (currentVersion: number | string) => ipcRenderer.invoke('update:check', currentVersion) as Promise<any>,
+    download: (info: any) => ipcRenderer.invoke('update:download', info) as Promise<{ path: string; size: number }>,
+    install: (path: string) => ipcRenderer.invoke('update:install', path) as Promise<boolean>
   },
   playback: {
     updateState: (_state: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number }) => Promise.resolve(),

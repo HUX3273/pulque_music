@@ -214,8 +214,10 @@ async function reconcile(): Promise<void> {
         task.status = 'queued'
         task.error = '网络波动，等待系统重试…'
       } else {
-        task.status = 'queued'
-        task.error = '系统下载暂停，等待恢复…'
+        task.status = 'paused'
+        task.error = '系统下载暂停，点击继续下载'
+        task.speed = 0
+        task.eta = undefined
       }
       if (prevStatus !== task.status) changed = true
     } else if (info.status === 'successful') {

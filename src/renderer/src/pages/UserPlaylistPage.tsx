@@ -13,12 +13,13 @@ import {
   Shuffle,
   Trash2
 } from 'lucide-react'
+import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatDate } from '@/lib/utils'
-import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrack, onlineRefFromTrack } from '@/lib/localSync'
+import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
@@ -122,16 +123,23 @@ export function UserPlaylistPage({ id }: { id: string }) {
     try {
       for (const t of targets) {
         if (isOnlineMatchCoolingDown()) break
-        const m = await matchOnlineTrack(t)
-        if (!m) {
+        const result = await matchOnlineTrackDetailed(t)
+        if (!result) {
           if (isLocalPlaceholder(t)) placeholdersLeft++
           await new Promise((resolve) => setTimeout(resolve, 450))
           continue
         }
+        const m = result.match
         if (isLocalPlaceholder(t)) {
           replaceLocalTrack(t, m)
         } else {
-          enrichLocalTrack(t, { pic: t.pic || m.pic || null, online: onlineRefFromTrack(m) })
+          const patch: Partial<Track> = { pic: t.pic || m.pic || null, online: onlineRefFromTrack(m) }
+          if (result.corrected) {
+            patch.name = result.corrected.name
+            patch.artist = result.corrected.artist
+            if (result.corrected.album) patch.album = result.corrected.album
+          }
+          enrichLocalTrack(t, patch)
         }
         matched++
         await new Promise((resolve) => setTimeout(resolve, 450))

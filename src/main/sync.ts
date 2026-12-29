@@ -157,6 +157,19 @@ export class SyncService {
     }
   }
 
+  getUpdateAuth(): { url: string; username: string; password: string; remoteDir: string } | null {
+    const config = this.getConfig()
+    const secrets = this.getSecrets()
+    if (!config.url || !config.username || !secrets.password) return null
+    const remoteDir = config.remotePath.replace(/^\/+|\/+$/g, '').split('/').slice(0, -1).join('/') || 'Qiyin'
+    return {
+      url: config.url.replace(/\/+$/, ''),
+      username: config.username,
+      password: secrets.password,
+      remoteDir
+    }
+  }
+
   saveConfig(input: SyncConfigInput): SyncStatus {
     const current = this.getConfig()
     const next: SyncConfig = {

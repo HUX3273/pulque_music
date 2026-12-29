@@ -193,17 +193,35 @@ export function findLocalTrackForOnline(track: Track, localTracks: Track[]): Tra
   return best
 }
 
-const onlineMatchCache = new Map<string, Track | null>()
+export interface OnlineMatchResult {
+  match: Track
+  corrected?: {
+    name: string
+    artist: string[]
+    album?: string
+  }
+}
+
+const onlineMatchCache = new Map<string, OnlineMatchResult | null>()
 let onlineMatchCooldownUntil = 0
 
 export function isOnlineMatchCoolingDown(): boolean {
   return Date.now() < onlineMatchCooldownUntil
 }
 
+function isUnknownArtistName(value: string): boolean {
+  const v = (value || '').trim().toLowerCase()
+  return !v || v === '未知歌手' || v === '<unknown>' || v === 'unknown' || v === '未知艺术家'
+}
+
+function knownArtists(track: Pick<Track, 'artist'>): string[] {
+  return (track.artist || []).map((a) => String(a || '').trim()).filter((a) => !isUnknownArtistName(a))
+}
+
 function pickBestOnlineMatch(localTrack: Track, items: Track[]): Track | null {
   const targetName = normalizeText(localTrack.name)
   if (!targetName) return null
-  const targetArtists = (localTrack.artist || []).map(normalizeText).filter(Boolean)
+  const targetArtists = knownArtists(localTrack).map(normalizeText).filter(Boolean)
   let best: Track | null = null
   let bestScore = -1
   for (const item of items) {
@@ -222,7 +240,7 @@ function pickBestOnlineMatch(localTrack: Track, items: Track[]): Track | null {
     if (localTrack.duration && item.duration && durDiff > 12000) continue
     let score = 1
     if (name === targetName) score += 5
-    if (artists.some((b) => targetArtists.includes(b))) score += 3
+    if (targetArtists.length && artists.some((b) => targetArtists.includes(b))) score += 3
     if (localTrack.album && item.album && normalizeText(localTrack.album) === normalizeText(item.album)) score += 2
     if (durDiff <= 1500) score += 3
     else if (durDiff <= 5000) score += 1
@@ -235,32 +253,83 @@ function pickBestOnlineMatch(localTrack: Track, items: Track[]): Track | null {
   return best
 }
 
-export async function matchOnlineTrack(localTrack: Track): Promise<Track | null> {
-  if (localTrack.source !== 'local') return localTrack
+function orientationCandidates(track: Track): { name: string; artist: string[] }[] {
+  const out: { name: string; artist: string[] }[] = []
+  const seen = new Set<string>()
+  const push = (name: string, artist: string[]) => {
+    const n = (name || '').trim()
+    const a = artist.map((x) => (x || '').trim()).filter((x) => !isUnknownArtistName(x))
+    if (!n) return
+    const key = `${normalizeText(n)}|${a.map(normalizeText).sort().join('/')}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ name: n, artist: a })
+  }
+  const artists = knownArtists(track)
+  push(track.name, artists)
+  if (artists.length) {
+    push(artists[0], [track.name])
+  }
+  const match = (track.name || '').match(/^(.+?)\s+[-–—]\s+(.+)$/)
+  if (match) {
+    const left = match[1].trim()
+    const right = match[2].trim()
+    push(left, [right])
+    push(right, [left])
+  }
+  return out
+}
+
+function orientationChanged(localTrack: Track, cand: { name: string; artist: string[] }): boolean {
+  return normalizeText(localTrack.name) !== normalizeText(cand.name) || artistKey(localTrack) !== artistKey({ artist: cand.artist } as Track)
+}
+
+export async function matchOnlineTrackDetailed(localTrack: Track): Promise<OnlineMatchResult | null> {
+  if (localTrack.source !== 'local') return null
   if (Date.now() < onlineMatchCooldownUntil) return null
   const key = localSyncId(localTrack)
   if (onlineMatchCache.has(key)) return onlineMatchCache.get(key) || null
-  const keyword = [localTrack.name, ...(localTrack.artist || [])].filter(Boolean).join(' ').trim()
-  if (!keyword) return null
+  const candidates = orientationCandidates(localTrack)
+  if (!candidates.length) return null
   try {
-    const res = await window.pulque.api.search(keyword, 'netease', 1, 8)
-    let best = pickBestOnlineMatch(localTrack, res?.items || [])
-    if (!best) {
-      const joox = await window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null)
-      best = pickBestOnlineMatch(localTrack, joox?.items || [])
+    for (const cand of candidates) {
+      const probe: Track = { ...localTrack, name: cand.name, artist: cand.artist.length ? cand.artist : ['未知歌手'] }
+      const keyword = [cand.name, ...cand.artist].filter(Boolean).join(' ').trim()
+      if (!keyword) continue
+      let best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'netease', 1, 8))?.items || [])
+      if (!best) {
+        best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null))?.items || [])
+      }
+      if (!best) {
+        best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null))?.items || [])
+      }
+      if (best) {
+        const result: OnlineMatchResult = { match: best }
+        if (orientationChanged(localTrack, cand)) {
+          const correctedName = String(best.name || cand.name || '').trim()
+          const correctedArtist = (best.artist || []).map((a) => String(a || '').trim()).filter(Boolean)
+          result.corrected = {
+            name: correctedName || cand.name,
+            artist: correctedArtist.length ? correctedArtist : cand.artist.length ? cand.artist : ['未知歌手'],
+            album: localTrack.album && localTrack.album !== '未知专辑' ? localTrack.album : best.album || undefined
+          }
+        }
+        onlineMatchCache.set(key, result)
+        return result
+      }
     }
-    if (!best) {
-      const flac = await window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null)
-      best = pickBestOnlineMatch(localTrack, flac?.items || [])
-    }
-    onlineMatchCache.set(key, best)
-    return best
+    onlineMatchCache.set(key, null)
+    return null
   } catch {
     onlineMatchCooldownUntil = Date.now() + 30_000
     return null
   }
 }
 
+export async function matchOnlineTrack(localTrack: Track): Promise<Track | null> {
+  const result = await matchOnlineTrackDetailed(localTrack)
+  return result?.match || null
+}
 
 export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
   return {

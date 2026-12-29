@@ -3,6 +3,7 @@ import { QqHeart, QqPause, QqPlay, QqQueue } from './QqIcons'
 import { usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { Cover } from './Cover'
+import { MarqueeText } from './MarqueeText'
 import { setCoverTransitionFrom } from '@/lib/coverTransition'
 
 export function MobileMiniPlayer() {
@@ -55,7 +56,7 @@ export function MobileMiniPlayer() {
         </svg>
       </div>
       <div className="qq-mini-meta">
-        <div className="qq-mini-title">{currentTrack.name} - {artistText}</div>
+        <div className="qq-mini-title"><MarqueeText text={`${currentTrack.name} - ${artistText}`} speed={32} hold={1800} /></div>
         {vip && <span className="qq-vip-badge">VIP</span>}
         {!vip && currentTrack.lossless && <span className="qq-vip-badge lossless">无损</span>}
       </div>

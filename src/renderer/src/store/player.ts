@@ -4,7 +4,7 @@ import { audioEngine } from '@/lib/audio'
 import { clamp, safeError, shuffleArray } from '@/lib/utils'
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
-import { findLocalTrackForOnline, matchOnlineTrack, onlineRefFromTrack } from '@/lib/localSync'
+import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { toast } from './toast'
 
 export type RightTab = 'lyrics' | 'queue' | 'info'
@@ -210,12 +210,18 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
 
   if (track.source === 'local' && track.filePath && (!track.pic || !track.online)) {
     const target = track
-    matchOnlineTrack(target)
-      .then((matched) => {
-        if (!matched) return
+    matchOnlineTrackDetailed(target)
+      .then((result) => {
+        if (!result) return
+        const matched = result.match
         const patch: Partial<Track> = {
           pic: target.pic || matched.pic || null,
           online: onlineRefFromTrack(matched)
+        }
+        if (result.corrected) {
+          patch.name = result.corrected.name
+          patch.artist = result.corrected.artist
+          if (result.corrected.album) patch.album = result.corrected.album
         }
         useLibraryStore.getState().enrichLocalTrack(target, patch)
         const cur = usePlayerStore.getState()

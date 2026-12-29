@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { Track } from '@shared/types'
 import { useLibraryStore } from '@/store/library'
-import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrack, onlineRefFromTrack } from './localSync'
+import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from './localSync'
 
 const inFlight = new Set<string>()
 let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -31,11 +31,24 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
         }
         inFlight.add(key)
         try {
-          const matched = await matchOnlineTrack(t)
+          const result = await matchOnlineTrackDetailed(t)
           if (disposed) return
-          if (matched) {
-            if (isLocalPlaceholder(t)) replaceLocalTrack(t, matched)
-            else enrichLocalTrack(t, { pic: t.pic || matched.pic || null, online: onlineRefFromTrack(matched) })
+          if (result) {
+            const matched = result.match
+            if (isLocalPlaceholder(t)) {
+              replaceLocalTrack(t, matched)
+            } else {
+              const patch: Partial<Track> = {
+                pic: t.pic || matched.pic || null,
+                online: onlineRefFromTrack(matched)
+              }
+              if (result.corrected) {
+                patch.name = result.corrected.name
+                patch.artist = result.corrected.artist
+                if (result.corrected.album) patch.album = result.corrected.album
+              }
+              enrichLocalTrack(t, patch)
+            }
           }
         } finally {
           inFlight.delete(key)

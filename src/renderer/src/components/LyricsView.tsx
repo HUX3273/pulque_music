@@ -13,6 +13,7 @@ interface LyricsViewProps {
   emptyText?: string
   className?: string
   scrollRatio?: number
+  showTranslation?: boolean
 }
 
 export function LyricsView({
@@ -23,7 +24,8 @@ export function LyricsView({
   loading = false,
   emptyText = '暂无歌词',
   className,
-  scrollRatio = 0.5
+  scrollRatio = 0.5,
+  showTranslation = true
 }: LyricsViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([])
@@ -101,7 +103,7 @@ export function LyricsView({
               }}
             >
               <span className="lyric-text">{line.text}</span>
-              {line.translation && <span className="lyric-translation">{line.translation}</span>}
+              {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
             </button>
           )
         })}

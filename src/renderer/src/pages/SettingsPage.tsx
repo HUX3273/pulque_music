@@ -370,18 +370,28 @@ export function SettingsPage() {
           <h1 className="page-title">设置</h1>
           <p className="page-subtitle">{mobile ? '调整播放、下载、外观与云同步，让谱雀更符合你的习惯' : '调整播放、下载、外观与桌面歌词，让谱雀更符合你的习惯'}</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => {
-            if (!window.confirm('确定恢复默认设置吗？歌单、喜欢列表与本地曲库不会受影响。')) return
-            reset()
-            toast.success('已恢复默认设置')
-          }}
-        >
-          <RotateCcw size={15} />
-          恢复默认设置
-        </button>
+        <div className="page-head-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => window.dispatchEvent(new CustomEvent('pulque:open-update'))}
+          >
+            <RefreshCw size={15} />
+            检查更新
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              if (!window.confirm('确定恢复默认设置吗？歌单、喜欢列表与本地曲库不会受影响。')) return
+              reset()
+              toast.success('已恢复默认设置')
+            }}
+          >
+            <RotateCcw size={15} />
+            恢复默认设置
+          </button>
+        </div>
       </div>
 
       <div className="settings-layout">

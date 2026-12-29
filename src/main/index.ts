@@ -15,6 +15,8 @@ import {
 } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
 import type {
   BackupData,
   DesktopLyricPayload,
@@ -822,6 +824,95 @@ function registerIpc(): void {
     return true
   })
   ipcMain.handle('sync:logout', () => syncService.logout())
+
+  ipcMain.handle('update:check', async (_event, currentVersion: string) => {
+    const auth = syncService.getUpdateAuth()
+    if (!auth) throw new Error('请先登录云账号（WebDAV）后再检查更新')
+    const manifestUrl = `${auth.url}/${auth.remoteDir}/updates/windows-latest.json`
+    const res = await fetch(manifestUrl, {
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${auth.username}:${auth.password}`, 'utf8').toString('base64')}`,
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(12_000)
+    })
+    if (res.status === 404) return null
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误')
+    if (!res.ok) throw new Error(`检查更新失败（HTTP ${res.status}）`)
+    let data: any
+    try {
+      data = await res.json()
+    } catch {
+      throw new Error('更新清单格式不正确')
+    }
+    const version = String(data?.version || '').trim()
+    if (!version) return null
+    const cur = String(currentVersion || app.getVersion() || '0.0.0').split('-')[0].split('.').map((n) => Number(n) || 0)
+    const next = version.split('-')[0].split('.').map((n) => Number(n) || 0)
+    const len = Math.max(cur.length, next.length, 3)
+    let newer = false
+    for (let i = 0; i < len; i++) {
+      const a = cur[i] || 0
+      const b = next[i] || 0
+      if (b > a) {
+        newer = true
+        break
+      }
+      if (b < a) break
+    }
+    if (!newer) return null
+    const file = path.basename(String(data?.file || `Pulque-Music-${version}-setup.exe`))
+    return {
+      version,
+      versionName: version,
+      size: Number(data?.size || 0),
+      notes: String(data?.notes || ''),
+      file,
+      sha256: String(data?.sha256 || ''),
+      path: `${auth.remoteDir}/updates/${file}`
+    }
+  })
+
+  ipcMain.handle('update:download', async (_event, info: any) => {
+    const auth = syncService.getUpdateAuth()
+    if (!auth) throw new Error('请先登录云账号（WebDAV）后再更新')
+    const file = path.basename(String(info?.file || ''))
+    if (!file) throw new Error('更新清单缺少安装包文件名')
+    const url = `${auth.url}/${auth.remoteDir}/updates/${file}`
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${auth.username}:${auth.password}`, 'utf8').toString('base64')}`
+      },
+      signal: AbortSignal.timeout(10 * 60_000)
+    })
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误')
+    if (!res.ok) throw new Error(`下载更新失败（HTTP ${res.status}）`)
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (info?.sha256) {
+      const hash = crypto.createHash('sha256').update(buf).digest('hex')
+      if (hash.toLowerCase() !== String(info.sha256).toLowerCase()) throw new Error('安装包校验失败，请重试')
+    }
+    const dir = path.join(app.getPath('temp'), 'pulque-update')
+    fs.mkdirSync(dir, { recursive: true })
+    const dest = path.join(dir, file)
+    fs.writeFileSync(dest, buf)
+    return { path: dest, size: buf.length }
+  })
+
+  ipcMain.handle('update:install', async (_event, filePath: string) => {
+    const target = String(filePath || '')
+    if (!target || !fs.existsSync(target)) throw new Error('安装包不存在，请重新下载')
+    const child = spawn(target, ['/S'], { detached: true, stdio: 'ignore' })
+    child.unref()
+    setTimeout(() => {
+      try {
+        app.quit()
+      } catch {
+        // ignore
+      }
+    }, 900)
+    return true
+  })
 
   ipcMain.handle('backup:export', async (_event, data: BackupData) => {
     const stamp = new Date().toISOString().slice(0, 10)

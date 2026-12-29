@@ -26,7 +26,13 @@ import { Toasts } from '@/components/Toasts'
 import { MobileNav } from '@/components/MobileNav'
 import { MobileHeader } from '@/components/MobileHeader'
 import { MobileMiniPlayer } from '@/components/MobileMiniPlayer'
+import { MobileUpdateModal } from '@/components/MobileUpdateModal'
 const MobileFullPlayer = lazy(() => import('@/components/MobileFullPlayer').then((m) => ({ default: m.MobileFullPlayer })))
+const MobileLikedPage = lazy(() => import('@/pages/MobileLikedPage').then((m) => ({ default: m.MobileLikedPage })))
+const MobileLocalPage = lazy(() => import('@/pages/MobileLocalPage').then((m) => ({ default: m.MobileLocalPage })))
+const MobilePlaylistsPage = lazy(() => import('@/pages/MobilePlaylistsPage').then((m) => ({ default: m.MobilePlaylistsPage })))
+const MobileDownloadsPage = lazy(() => import('@/pages/MobileDownloadsPage').then((m) => ({ default: m.MobileDownloadsPage })))
+const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then((m) => ({ default: m.MobileSettingsPage })))
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
 const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
 const PlaylistPage = lazy(() => import('@/pages/PlaylistPage').then((m) => ({ default: m.PlaylistPage })))
@@ -51,6 +57,8 @@ export default function App() {
   const mainRef = useRef<HTMLDivElement | null>(null)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<any | null>(null)
 
   const theme = useSettingsStore((s) => s.settings.theme)
   const accent = useSettingsStore((s) => s.settings.accent)
@@ -77,6 +85,39 @@ export default function App() {
       if (typeof fn === 'function') fn(theme).catch(() => undefined)
     }
   }, [theme, accent, reduceMotion])
+
+  useEffect(() => {
+    const onOpenUpdate = () => {
+      setUpdateInfo(null)
+      setUpdateOpen(true)
+    }
+    window.addEventListener('pulque:open-update', onOpenUpdate)
+    return () => window.removeEventListener('pulque:open-update', onOpenUpdate)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const info: any = await window.pulque.app.info()
+        const mobile = info?.platform === 'android'
+        const result: any = await window.pulque.update.check(mobile ? Number(info?.versionCode || 0) : String(info?.version || ''))
+        if (cancelled || !result) return
+        const ver = String(result.versionName || result.version || result.versionCode || '')
+        const prompted = localStorage.getItem('pulque_update_prompted_version') || ''
+        if (!ver || ver === prompted) return
+        localStorage.setItem('pulque_update_prompted_version', ver)
+        setUpdateInfo(result)
+        setUpdateOpen(true)
+      } catch {
+        // auto update check is best-effort (offline / not logged in)
+      }
+    }, 2200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [])
 
   useEffect(() => {
     const onBack = () => {
@@ -501,6 +542,16 @@ export default function App() {
         return <MobileLibraryPage />
       case 'ai-lab':
         return <MobileAiLabPage />
+      case 'liked':
+        return <MobileLikedPage />
+      case 'local':
+        return <MobileLocalPage />
+      case 'playlists':
+        return <MobilePlaylistsPage />
+      case 'downloads':
+        return <MobileDownloadsPage />
+      case 'settings':
+        return <MobileSettingsPage />
       default:
         return renderPage()
     }
@@ -510,17 +561,18 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const hideHeader = isSearchPage || isAiLab
+    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings'].includes(page.name)
+    const hideHeader = isSearchPage || isAiLab || isQqSubpage
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}`}>
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}`}>
         {!hideHeader && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
-          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}`}>
+          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}>
             <Suspense fallback={null}>{renderMobilePage()}</Suspense>
           </div>
         </main>
         <MobileMiniPlayer />
-        <MobileNav />
+        {!isQqSubpage && <MobileNav />}
         {fullPlayerOpen && (
           <Suspense fallback={null}>
             <MobileFullPlayer />
@@ -532,6 +584,7 @@ export default function App() {
         <CommentsDrawer />
         <LoginModal />
         <Toasts />
+        <MobileUpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} initialInfo={updateInfo} />
       </div>
     )
   }
@@ -555,6 +608,7 @@ export default function App() {
       <CommentsDrawer />
       <LoginModal />
       <Toasts />
+      <MobileUpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} initialInfo={updateInfo} />
       {dragging && (
         <div className="drop-overlay">
           <div className="drop-card">

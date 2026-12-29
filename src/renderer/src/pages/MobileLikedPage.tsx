@@ -1,0 +1,401 @@
+import { useMemo, useState } from 'react'
+import type { Track } from '@shared/types'
+import { useAppStore } from '@/store/app'
+import { useLibraryStore } from '@/store/library'
+import { usePlayerStore } from '@/store/player'
+import { useSyncStore } from '@/store/sync'
+import { toast } from '@/store/toast'
+import { Cover } from '@/components/Cover'
+import { MobileQqHeader } from '@/components/MobileQqHeader'
+import {
+  QqAddPlaylist,
+  QqBell,
+  QqChevronRight,
+  QqDownload,
+  QqFilter,
+  QqHeadphones,
+  QqHeart,
+  QqMore,
+  QqPlay,
+  QqShare,
+  QqSort,
+  QqStack
+} from '@/components/QqIcons'
+
+type LikedTab = 'songs' | 'albums' | 'artists' | 'playlists'
+type SortKey = 'default' | 'title' | 'artist'
+
+function trackKey(t: Track): string {
+  return `${t.source}:${t.id}`
+}
+
+function norm(v: string): string {
+  return (v || '').toLowerCase()
+}
+
+export function MobileLikedPage() {
+  const navigate = useAppStore((s) => s.navigate)
+  const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
+  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
+  const openContextMenu = useAppStore((s) => s.openContextMenu)
+  const favorites = useLibraryStore((s) => s.favorites)
+  const playlists = useLibraryStore((s) => s.playlists)
+  const history = useLibraryStore((s) => s.history)
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const playAll = usePlayerStore((s) => s.playAll)
+  const playTrack = usePlayerStore((s) => s.playTrack)
+  const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const syncConfigured = useSyncStore((s) => Boolean(s.status?.configured))
+
+  const [tab, setTab] = useState<LikedTab>('songs')
+  const [sort, setSort] = useState<SortKey>('default')
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+
+  const playCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const h of history) {
+      const key = trackKey(h.track)
+      map.set(key, (map.get(key) || 0) + (h.playCount || 1))
+    }
+    return map
+  }, [history])
+
+  const albums = useMemo(() => {
+    const map = new Map<string, Track[]>()
+    for (const t of favorites) {
+      const key = t.album || '未知专辑'
+      const list = map.get(key) || []
+      list.push(t)
+      map.set(key, list)
+    }
+    return [...map.entries()]
+      .map(([name, tracks]) => ({ name, tracks, cover: tracks.find((t) => t.pic)?.pic }))
+      .sort((a, b) => b.tracks.length - a.tracks.length)
+  }, [favorites])
+
+  const artists = useMemo(() => {
+    const map = new Map<string, Track[]>()
+    for (const t of favorites) {
+      const key = t.artist[0] || '未知歌手'
+      const list = map.get(key) || []
+      list.push(t)
+      map.set(key, list)
+    }
+    return [...map.entries()]
+      .map(([name, tracks]) => ({ name, tracks, cover: tracks.find((t) => t.pic)?.pic }))
+      .sort((a, b) => b.tracks.length - a.tracks.length)
+  }, [favorites])
+
+  const visibleTracks = useMemo(() => {
+    const q = norm(filter.trim())
+    let list = favorites.filter((t) => {
+      if (!q) return true
+      return norm(t.name).includes(q) || norm(t.artist.join(' ')).includes(q) || norm(t.album).includes(q)
+    })
+    if (sort === 'title') list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    else if (sort === 'artist') list = [...list].sort((a, b) => a.artist.join('/').localeCompare(b.artist.join('/'), 'zh-CN'))
+    return list
+  }, [favorites, filter, sort])
+
+  const downloadable = useMemo(() => favorites.filter((t) => t.source !== 'local'), [favorites])
+  const selectedTracks = useMemo(() => favorites.filter((t) => selected.has(trackKey(t))), [favorites, selected])
+
+  const toggleSelect = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const exitSelection = () => {
+    setSelectionMode(false)
+    setSelected(new Set())
+  }
+
+  const batchUnlike = () => {
+    if (!selectedTracks.length) return
+    selectedTracks.forEach((t) => toggleFavorite(t))
+    toast.success(`已取消喜欢 ${selectedTracks.length} 首歌曲`)
+    exitSelection()
+  }
+
+  const openMore = (e: React.MouseEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openContextMenu({
+      x: rect.right - 8,
+      y: rect.bottom + 6,
+      items: [
+        { id: 'play', label: '全部播放', icon: <QqPlay size={16} />, disabled: !favorites.length, onClick: () => playAll(favorites, 0).catch(() => undefined) },
+        { id: 'shuffle', label: '随机播放', icon: <QqPlay size={16} />, disabled: !favorites.length, onClick: () => shufflePlay(favorites).catch(() => undefined) },
+        { id: 'download', label: '下载全部', icon: <QqDownload size={16} />, disabled: !downloadable.length, onClick: () => openDownloadDialog(downloadable, '我喜欢') },
+        { id: 'select', label: '批量管理', icon: <QqStack size={16} />, disabled: !favorites.length, onClick: () => setSelectionMode(true) }
+      ]
+    })
+  }
+
+  const openTrackMenu = (e: React.MouseEvent, track: Track) => {
+    e.stopPropagation()
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openContextMenu({
+      x: rect.right - 8,
+      y: rect.bottom + 4,
+      header: { title: track.name, subtitle: track.artist.join(' / '), cover: track.pic },
+      items: [
+        { id: 'play', label: '播放', icon: <QqPlay size={16} />, onClick: () => playTrack(track, visibleTracks).catch(() => undefined) },
+        { id: 'add', label: '添加到歌单', icon: <QqAddPlaylist size={16} />, onClick: () => openAddToPlaylist([track]) },
+        { id: 'download', label: '下载', icon: <QqDownload size={16} />, disabled: track.source === 'local', onClick: () => openDownloadDialog([track], track.name) },
+        {
+          id: 'unlike',
+          label: '取消喜欢',
+          icon: <QqHeart size={16} />,
+          danger: true,
+          onClick: () => {
+            toggleFavorite(track)
+            toast.success('已取消喜欢', track.name)
+          }
+        }
+      ]
+    })
+  }
+
+  const cycleSort = () => {
+    setSort((s) => (s === 'default' ? 'title' : s === 'title' ? 'artist' : 'default'))
+  }
+
+  const tabs: { key: LikedTab; label: string; count: number }[] = [
+    { key: 'songs', label: '歌曲', count: favorites.length },
+    { key: 'albums', label: '专辑', count: albums.length },
+    { key: 'artists', label: '歌手', count: artists.length },
+    { key: 'playlists', label: '歌单', count: playlists.length }
+  ]
+
+  return (
+    <div className="qq-subpage qq-liked">
+      <MobileQqHeader
+        title="我的收藏"
+        right={
+          <>
+            <button type="button" className="qq-head-btn" onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="批量管理">
+              <QqStack size={24} />
+            </button>
+            <button type="button" className="qq-head-btn" onClick={() => openAddToPlaylist(favorites)} disabled={!favorites.length} aria-label="收藏到歌单">
+              <QqShare size={24} />
+            </button>
+            <button type="button" className="qq-head-btn" onClick={openMore} aria-label="更多">
+              <QqMore size={24} />
+            </button>
+          </>
+        }
+      />
+
+      <div className="qq-liked-tabs">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            className={`qq-liked-tab${tab === t.key ? ' active' : ''}`}
+            onClick={() => setTab(t.key)}
+          >
+            {t.label} {t.count}
+          </button>
+        ))}
+      </div>
+
+      {filterOpen && (
+        <div className="qq-inline-filter">
+          <input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="搜索收藏的歌曲、歌手或专辑"
+            autoFocus
+          />
+          {filter && (
+            <button type="button" onClick={() => setFilter('')}>清除</button>
+          )}
+        </div>
+      )}
+
+      {selectionMode && (
+        <div className="qq-select-bar">
+          <span>已选 {selectedTracks.length} 首</span>
+          <div>
+            <button type="button" onClick={() => setSelected(new Set(favorites.map(trackKey)))}>全选</button>
+            <button type="button" onClick={() => setSelected(new Set())}>取消</button>
+            <button type="button" onClick={() => openDownloadDialog(selectedTracks.filter((t) => t.source !== 'local'), '我喜欢 · 选中歌曲')} disabled={!selectedTracks.some((t) => t.source !== 'local')}>下载</button>
+            <button type="button" className="danger" onClick={batchUnlike} disabled={!selectedTracks.length}>取消喜欢</button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'songs' && (
+        <>
+          <div className="qq-play-toolbar">
+            <button
+              type="button"
+              className="qq-play-all"
+              disabled={!favorites.length}
+              onClick={() => playAll(visibleTracks, 0).catch(() => undefined)}
+            >
+              <span><QqPlay size={18} /></span>
+              全部播放({visibleTracks.length})
+            </button>
+            <div className="qq-toolbar-icons">
+              <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={24} /></button>
+              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={cycleSort} aria-label="排序"><QqSort size={24} /></button>
+              <button type="button" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length} aria-label="下载全部"><QqDownload size={24} /></button>
+              <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqStack size={24} /></button>
+            </div>
+          </div>
+          <div className="qq-info-strip">
+            {favorites.length
+              ? `已收藏 ${favorites.length} 首歌曲 · ${syncConfigured ? '新增歌曲将自动同步到云端' : '登录云账号后可跨设备同步'}`
+              : '还没有收藏的歌曲'}
+          </div>
+
+          {visibleTracks.length === 0 ? (
+            <div className="qq-sub-empty">
+              <QqHeart size={42} />
+              <strong>{favorites.length ? '没有匹配的歌曲' : '还没有喜欢的歌曲'}</strong>
+              <span>{favorites.length ? '换个关键词试试' : '在歌曲右侧点击红心，收藏你喜欢的音乐'}</span>
+              {!favorites.length && (
+                <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'search' })}>去发现音乐</button>
+              )}
+            </div>
+          ) : (
+            <div className="qq-liked-list">
+              {visibleTracks.map((track, idx) => {
+                const key = trackKey(track)
+                const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
+                const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
+                const plays = playCounts.get(key) || 0
+                const checked = selected.has(key)
+                return (
+                  <div
+                    key={key}
+                    className={`qq-track-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
+                    onClick={() => {
+                      if (selectionMode) toggleSelect(key)
+                      else playTrack(track, visibleTracks).catch(() => undefined)
+                    }}
+                  >
+                    {selectionMode ? (
+                      <span className={`qq-row-check${checked ? ' on' : ''}`}>{checked ? '✓' : ''}</span>
+                    ) : (
+                      <span className="qq-row-index">{idx + 1}</span>
+                    )}
+                    <div className="qq-row-body">
+                      <div className="qq-row-title">{track.name}</div>
+                      <div className="qq-row-sub">
+                        <span>{track.artist.join(' / ') || '未知歌手'}</span>
+                        {vip && <em className="qq-mini-badge vip">VIP</em>}
+                        {track.lossless && <em className="qq-mini-badge hq">HQ</em>}
+                        {plays > 0 && (
+                          <span className="qq-row-plays">
+                            <QqHeadphones size={13} /> {plays}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {!selectionMode && (
+                      <div className="qq-row-actions">
+                        {playing && <span className="qq-row-bell"><QqBell size={20} /></span>}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openAddToPlaylist([track])
+                          }}
+                          aria-label="添加到歌单"
+                        >
+                          <QqAddPlaylist size={22} />
+                        </button>
+                        <button type="button" onClick={(e) => openTrackMenu(e, track)} aria-label="更多">
+                          <QqMore size={22} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'albums' && (
+        <div className="qq-group-list">
+          {albums.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏专辑</strong><span>收藏歌曲后会自动按专辑归类</span></div>}
+          {albums.map((al) => (
+            <button
+              key={al.name}
+              type="button"
+              className="qq-group-row"
+              onClick={() => playAll(al.tracks, 0).catch(() => undefined)}
+            >
+              <div className="qq-group-cover"><Cover src={al.cover} seed={al.name} /></div>
+              <div className="qq-group-info">
+                <strong>{al.name}</strong>
+                <span>{al.tracks[0]?.artist.join(' / ') || '未知歌手'} · {al.tracks.length} 首</span>
+              </div>
+              <QqChevronRight size={20} />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === 'artists' && (
+        <div className="qq-group-list">
+          {artists.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏歌手</strong><span>收藏歌曲后会自动按歌手归类</span></div>}
+          {artists.map((ar) => (
+            <button
+              key={ar.name}
+              type="button"
+              className="qq-group-row"
+              onClick={() => playAll(ar.tracks, 0).catch(() => undefined)}
+            >
+              <div className="qq-group-cover round"><Cover src={ar.cover} seed={ar.name} /></div>
+              <div className="qq-group-info">
+                <strong>{ar.name}</strong>
+                <span>{ar.tracks.length} 首收藏歌曲</span>
+              </div>
+              <QqChevronRight size={20} />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === 'playlists' && (
+        <div className="qq-group-list">
+          {playlists.length === 0 && (
+            <div className="qq-sub-empty">
+              <strong>暂无歌单</strong>
+              <span>在「我的」页面创建或管理歌单</span>
+              <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'playlists' })}>管理歌单</button>
+            </div>
+          )}
+          {playlists.map((pl) => (
+            <button
+              key={pl.id}
+              type="button"
+              className="qq-group-row"
+              onClick={() => navigate({ name: 'user-playlist', id: pl.id })}
+            >
+              <div className="qq-group-cover"><Cover src={pl.cover || pl.tracks.find((t) => t.pic)?.pic} seed={pl.name} /></div>
+              <div className="qq-group-info">
+                <strong>{pl.name}</strong>
+                <span>{pl.tracks.length} 首歌曲</span>
+              </div>
+              <QqChevronRight size={20} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
