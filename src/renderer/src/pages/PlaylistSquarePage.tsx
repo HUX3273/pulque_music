@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { LayoutGrid, Loader2, RefreshCw } from 'lucide-react'
+import { LayoutGrid, RefreshCw } from 'lucide-react'
 import type { OnlinePlaylist } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { usePlayerStore } from '@/store/player'
@@ -8,6 +8,7 @@ import { cn, safeError } from '@/lib/utils'
 import { PlaylistCard } from '@/components/PlaylistCard'
 import { CardGridSkeleton } from '@/components/Skeleton'
 import { EmptyState } from '@/components/EmptyState'
+import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 
 const CATEGORIES = [
   '全部',
@@ -68,7 +69,7 @@ export function PlaylistSquarePage() {
           return [...prev, ...(res.playlists as OnlinePlaylist[]).filter((p) => !seen.has(p.id))]
         })
       }
-      setHasMore(Boolean(res.hasMore))
+      setHasMore(Boolean(res.hasMore) && (res.playlists || []).length > 0)
     } catch (err) {
       if (reqId !== requestRef.current) return
       if (reset) setError(safeError(err))
@@ -172,15 +173,15 @@ export function PlaylistSquarePage() {
               />
             ))}
           </div>
-          {hasMore && (
-            <div className="load-more-wrap">
-              <button type="button" className="btn btn-secondary load-more-btn" onClick={() => load(false).catch(() => undefined)} disabled={loadingMore}>
-                {loadingMore ? <Loader2 size={16} className="spin" /> : null}
-                {loadingMore ? '正在加载…' : '加载更多歌单'}
-              </button>
-            </div>
-          )}
-          {!hasMore && <div className="list-end">已经到底啦 · 共 {playlists.length} 个歌单</div>}
+          <InfiniteScrollTrigger
+            hasMore={hasMore}
+            loading={loadingMore}
+            onLoadMore={() => {
+              if (loadingMore || loading || !hasMore) return
+              load(false).catch(() => undefined)
+            }}
+            endText={`已经到底啦 · 共 ${playlists.length} 个歌单`}
+          />
         </>
       )}
     </div>

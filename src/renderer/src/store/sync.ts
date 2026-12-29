@@ -36,6 +36,8 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'displayName',
   'lyricsFontSize',
   'lyricsAutoScroll',
+  'enabledSources',
+  'musicFreeUrl',
   'aiLabEnabled',
   'aiBaseUrl',
   'aiModel'

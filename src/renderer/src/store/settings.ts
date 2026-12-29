@@ -29,6 +29,8 @@ export const DEFAULT_SETTINGS: Settings = {
   displayName: '',
   lyricsFontSize: 21,
   lyricsAutoScroll: true,
+  enabledSources: { netease: true, joox: true, flac: true, musicfree: true },
+  musicFreeUrl: 'https://moro.cn.mt/plugins/index.json',
   aiLabEnabled: true,
   aiBaseUrl: 'https://opencode.ai/zen/v1',
   aiApiKey: 'public',

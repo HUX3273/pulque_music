@@ -1,6 +1,6 @@
 {
   "name": "pulque-music",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "谱雀 - 为 Windows 打造的桌面音乐播放器、下载器与云同步客户端",
   "main": "out/main/index.js",
   "author": "Pulque Music",
@@ -20,6 +20,8 @@
     "android:apk": "npm run cap:sync && cd android && gradlew.bat assembleDebug"
   },
   "dependencies": {
+    "@types/crypto-js": "^4.2.2",
+    "crypto-js": "^4.2.0",
     "lucide-react": "^1.96.0",
     "music-metadata": "^13.10.0",
     "node-id3": "^0.2.9",

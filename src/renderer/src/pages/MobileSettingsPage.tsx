@@ -69,10 +69,20 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const syncNow = useSyncStore((s) => s.syncNow)
 
-  const [version, setVersion] = useState('1.7.1')
+  const [version, setVersion] = useState('1.7.2')
   const [profileOpen, setProfileOpen] = useState(false)
   const profileAvatarRef = useRef<HTMLInputElement | null>(null)
   const lyricCacheCount = useLyricsStore((s) => Object.keys(s.cache).length)
+  const enabledSources = {
+    netease: true,
+    joox: true,
+    flac: true,
+    musicfree: true,
+    ...(settings.enabledSources || {})
+  }
+  const toggleSource = (key: 'netease' | 'joox' | 'flac' | 'musicfree', value: boolean) => {
+    update({ enabledSources: { ...enabledSources, [key]: value } })
+  }
 
   const displayName = (settings.displayName || '').trim()
   const accountName = syncStatus?.config.username || ''
@@ -83,7 +93,7 @@ export function MobileSettingsPage() {
     loadSyncStatus().catch(() => undefined)
     window.pulque.app
       .info()
-      .then((info) => setVersion(String(info.version || '1.7.1')))
+      .then((info) => setVersion(String(info.version || '1.7.2')))
       .catch(() => undefined)
   }, [loadSyncStatus])
 
@@ -149,6 +159,42 @@ export function MobileSettingsPage() {
           }
           right={<QqChevronRight size={22} />}
           onClick={openLogin}
+        />
+      </div>
+
+      <div className="qq-set-group-label">音乐源</div>
+      <div className="qq-set-group">
+        <SetRow
+          title="网易云音乐"
+          sub="搜索、歌单、排行榜、歌词与歌曲评论"
+          right={<Switch checked={enabledSources.netease} onChange={(v) => toggleSource('netease', v)} />}
+        />
+        <SetRow
+          title="Joox"
+          sub="综合搜索会并行检索 Joox；关闭后不再请求 Joox，减少等待"
+          right={<Switch checked={enabledSources.joox} onChange={(v) => toggleSource('joox', v)} />}
+        />
+        <SetRow
+          title="无损音乐"
+          sub="无损与高音质回退音源，内置文件大小与完整性校验"
+          right={<Switch checked={enabledSources.flac} onChange={(v) => toggleSource('flac', v)} />}
+        />
+        <SetRow
+          title="MusicFree 聚合音源"
+          sub="聚合酷我、酷狗、QQ、咪咕、网易、汽水插件；播放前自动校验音频，过滤试听片段与广告"
+          right={<Switch checked={enabledSources.musicfree} onChange={(v) => toggleSource('musicfree', v)} />}
+        />
+        <SetRow
+          title="MusicFree 订阅地址"
+          sub={settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json'}
+          right={<QqChevronRight size={22} />}
+          onClick={() => {
+            const next = window.prompt('MusicFree 插件订阅地址', settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json')
+            if (next && next.trim()) {
+              update({ musicFreeUrl: next.trim() })
+              toast.success('已更新 MusicFree 订阅地址', '下次搜索会加载新的插件列表')
+            }
+          }}
         />
       </div>
 

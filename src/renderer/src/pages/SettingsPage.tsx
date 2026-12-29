@@ -120,6 +120,7 @@ export function SettingsPage() {
 
   const [info, setInfo] = useState<{ version: string; paths: { userData: string; downloads: string; music: string; cache: string } } | null>(null)
   const [apiBaseInput, setApiBaseInput] = useState(settings.apiBase)
+  const [musicFreeUrlInput, setMusicFreeUrlInput] = useState(settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json')
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<ApiTestResult | null>(null)
   const [backupBusy, setBackupBusy] = useState(false)
@@ -151,6 +152,10 @@ export function SettingsPage() {
   useEffect(() => {
     setApiBaseInput(settings.apiBase)
   }, [settings.apiBase])
+
+  useEffect(() => {
+    setMusicFreeUrlInput(settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json')
+  }, [settings.musicFreeUrl])
 
   useEffect(() => {
     loadSyncStatus().catch(() => undefined)
@@ -194,6 +199,32 @@ export function SettingsPage() {
     setApiBaseInput(def)
     update({ apiBase: def })
     toast.success('已恢复默认 API 地址')
+  }
+
+  const enabledSources = {
+    netease: true,
+    joox: true,
+    flac: true,
+    musicfree: true,
+    ...(settings.enabledSources || {})
+  }
+  const toggleSource = (key: 'netease' | 'joox' | 'flac' | 'musicfree', value: boolean) => {
+    update({ enabledSources: { ...enabledSources, [key]: value } })
+  }
+
+  const saveMusicFreeUrl = () => {
+    const value = musicFreeUrlInput.trim()
+    if (!/^https?:\/\//i.test(value)) {
+      toast.error('MusicFree 订阅地址无效', '请输入以 http:// 或 https:// 开头的地址')
+      return
+    }
+    update({ musicFreeUrl: value })
+    toast.success('MusicFree 订阅地址已保存', '下次搜索会加载新的插件列表')
+    try {
+      ;(window.pulque.api as any).warmupMusicFree?.()
+    } catch {
+      // best-effort
+    }
   }
 
   const testConnection = async () => {
@@ -623,7 +654,32 @@ export function SettingsPage() {
 
           </div>
 
-          <SectionCard icon={<Wifi size={20} />} title="音源与网络" desc="接口代理、连接测试与缓存管理">
+          <SectionCard icon={<Wifi size={20} />} title="音源与网络" desc="音源开关、MusicFree 插件订阅、接口代理与缓存管理">
+            <SettingRow title="网易云音乐" desc="搜索、歌单、排行榜、歌词与歌曲评论">
+              <Toggle checked={enabledSources.netease} onChange={(v) => toggleSource('netease', v)} />
+            </SettingRow>
+            <SettingRow title="Joox" desc="综合搜索会并行检索 Joox；关闭后不再请求 Joox，减少等待">
+              <Toggle checked={enabledSources.joox} onChange={(v) => toggleSource('joox', v)} />
+            </SettingRow>
+            <SettingRow title="无损音乐" desc="无损与高音质回退音源，内置文件大小与完整性校验">
+              <Toggle checked={enabledSources.flac} onChange={(v) => toggleSource('flac', v)} />
+            </SettingRow>
+            <SettingRow title="MusicFree 聚合音源" desc="聚合酷我、酷狗、QQ、咪咕、网易、汽水插件；播放前校验音频，过滤试听片段与广告">
+              <Toggle checked={enabledSources.musicfree} onChange={(v) => toggleSource('musicfree', v)} />
+            </SettingRow>
+            <SettingRow title="MusicFree 订阅地址" desc="支持标准 MusicFree 插件订阅 index.json">
+              <div className="api-input-row">
+                <input
+                  value={musicFreeUrlInput}
+                  onChange={(e) => setMusicFreeUrlInput(e.target.value)}
+                  placeholder="https://moro.cn.mt/plugins/index.json"
+                  spellCheck={false}
+                />
+                <button type="button" className="btn btn-primary btn-sm" onClick={saveMusicFreeUrl}>
+                  保存
+                </button>
+              </div>
+            </SettingRow>
             <SettingRow title="API 代理地址" desc="用于 Joox 音源、无损解析与备用接口；默认使用 otter-music 公共代理">
               <div className="api-input-row">
                 <input
@@ -675,7 +731,7 @@ export function SettingsPage() {
             <div className="setting-info-box">
               <Info size={16} />
               <span>
-                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成；无损音乐接口（flac.music.hi.cn）用于完整版/无损回退，内置歌曲 ID、时长、格式与文件大小校验，会自动丢弃过短试听片段和无关广告音频并重试。接口有访问频率限制，谱雀已内置缓存、请求合并与自动重试。
+                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成；无损音乐接口（flac.music.hi.cn）用于完整版/无损回退；MusicFree 聚合音源通过标准 MusicFree 插件订阅加载，播放前探测文件头、格式、大小与时长，自动丢弃试听片段、广告音频和错误页面。接口有访问频率限制，谱雀已内置缓存、请求合并与自动重试。
               </span>
             </div>
           </SectionCard>

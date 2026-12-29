@@ -632,6 +632,10 @@ function registerIpc(): void {
   ipcMain.handle('api:search', (_event, keyword: string, source: any, page: number, limit: number) =>
     api.search(String(keyword || ''), source, Number(page) || 1, Number(limit) || 20)
   )
+  ipcMain.handle('api:warmupMusicFree', () => {
+    api.warmupMusicFree()
+    return true
+  })
   ipcMain.handle('api:suggest', (_event, keyword: string) => api.suggest(String(keyword || '')))
   ipcMain.handle('api:home', (_event, force: boolean) => api.getHome(Boolean(force)))
   ipcMain.handle('api:charts', () => api.getCharts())
@@ -951,7 +955,7 @@ app.whenReady().then(() => {
   store = new JsonStore(app.getPath('userData'))
   settings = loadSettings()
   store.set('settings', settings)
-  api = new MusicApi(path.join(app.getPath('userData'), 'cache', 'api'), () => settings.apiBase)
+  api = new MusicApi(path.join(app.getPath('userData'), 'cache', 'api'), () => settings.apiBase, () => settings)
   localLib = new LocalLibrary(path.join(app.getPath('userData'), 'cache'))
   syncService = new SyncService(store)
   downloads = new DownloadManager(api, store, () => settings)

@@ -19,11 +19,13 @@ import type { ApiSource, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
+import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
 import { cn, safeError, sourceLabel } from '@/lib/utils'
 import { TrackList } from '@/components/TrackList'
 import { TrackRowsSkeleton } from '@/components/Skeleton'
 import { EmptyState } from '@/components/EmptyState'
+import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 
 const HOT_SEARCHES = [
   '爱久见人心',
@@ -41,10 +43,11 @@ const HOT_SEARCHES = [
 ]
 
 const SOURCE_OPTIONS: { value: ApiSource; label: string; desc: string }[] = [
-  { value: 'all', label: '综合搜索', desc: '网易云 + Joox + 无损音乐' },
+  { value: 'all', label: '综合搜索', desc: '网易云 + Joox + 无损音乐 + MusicFree' },
   { value: 'netease', label: '网易云', desc: '曲库最全' },
   { value: 'joox', label: 'Joox', desc: '备用音源' },
-  { value: 'flac', label: '无损音乐', desc: '完整版 / 无损回退' }
+  { value: 'flac', label: '无损音乐', desc: '完整版 / 无损回退' },
+  { value: 'musicfree', label: 'MusicFree', desc: '聚合酷我、酷狗、QQ、咪咕、网易、汽水插件并校验音频' }
 ]
 
 const SUGGEST_ICONS: Record<string, typeof Music2> = {
@@ -60,6 +63,7 @@ export function SearchPage() {
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const playAll = usePlayerStore((s) => s.playAll)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const enabledSources = useSettingsStore((s) => s.settings.enabledSources)
   const searchHistory = useLibraryStore((s) => s.searchHistory)
   const addSearchHistory = useLibraryStore((s) => s.addSearchHistory)
   const removeSearchHistory = useLibraryStore((s) => s.removeSearchHistory)
@@ -126,7 +130,7 @@ export function SearchPage() {
         lastSearchedRef.current = `${src}:${keyword}`
         navigate({ name: 'search', query: keyword, source: src }, { replace: true })
       }
-      setHasMore(Boolean(res.hasMore))
+      setHasMore(Boolean(res.hasMore) && (res.items || []).length > 0)
       setTotal(res.total)
       setPageNum(pageNo)
     } catch (err) {
@@ -220,9 +224,21 @@ export function SearchPage() {
   }
 
   const loadMore = () => {
-    if (loadingMore || !hasMore) return
+    if (loadingMore || loading || !hasMore || !searchedQuery) return
     runSearch(searchedQuery, source, pageNum + 1, true).catch(() => undefined)
   }
+
+  const sourceOptions = SOURCE_OPTIONS.filter(
+    (opt) => opt.value === 'all' || (enabledSources as any)?.[opt.value] !== false
+  )
+
+  useEffect(() => {
+    if (source !== 'all' && (enabledSources as any)?.[source] === false) {
+      setSource('all')
+      if (searchedQuery) runSearch(searchedQuery, 'all', 1, false).catch(() => undefined)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabledSources])
 
   return (
     <div className="page search-page">
@@ -281,7 +297,7 @@ export function SearchPage() {
         </form>
         <div className="search-filters">
           <div className="source-chips">
-            {SOURCE_OPTIONS.map((opt) => (
+            {sourceOptions.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
@@ -293,7 +309,7 @@ export function SearchPage() {
               </button>
             ))}
           </div>
-          <span className="search-hint">按 Enter 搜索 · 支持网易云与 Joox 双音源</span>
+          <span className="search-hint">按 Enter 搜索 · 支持多音源与 MusicFree 聚合搜索</span>
         </div>
       </div>
 
@@ -358,7 +374,7 @@ export function SearchPage() {
             <div>
               <h4>关于搜索与音源</h4>
               <p>
-                综合搜索会同时检索网易云与 Joox，并自动合并重复结果。播放或下载时，如果当前音源不可用，谱雀会自动回退到其他可用音源或音质，并在界面中提示。
+                综合搜索会同时检索网易云、Joox、无损音乐与 MusicFree，识别歌曲、歌手、专辑等搜索意图，按精确匹配、版本过滤与跨平台热度智能排序并合并重复结果。播放或下载时，如果当前音源不可用，谱雀会自动回退到其他可用音源或音质，并在界面中提示。
               </p>
             </div>
           </section>
@@ -376,6 +392,8 @@ export function SearchPage() {
                 <p>
                   共找到 {total ?? results.length} 首歌曲
                   {source === 'all' ? ' · 综合搜索' : ` · ${sourceLabel(source)}`}
+                  {' · '}
+                  <span className="smart-rank-hint">智能排序</span>
                 </p>
               )}
             </div>
@@ -445,15 +463,12 @@ export function SearchPage() {
           {!loading && !error && results.length > 0 && (
             <>
               <TrackList tracks={results} list={results} showAlbum showSource />
-              {hasMore && (
-                <div className="load-more-wrap">
-                  <button type="button" className="btn btn-secondary load-more-btn" onClick={loadMore} disabled={loadingMore}>
-                    {loadingMore ? <Loader2 size={16} className="spin" /> : null}
-                    {loadingMore ? '正在加载…' : '加载更多'}
-                  </button>
-                </div>
-              )}
-              {!hasMore && <div className="list-end">已经到底啦 · 共 {results.length} 首歌曲</div>}
+              <InfiniteScrollTrigger
+                hasMore={hasMore}
+                loading={loadingMore}
+                onLoadMore={loadMore}
+                endText={`已经到底啦 · 共 ${results.length} 首歌曲`}
+              />
             </>
           )}
         </div>

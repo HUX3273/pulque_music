@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.util.Base64;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -837,6 +838,62 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void probeAudio(PluginCall call) {
+        try {
+            String url = call.getString("url");
+            if (url == null || url.isEmpty()) {
+                call.reject("地址为空");
+                return;
+            }
+            JSObject headers = call.getObject("headers");
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build();
+            Request.Builder rb = new Request.Builder()
+                    .url(url)
+                    .header("User-Agent", UA)
+                    .header("Range", "bytes=0-8191");
+            if (headers != null) {
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String value = headers.getString(key);
+                    if (value != null) rb.header(key, value);
+                }
+            }
+            Response response = client.newCall(rb.build()).execute();
+            byte[] bytes = new byte[0];
+            if (response.body() != null) {
+                InputStream input = response.body().byteStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                int total = 0;
+                while ((n = input.read(buf)) > 0 && total < 16384) {
+                    int take = Math.min(n, 16384 - total);
+                    bos.write(buf, 0, take);
+                    total += take;
+                }
+                input.close();
+                bytes = bos.toByteArray();
+            }
+            JSObject ret = new JSObject();
+            ret.put("status", response.code());
+            ret.put("contentType", response.header("Content-Type", ""));
+            ret.put("contentLength", response.header("Content-Length", ""));
+            ret.put("contentRange", response.header("Content-Range", ""));
+            ret.put("bytesBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            response.close();
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("音频探测失败：" + e.getMessage());
         }
     }
 

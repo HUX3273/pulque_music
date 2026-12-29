@@ -61,6 +61,7 @@ const api = {
       ipcRenderer.invoke('api:playUrl', track, br, forceRefresh),
     prefetch: (track: Track, br: number) => ipcRenderer.invoke('api:prefetch', track, br),
     test: () => ipcRenderer.invoke('api:test'),
+    warmupMusicFree: () => ipcRenderer.invoke('api:warmupMusicFree'),
     clearCache: () => ipcRenderer.invoke('api:clearCache')
   },
   downloads: {

@@ -5,17 +5,20 @@ import type { ApiSource, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
+import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
 import { cn, formatDuration, safeError, sourceLabel } from '@/lib/utils'
 import { openTrackMenu } from '@/lib/menus'
 import { Cover } from '@/components/Cover'
+import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 
 const HOT_SEARCHES = ['爱久见人心', '晴天', '起风了', '夜曲', '稻香', '光年之外', '演员', '孤勇者', '后来', '小幸运', '海阔天空', '富士山下']
 const SOURCES: { value: ApiSource; label: string }[] = [
   { value: 'all', label: '综合' },
   { value: 'netease', label: '网易云' },
   { value: 'joox', label: 'Joox' },
-  { value: 'flac', label: '无损音乐' }
+  { value: 'flac', label: '无损音乐' },
+  { value: 'musicfree', label: 'MusicFree' }
 ]
 
 export function MobileSearchPage() {
@@ -26,6 +29,7 @@ export function MobileSearchPage() {
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const enabledSources = useSettingsStore((s) => s.settings.enabledSources)
   const searchHistory = useLibraryStore((s) => s.searchHistory)
   const addSearchHistory = useLibraryStore((s) => s.addSearchHistory)
   const removeSearchHistory = useLibraryStore((s) => s.removeSearchHistory)
@@ -75,7 +79,7 @@ export function MobileSearchPage() {
       } else {
         setResults(res.items)
       }
-      setHasMore(res.hasMore)
+      setHasMore(Boolean(res.hasMore) && (res.items || []).length > 0)
       setTotal(res.total)
       setPageNum(pageNo)
     } catch (err) {
@@ -115,6 +119,23 @@ export function MobileSearchPage() {
   const changeSource = (src: ApiSource) => {
     setSource(src)
     if (searchedQuery) runSearch(searchedQuery, src, 1, false).catch(() => undefined)
+  }
+
+  const enabledSourceList = SOURCES.filter(
+    (s) => s.value === 'all' || (enabledSources as any)?.[s.value] !== false
+  )
+
+  useEffect(() => {
+    if (source !== 'all' && (enabledSources as any)?.[source] === false) {
+      setSource('all')
+      if (searchedQuery) runSearch(searchedQuery, 'all', 1, false).catch(() => undefined)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabledSources])
+
+  const loadMore = () => {
+    if (loadingMore || loading || !hasMore || !searchedQuery) return
+    runSearch(searchedQuery, source, pageNum + 1, true).catch(() => undefined)
   }
 
   const cancel = () => {
@@ -166,7 +187,7 @@ export function MobileSearchPage() {
       </div>
 
       <div className="qq-search-chips">
-        {SOURCES.map((s) => (
+        {enabledSourceList.map((s) => (
           <button
             key={s.value}
             type="button"
@@ -215,7 +236,10 @@ export function MobileSearchPage() {
       {searched && (
         <div className="qq-search-results">
           <div className="qq-search-result-head">
-            <h2>{loading ? '搜索中…' : `搜索结果${total ? ` · ${total} 首` : results.length ? ` · ${results.length} 首` : ''}`}</h2>
+            <h2>
+              {loading ? '搜索中…' : `搜索结果${total ? ` · ${total} 首` : results.length ? ` · ${results.length} 首` : ''}`}
+              {!loading && results.length > 0 && <em className="qq-smart-rank">智能排序</em>}
+            </h2>
             {results.length > 0 && (
               <div className="qq-search-result-actions">
                 <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}><QqPlay size={13} />播放</button>
@@ -264,17 +288,12 @@ export function MobileSearchPage() {
                   )
                 })}
               </div>
-              {hasMore && (
-                <button
-                  type="button"
-                  className="qq-search-more-btn"
-                  disabled={loadingMore}
-                  onClick={() => runSearch(searchedQuery, source, pageNum + 1, true).catch(() => undefined)}
-                >
-                  {loadingMore ? <Loader2 size={16} className="spin" /> : null}
-                  {loadingMore ? '加载中…' : '加载更多'}
-                </button>
-              )}
+              <InfiniteScrollTrigger
+                hasMore={hasMore}
+                loading={loadingMore}
+                onLoadMore={loadMore}
+                endText={`已经到底啦 · 共 ${results.length} 首歌曲`}
+              />
             </>
           )}
         </div>

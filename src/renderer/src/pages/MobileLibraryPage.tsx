@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
+import { MarqueeText } from '@/components/MarqueeText'
 import { safeError } from '@/lib/utils'
 import { Modal } from '@/components/Modal'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
@@ -448,8 +449,8 @@ export function MobileLibraryPage() {
                   </span>
                 )}
               </div>
-              <div className="qq-recent-title">{c.title}</div>
-              <div className="qq-recent-sub">{c.sub}</div>
+              <div className="qq-recent-title"><MarqueeText text={c.title} speed={28} hold={1500} holdStart={600} /></div>
+              <div className="qq-recent-sub"><MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} /></div>
             </button>
           ))}
         </div>

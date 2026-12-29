@@ -318,24 +318,34 @@ export class DownloadManager extends EventEmitter {
         existingBytes = 0
       }
 
-      const headers: Record<string, string> = {
-        'User-Agent': UA,
-        Accept: '*/*',
-        'Accept-Encoding': 'identity',
-        Referer:
-          task.track.source === 'joox'
-            ? 'https://www.joox.com/'
-            : task.track.source === 'flac'
-              ? 'https://www.kuwo.cn/'
-              : 'https://music.163.com/'
+      const buildHeaders = (result: PlayUrlResult): Record<string, string> => {
+        const out: Record<string, string> = {
+          'User-Agent': UA,
+          Accept: '*/*',
+          'Accept-Encoding': 'identity',
+          Referer:
+            task.track.source === 'joox'
+              ? 'https://www.joox.com/'
+              : task.track.source === 'flac'
+                ? 'https://www.kuwo.cn/'
+                : 'https://music.163.com/'
+        }
+        if (result.headers && typeof result.headers === 'object') {
+          for (const [k, v] of Object.entries(result.headers)) {
+            if (typeof v === 'string' && k) out[k] = v
+          }
+        }
+        if (existingBytes > 0) out.Range = `bytes=${existingBytes}-`
+        return out
       }
-      if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`
+      let headers = buildHeaders(resolved)
 
       let streamResult = await requestStream(resolved.url, headers)
       if ([401, 403, 410].includes(streamResult.res.statusCode || 0)) {
         streamResult.res.resume()
         resolved = await this.api.getPlayUrl(task.track, task.quality, { forceRefresh: true })
         task.resolvedTrack = resolved.resolvedTrack
+        headers = buildHeaders(resolved)
         streamResult = await requestStream(resolved.url, headers)
       }
       const { res, req } = streamResult

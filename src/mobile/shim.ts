@@ -18,7 +18,10 @@ async function readStore(ns: string): Promise<any> {
     const { value } = await Preferences.get({ key: `qiyin_${ns}` })
     const parsed = value ? JSON.parse(value) : null
     if (ns === 'settings') {
-      return { downloadDir: 'Music/谱雀音乐', ...(parsed || {}) }
+      const merged = { downloadDir: 'Music/谱雀音乐', ...(parsed || {}) }
+      mobileApi.setEnabledSources(merged.enabledSources)
+      mobileApi.setMusicFreeUrl(merged.musicFreeUrl)
+      return merged
     }
     return parsed
   } catch {
@@ -31,6 +34,8 @@ async function writeStore(ns: string, value: unknown): Promise<boolean> {
   if (ns === 'settings' && value && typeof value === 'object') {
     const base = (value as any).apiBase
     if (base) mobileApi.setApiBase(base)
+    mobileApi.setEnabledSources((value as any).enabledSources)
+    mobileApi.setMusicFreeUrl((value as any).musicFreeUrl)
   }
   return true
 }
@@ -102,7 +107,7 @@ export function installMobileShim(): void {
     },
     app: {
       info: async () => ({
-        version: '1.7.1',
+        version: '1.7.2',
         versionCode: 16,
         platform: 'android',
         paths: {
@@ -199,6 +204,10 @@ export function installMobileShim(): void {
         return true
       },
       test: () => mobileApi.test(),
+      warmupMusicFree: () => {
+        mobileApi.warmupMusicFree()
+        return true
+      },
       clearCache: () => {
         mobileApi.clearCache()
         return true

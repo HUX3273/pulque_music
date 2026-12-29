@@ -124,10 +124,6 @@ export default function App() {
     const onBack = () => {
       const app = useAppStore.getState()
       const player = usePlayerStore.getState()
-      if (player.fullPlayerOpen) {
-        player.setFullPlayerOpen(false)
-        return
-      }
       if (app.contextMenu) {
         app.closeContextMenu()
         return
@@ -148,6 +144,14 @@ export default function App() {
         app.closeAddToPlaylist()
         return
       }
+      if (player.fullPlayerSheet) {
+        player.setFullPlayerSheet(null)
+        return
+      }
+      if (player.fullPlayerOpen) {
+        player.closeFullPlayer()
+        return
+      }
       if (app.historyIndex > 0) {
         app.back()
         return
@@ -161,6 +165,15 @@ export default function App() {
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 })
   }, [page])
+
+  useEffect(() => {
+    try {
+      const warmup = (window.pulque.api as any)?.warmupMusicFree
+      if (typeof warmup === 'function') warmup()
+    } catch {
+      // MusicFree warmup is best-effort
+    }
+  }, [])
 
   useEffect(() => {
     const stopAutoSync = useSyncStore.getState().startAutoSync()

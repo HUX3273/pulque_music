@@ -1,0 +1,731 @@
+import CryptoJS from 'crypto-js'
+import type { Track } from './types'
+import { rankTracks } from './searchRank'
+
+export const MUSICFREE_INDEX_URL = 'https://moro.cn.mt/plugins/index.json'
+export const MUSICFREE_FALLBACK_INDEXES = [
+  'https://raw.githubusercontent.com/Miao-moe/Lumen-Music-Source/main/mf/plugins.json'
+]
+
+export interface MusicFreeHttpRequest {
+  url: string
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  timeout?: number
+}
+
+export interface MusicFreeHttpResponse {
+  status: number
+  text: string
+  headers?: Record<string, string>
+}
+
+export interface MusicFreeProbeResult {
+  status: number
+  contentType?: string
+  contentLength?: number
+  contentRange?: string
+  bytes?: Uint8Array
+}
+
+export interface MusicFreeAdapter {
+  request: (req: MusicFreeHttpRequest) => Promise<MusicFreeHttpResponse>
+  probeAudio: (req: { url: string; headers?: Record<string, string> }) => Promise<MusicFreeProbeResult>
+}
+
+export interface MusicFreeStorage {
+  get: (key: string) => Promise<string | null> | string | null
+  set: (key: string, value: string) => Promise<void> | void
+}
+
+export interface MusicFreePluginInfo {
+  name: string
+  platform: string
+  version?: string
+  file: string
+  url: string
+  description?: string
+}
+
+export interface MusicFreeMediaResult {
+  url: string
+  br: number
+  quality: string
+  type?: string
+  size?: number
+  headers?: Record<string, string>
+  validation: AudioValidation
+}
+
+export interface AudioValidation {
+  ok: boolean
+  reason?: string
+  contentType?: string
+  totalBytes?: number
+  durationSec?: number
+}
+
+interface LoadedPlugin extends MusicFreePluginInfo {
+  api: any
+}
+
+const PLATFORM_PRIORITY: { match: string; order: number }[] = [
+  { match: '酷我', order: 1 },
+  { match: '酷狗', order: 2 },
+  { match: 'QQ', order: 3 },
+  { match: '咪咕', order: 4 },
+  { match: '网易', order: 5 },
+  { match: '汽水', order: 6 }
+]
+
+function platformOrder(platform: string): number {
+  const hit = PLATFORM_PRIORITY.find((p) => platform.includes(p.match))
+  return hit ? hit.order : 50
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    promise
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch(() => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      })
+  })
+}
+
+function normalize(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
+}
+
+function splitArtists(input: unknown): string[] {
+  if (Array.isArray(input)) return input.map((x) => String(x || '').trim()).filter(Boolean)
+  return String(input || '')
+    .split(/\s*(?:\/|、|,|&|;|feat\.?|ft\.?)\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function createAxiosShim(adapter: MusicFreeAdapter): any {
+  const flattenHeaders = (...parts: any[]): Record<string, string> => {
+    const out: Record<string, string> = {}
+    for (const part of parts) {
+      if (!part || typeof part !== 'object') continue
+      for (const [k, v] of Object.entries(part)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = String(v)
+      }
+    }
+    return out
+  }
+  const make = (defaults: any = {}): any => {
+    const request = async (config: any = {}) => {
+      let url = String(config.url || '')
+      const params = config.params
+      if (params && typeof params === 'object') {
+        const qs = new URLSearchParams()
+        for (const [k, v] of Object.entries(params)) {
+          if (v !== undefined && v !== null) qs.append(k, String(v))
+        }
+        const text = qs.toString()
+        if (text) url += `${url.includes('?') ? '&' : '?'}${text}`
+      }
+      const method = String(config.method || defaults.method || 'GET').toUpperCase()
+      const headers = flattenHeaders(defaults.headers, defaults.headers?.common, config.headers)
+      let body: any = config.data
+      if (body !== undefined && body !== null && typeof body !== 'string') {
+        const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type')
+        const ct = ctKey ? headers[ctKey].toLowerCase() : ''
+        if (ct.includes('application/x-www-form-urlencoded') && typeof body === 'object') {
+          const form = new URLSearchParams()
+          for (const [k, v] of Object.entries(body)) {
+            if (v !== undefined && v !== null) form.append(k, String(v))
+          }
+          body = form.toString()
+        } else {
+          body = JSON.stringify(body)
+          if (!ctKey) headers['Content-Type'] = 'application/json'
+        }
+      }
+      const res = await adapter.request({
+        url,
+        method,
+        headers,
+        body: typeof body === 'string' ? body : undefined,
+        timeout: Number(config.timeout) || 15000
+      })
+      let data: any = res.text
+      try {
+        data = JSON.parse(res.text)
+      } catch {
+        // keep text
+      }
+      const response = {
+        data,
+        status: res.status,
+        statusText: String(res.status),
+        headers: res.headers || {},
+        config
+      }
+      if (res.status < 200 || res.status >= 300) {
+        const err: any = new Error(`Request failed with status code ${res.status}`)
+        err.isAxiosError = true
+        err.response = response
+        err.config = config
+        throw err
+      }
+      return response
+    }
+    const instance: any = (urlOrConfig: any, config?: any) => {
+      if (typeof urlOrConfig === 'string') return request({ ...(config || {}), url: urlOrConfig })
+      return request(urlOrConfig || {})
+    }
+    instance.request = request
+    instance.get = (url: string, config?: any) => request({ ...(config || {}), url, method: 'get' })
+    instance.delete = (url: string, config?: any) => request({ ...(config || {}), url, method: 'delete' })
+    instance.head = (url: string, config?: any) => request({ ...(config || {}), url, method: 'head' })
+    instance.post = (url: string, data?: any, config?: any) => request({ ...(config || {}), url, method: 'post', data })
+    instance.put = (url: string, data?: any, config?: any) => request({ ...(config || {}), url, method: 'put', data })
+    instance.patch = (url: string, data?: any, config?: any) => request({ ...(config || {}), url, method: 'patch', data })
+    instance.create = (extra: any = {}) =>
+      make({
+        ...defaults,
+        ...extra,
+        headers: { ...(defaults.headers || {}), ...(extra.headers || {}) }
+      })
+    instance.defaults = { headers: { common: {} }, ...defaults }
+    instance.interceptors = {
+      request: { use: () => 0, eject: () => undefined },
+      response: { use: () => 0, eject: () => undefined }
+    }
+    instance.isAxiosError = (err: any) => Boolean(err?.isAxiosError)
+    return instance
+  }
+  return make()
+}
+
+function parseContentRangeTotal(range?: string): number {
+  if (!range) return 0
+  const m = /\/(\d+)\s*$/.exec(range)
+  return m ? Number(m[1]) : 0
+}
+
+function hasMagic(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length < 4) return false
+  const ascii = (start: number, len: number) => String.fromCharCode(...bytes.slice(start, start + len))
+  if (ascii(0, 3) === 'ID3') return true
+  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return true
+  if (ascii(0, 4) === 'fLaC') return true
+  if (bytes.length >= 8 && ascii(4, 4) === 'ftyp') return true
+  if (ascii(0, 4) === 'OggS') return true
+  if (ascii(0, 4) === 'RIFF' && bytes.length >= 12 && ascii(8, 4) === 'WAVE') return true
+  return false
+}
+
+function parseFlacDuration(bytes: Uint8Array): number | null {
+  if (bytes.length < 42) return null
+  if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'fLaC') return null
+  const type = bytes[4] & 0x7f
+  if (type !== 0) return null
+  const off = 8 + 10
+  if (bytes.length < off + 8) return null
+  const b = bytes.slice(off, off + 8)
+  const sampleRate = (b[0] << 12) | (b[1] << 4) | (b[2] >> 4)
+  if (!sampleRate) return null
+  const totalSamples =
+    (b[3] & 0x0f) * 4294967296 + ((b[4] << 24) >>> 0) + (b[5] << 16) + (b[6] << 8) + b[7]
+  if (!totalSamples) return null
+  return totalSamples / sampleRate
+}
+
+const MP3_BITRATES: Record<string, number[]> = {
+  '1-1': [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+  '1-2': [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+  '1-3': [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+  '2-1': [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+  '2-2': [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+  '2-3': [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+}
+
+function parseMp3Info(bytes: Uint8Array, totalBytes: number): number | null {
+  let start = 0
+  if (bytes.length > 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const size =
+      ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
+    start = 10 + size
+    if ((bytes[5] & 0x10) !== 0) start += 10
+  }
+  const limit = Math.min(bytes.length - 4, start + 4096)
+  for (let i = Math.max(0, start); i < limit; i++) {
+    if (bytes[i] !== 0xff || (bytes[i + 1] & 0xe0) !== 0xe0) continue
+    const b1 = bytes[i + 1]
+    const b2 = bytes[i + 2]
+    const b3 = bytes[i + 3]
+    const versionBits = (b1 >> 3) & 3
+    const layerBits = (b1 >> 1) & 3
+    if (versionBits === 1 || layerBits === 0) continue
+    const version = versionBits === 3 ? 1 : 2
+    const layer = 4 - layerBits
+    const brIndex = (b2 >> 4) & 0x0f
+    const srIndex = (b2 >> 2) & 3
+    if (brIndex === 0 || brIndex === 15 || srIndex === 3) continue
+    const table = MP3_BITRATES[`${version}-${layer}`]
+    if (!table) continue
+    const bitrate = table[brIndex] || 0
+    if (!bitrate) continue
+    const srTable = version === 1 ? [44100, 48000, 32000] : [22050, 24000, 16000]
+    const sampleRate = srTable[srIndex] || 0
+    if (!sampleRate) continue
+    const channelMode = (b3 >> 6) & 3
+    const samplesPerFrame = layer === 1 ? 384 : layer === 2 ? 1152 : version === 1 ? 1152 : 576
+    const sideInfo = layer === 3 ? (version === 1 ? (channelMode === 3 ? 17 : 32) : channelMode === 3 ? 9 : 17) : 0
+    const xingOff = i + 4 + sideInfo
+    if (xingOff + 12 <= bytes.length) {
+      const tag = String.fromCharCode(bytes[xingOff], bytes[xingOff + 1], bytes[xingOff + 2], bytes[xingOff + 3])
+      if (tag === 'Xing' || tag === 'Info') {
+        const flags = (bytes[xingOff + 4] << 24) | (bytes[xingOff + 5] << 16) | (bytes[xingOff + 6] << 8) | bytes[xingOff + 7]
+        if (flags & 1) {
+          const frames =
+            (bytes[xingOff + 8] << 24) | (bytes[xingOff + 9] << 16) | (bytes[xingOff + 10] << 8) | bytes[xingOff + 11]
+          if (frames > 0) return (frames * samplesPerFrame) / sampleRate
+        }
+      }
+    }
+    if (totalBytes > 0) {
+      return (totalBytes * 8) / (bitrate * 1000)
+    }
+    return null
+  }
+  return null
+}
+
+export function estimateAudioDuration(bytes: Uint8Array | undefined, totalBytes: number): number | null {
+  if (!bytes || !bytes.length) return null
+  const ascii = (start: number, len: number) => String.fromCharCode(...bytes.slice(start, start + len))
+  if (ascii(0, 4) === 'fLaC') return parseFlacDuration(bytes)
+  const mp3 = parseMp3Info(bytes, totalBytes)
+  if (mp3) return mp3
+  return null
+}
+
+export async function validateAudioUrl(
+  adapter: MusicFreeAdapter,
+  url: string,
+  track: Pick<Track, 'duration'>,
+  headers?: Record<string, string>
+): Promise<AudioValidation> {
+  let probe: MusicFreeProbeResult
+  try {
+    probe = await withTimeout(adapter.probeAudio({ url, headers }), 9000, { status: 0 })
+  } catch {
+    return { ok: false, reason: '音频地址探测失败' }
+  }
+  if (probe.status !== 200 && probe.status !== 206) {
+    return { ok: false, reason: `音频地址不可用（HTTP ${probe.status || '超时'}）` }
+  }
+  const contentType = String(probe.contentType || '').toLowerCase()
+  if (contentType && (contentType.includes('text/html') || contentType.includes('application/json') || contentType.includes('text/plain'))) {
+    return { ok: false, reason: '音频地址返回了网页或文本', contentType }
+  }
+  if (!hasMagic(probe.bytes || new Uint8Array())) {
+    return { ok: false, reason: '文件头不是有效音频，疑似广告或错误页面', contentType }
+  }
+  const totalBytes = parseContentRangeTotal(probe.contentRange) || Number(probe.contentLength || 0) || 0
+  const expectedSec = track.duration && track.duration > 0 ? track.duration / 1000 : 0
+  if (totalBytes > 0 && expectedSec > 0) {
+    const bytesPerSec = totalBytes / expectedSec
+    if (bytesPerSec < 5000) {
+      return { ok: false, reason: '文件过小，疑似试听片段或广告音频', contentType, totalBytes }
+    }
+  }
+  const durationSec = estimateAudioDuration(probe.bytes, totalBytes) || undefined
+  if (durationSec && expectedSec > 0) {
+    if (durationSec < expectedSec * 0.75 && expectedSec - durationSec > 12) {
+      return { ok: false, reason: '音频时长明显短于歌曲，疑似试听/片段', contentType, totalBytes, durationSec }
+    }
+    if (Math.abs(durationSec - expectedSec) > Math.max(25, expectedSec * 0.4)) {
+      return { ok: false, reason: '音频时长与歌曲信息不符', contentType, totalBytes, durationSec }
+    }
+  }
+  return { ok: true, contentType, totalBytes, durationSec }
+}
+
+export class MusicFreeService {
+  private axios: any
+  private index: MusicFreePluginInfo[] | null = null
+  private plugins = new Map<string, LoadedPlugin>()
+  private loadingPlugins = new Map<string, Promise<LoadedPlugin | null>>()
+  private mediaCache = new Map<string, { expiresAt: number; value: MusicFreeMediaResult | null }>()
+  private indexUrl: string
+
+  constructor(
+    private adapter: MusicFreeAdapter,
+    options: { indexUrl?: string; storage?: MusicFreeStorage } = {}
+  ) {
+    this.axios = createAxiosShim(adapter)
+    this.indexUrl = options.indexUrl || MUSICFREE_INDEX_URL
+    this.storage = options.storage
+  }
+
+  private storage?: MusicFreeStorage
+
+  setIndexUrl(url: string): void {
+    const next = (url || MUSICFREE_INDEX_URL).trim()
+    if (next && next !== this.indexUrl) {
+      this.indexUrl = next
+      this.index = null
+      this.plugins.clear()
+      this.mediaCache.clear()
+    }
+  }
+
+  async loadIndex(force = false): Promise<MusicFreePluginInfo[]> {
+    if (this.index && !force) return this.index
+    if (!force) {
+      try {
+        const cached = await this.storage?.get('mf:index')
+        if (cached) {
+          const list = JSON.parse(cached)
+          if (Array.isArray(list) && list.length) {
+            this.index = list
+            this.refreshIndex().catch(() => undefined)
+            return list
+          }
+        }
+      } catch {
+        // ignore cache errors
+      }
+    }
+    return this.refreshIndex()
+  }
+
+  private refreshIndex(): Promise<MusicFreePluginInfo[]> {
+    const pending = (this as any)._indexRefresh as Promise<MusicFreePluginInfo[]> | undefined
+    if (pending) return pending
+    const task = (async () => {
+      const urls = [this.indexUrl, ...MUSICFREE_FALLBACK_INDEXES].filter(
+        (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
+      )
+      for (const url of urls) {
+        try {
+          const res = await this.adapter.request({ url, method: 'GET', timeout: 5000 })
+          if (res.status < 200 || res.status >= 300) continue
+          const data = JSON.parse(res.text)
+          const rawList: any[] = Array.isArray(data?.plugins) ? data.plugins : []
+          const filtered: MusicFreePluginInfo[] = rawList
+            .map((p) => {
+              const platform = String(p?.platform || p?.name || '').trim()
+              const pluginUrl = String(p?.url || '').trim()
+              if (!platform || !pluginUrl) return null
+              return {
+                name: String(p?.name || platform),
+                platform,
+                version: p?.version ? String(p.version) : undefined,
+                file: String(p?.file || pluginUrl.split('/').pop() || ''),
+                url: pluginUrl,
+                description: p?.description ? String(p.description) : undefined
+              } as MusicFreePluginInfo
+            })
+            .filter((p): p is MusicFreePluginInfo =>
+              Boolean(p && !p.platform.includes('听书') && !String(p.file || '').includes('kwting'))
+            )
+            .sort((a, b) => platformOrder(a.platform) - platformOrder(b.platform))
+          if (filtered.length) {
+            this.index = filtered
+            await this.storage?.set('mf:index', JSON.stringify(filtered))
+            return filtered
+          }
+        } catch {
+          // try next subscription url / cache
+        }
+      }
+      try {
+        const cached = await this.storage?.get('mf:index')
+        if (cached) {
+          const list = JSON.parse(cached)
+          if (Array.isArray(list) && list.length) {
+            this.index = list
+            return list
+          }
+        }
+      } catch {
+        // ignore
+      }
+      throw new Error('MusicFree 音源列表加载失败，请检查网络')
+    })()
+    ;(this as any)._indexRefresh = task
+    task.finally(() => {
+      if ((this as any)._indexRefresh === task) (this as any)._indexRefresh = undefined
+    }).catch(() => undefined)
+    return task
+  }
+
+  async getPlugin(platform: string): Promise<LoadedPlugin | null> {
+    const ready = this.plugins.get(platform)
+    if (ready) return ready
+    const running = this.loadingPlugins.get(platform)
+    if (running) return running
+    const promise = this.loadPlugin(platform)
+      .then((plugin) => {
+        if (plugin) this.plugins.set(platform, plugin)
+        return plugin
+      })
+      .finally(() => this.loadingPlugins.delete(platform))
+    this.loadingPlugins.set(platform, promise)
+    return promise
+  }
+
+  private buildPlugin(info: MusicFreePluginInfo, code: string): LoadedPlugin | null {
+    try {
+      const module: any = { exports: {} }
+      const requireShim = (name: string) => {
+        if (name === 'axios') return this.axios
+        if (name === 'crypto-js') return CryptoJS
+        throw new Error(`MusicFree 插件依赖不支持：${name}`)
+      }
+      const fn = new Function('module', 'exports', 'require', 'global', 'globalThis', 'Buffer', 'process', code)
+      fn(
+        module,
+        module.exports,
+        requireShim,
+        globalThis,
+        globalThis,
+        undefined,
+        { env: {}, version: '', platform: 'browser', nextTick: (cb: () => void) => setTimeout(cb, 0) }
+      )
+      const api = module.exports?.default || module.exports
+      if (!api || typeof api.search !== 'function') return null
+      return { ...info, api }
+    } catch {
+      return null
+    }
+  }
+
+  private fetchPluginCode(info: MusicFreePluginInfo): Promise<string> {
+    return this.adapter
+      .request({ url: info.url, method: 'GET', timeout: 10000 })
+      .then(async (res) => {
+        if (res.status >= 200 && res.status < 300 && res.text) {
+          await this.storage?.set(`mf:plugin:${info.platform}`, res.text)
+          return res.text
+        }
+        return ''
+      })
+      .catch(() => '')
+  }
+
+  private async loadPlugin(platform: string): Promise<LoadedPlugin | null> {
+    const list = await this.loadIndex().catch(() => [] as MusicFreePluginInfo[])
+    const info = list.find((p) => p.platform === platform)
+    if (!info) return null
+    let cached = ''
+    try {
+      cached = (await this.storage?.get(`mf:plugin:${platform}`)) || ''
+    } catch {
+      cached = ''
+    }
+    if (cached) {
+      this.fetchPluginCode(info)
+        .then((fresh) => {
+          if (!fresh || fresh === cached) return
+          const rebuilt = this.buildPlugin(info, fresh)
+          if (rebuilt) this.plugins.set(platform, rebuilt)
+        })
+        .catch(() => undefined)
+      return this.buildPlugin(info, cached)
+    }
+    const code = await this.fetchPluginCode(info)
+    if (!code) return null
+    return this.buildPlugin(info, code)
+  }
+
+  async warmup(platforms?: string[]): Promise<void> {
+    try {
+      const list = await this.loadIndex()
+      const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
+      await Promise.all(targets.map((p) => this.getPlugin(p.platform).catch(() => null)))
+    } catch {
+      // best effort
+    }
+  }
+
+  async search(keyword: string, limit = 24, platforms?: string[]): Promise<Track[]> {
+    const q = (keyword || '').trim()
+    if (!q) return []
+    const list = await this.loadIndex()
+    const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
+    const results = await Promise.all(
+      targets.map(async (info) => {
+        const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 4200, null)
+        if (!plugin) return [] as Track[]
+        const res: any = await withTimeout(
+          Promise.resolve()
+            .then(() => plugin.api.search(q, 1, 'music'))
+            .catch(() => null),
+          3000,
+          null
+        )
+        const items: any[] = Array.isArray(res?.data) ? res.data : []
+        const out: Track[] = []
+        for (const item of items) {
+          if (!item || item.id === undefined || item.id === null) continue
+          const title = String(item.title || '').trim()
+          if (!title) continue
+          const artists = splitArtists(item.artist)
+          const durationSec = Number(item.duration || 0)
+          out.push({
+            id: `mf:${info.platform}:${item.id}`,
+            name: title,
+            artist: artists.length ? artists : ['未知歌手'],
+            album: String(item.album || '').trim(),
+            pic: item.artwork || item.pic || null,
+            source: 'musicfree',
+            url_id: String(item.id),
+            lyric_id: String(item.id),
+            duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0,
+            fee: 0,
+            mfPlatform: info.platform,
+            mfId: String(item.id),
+            mfRaw: item
+          })
+        }
+        return out
+      })
+    )
+    const hitCounts = new Map<string, number>()
+    for (const listTracks of results) {
+      const platformKeys = new Set<string>()
+      for (const track of listTracks) {
+        platformKeys.add(`${normalize(track.name)}|${normalize(track.artist[0] || '')}`)
+      }
+      for (const key of platformKeys) hitCounts.set(key, (hitCounts.get(key) || 0) + 1)
+    }
+    const seen = new Set<string>()
+    const merged: Track[] = []
+    for (const listTracks of results) {
+      for (const track of listTracks) {
+        const key = `${normalize(track.name)}|${normalize(track.artist[0] || '')}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        track.popularity = hitCounts.get(key) || 1
+        merged.push(track)
+      }
+    }
+    const sourceOrder = new Map<string, number>()
+    merged.forEach((track, index) => {
+      const key = `${track.source}:${track.id}`
+      if (!sourceOrder.has(key)) sourceOrder.set(key, index)
+    })
+    return rankTracks(merged, q, { sourceOrder }).slice(0, limit)
+  }
+
+  private rawItem(track: Track): any {
+    if (track.mfRaw && typeof track.mfRaw === 'object') return track.mfRaw
+    return {
+      id: track.mfId || track.id,
+      title: track.name,
+      artist: (track.artist || []).join(' / '),
+      album: track.album || '',
+      duration: track.duration ? track.duration / 1000 : 0,
+      artwork: track.pic || ''
+    }
+  }
+
+  async resolveMedia(track: Track, br = 320, forceRefresh = false): Promise<MusicFreeMediaResult | null> {
+    if (!track.mfPlatform) return null
+    const key = `${track.mfPlatform}:${track.mfId || track.id}:${br}`
+    if (!forceRefresh) {
+      const hit = this.mediaCache.get(key)
+      if (hit && hit.expiresAt > Date.now()) return hit.value
+    }
+    const plugin = await this.getPlugin(track.mfPlatform).catch(() => null)
+    if (!plugin || typeof plugin.api.getMediaSource !== 'function') return null
+    const raw = this.rawItem(track)
+    const supported: string[] = Array.isArray(plugin.api.supportedQualities) && plugin.api.supportedQualities.length
+      ? plugin.api.supportedQualities
+      : ['low', 'standard', 'high', 'super']
+    const desired = br >= 740 ? ['super', 'high', 'standard', 'low'] : br >= 192 ? ['standard', 'high', 'low'] : ['low', 'standard']
+    const qualities = desired.filter((q) => supported.includes(q))
+    let lastReason = ''
+    for (const quality of qualities) {
+      try {
+        const media: any = await withTimeout(
+          Promise.resolve().then(() => plugin.api.getMediaSource(raw, quality)),
+          9000,
+          null
+        )
+        const url = String(media?.url || '').trim()
+        if (!url) continue
+        if (media?.trial || media?.isTrial || media?.is_trial) continue
+        let mediaHeaders: Record<string, string> | undefined
+        if (media?.headers && typeof media.headers === 'object') {
+          const clean: Record<string, string> = {}
+          for (const [key, value] of Object.entries(media.headers)) {
+            if (typeof value === 'string' && key) clean[key] = value
+          }
+          if (Object.keys(clean).length) mediaHeaders = clean
+        }
+        const validation = await validateAudioUrl(this.adapter, url, track, mediaHeaders)
+        if (!validation.ok) {
+          lastReason = validation.reason || '音频校验未通过'
+          continue
+        }
+        const actualBr = quality === 'super' ? 740 : quality === 'low' ? 128 : 320
+        const result: MusicFreeMediaResult = {
+          url,
+          br: actualBr,
+          quality: quality === 'super' ? '无损' : actualBr >= 320 ? '极高' : '标准',
+          type: quality === 'super' ? 'flac' : url.toLowerCase().includes('.mp4') ? 'm4a' : 'mp3',
+          size: validation.totalBytes,
+          headers: mediaHeaders,
+          validation
+        }
+        this.mediaCache.set(key, { expiresAt: Date.now() + 5 * 60_000, value: result })
+        return result
+      } catch {
+        continue
+      }
+    }
+    this.mediaCache.set(key, { expiresAt: Date.now() + 30_000, value: null })
+    if (lastReason) {
+      // reason retained for callers through null; detailed error is surfaced by validation logs if needed
+    }
+    return null
+  }
+
+  async getLyric(track: Track): Promise<{ lyric: string; tlyric: string }> {
+    if (!track.mfPlatform) return { lyric: '', tlyric: '' }
+    const plugin = await this.getPlugin(track.mfPlatform).catch(() => null)
+    if (!plugin || typeof plugin.api.getLyric !== 'function') return { lyric: '', tlyric: '' }
+    try {
+      const res: any = await withTimeout(
+        Promise.resolve().then(() => plugin.api.getLyric(this.rawItem(track))),
+        7000,
+        null
+      )
+      if (!res) return { lyric: '', tlyric: '' }
+      if (typeof res === 'string') return { lyric: res, tlyric: '' }
+      return {
+        lyric: String(res.lyric || res.rawLrc || res.lrc || ''),
+        tlyric: String(res.tlyric || res.translation || '')
+      }
+    } catch {
+      return { lyric: '', tlyric: '' }
+    }
+  }
+}

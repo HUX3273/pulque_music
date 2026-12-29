@@ -55,10 +55,11 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     try {
       const api = window.pulque.api as any
       const fetchOnlineLyric = async (onlineTrack: Track) => {
-        if (typeof api.lyricFast === 'function') {
-          return await withTimeout(api.lyricFast(onlineTrack), 4500, { lyric: '', tlyric: '' })
+        const fastSupported = onlineTrack.source === 'netease' || onlineTrack.source === 'musicfree'
+        if (fastSupported && typeof api.lyricFast === 'function') {
+          return await withTimeout(api.lyricFast(onlineTrack), 5000, { lyric: '', tlyric: '' })
         }
-        return await withTimeout(api.lyric(onlineTrack), 7000, { lyric: '', tlyric: '' })
+        return await withTimeout(api.lyric(onlineTrack), 8000, { lyric: '', tlyric: '' })
       }
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {

@@ -29,6 +29,8 @@ interface PlayerState {
   rightPanelOpen: boolean
   rightTab: RightTab
   fullPlayerOpen: boolean
+  fullPlayerClosing: boolean
+  fullPlayerSheet: 'sleep' | 'queue' | null
   desktopLyricVisible: boolean
   desktopLyricLocked: boolean
   hydrate: (data: Partial<PlayerPersist> | null, settings?: Partial<Settings>) => void
@@ -55,6 +57,8 @@ interface PlayerState {
   setRightPanel: (open: boolean) => void
   setRightTab: (tab: RightTab) => void
   setFullPlayerOpen: (open: boolean) => void
+  closeFullPlayer: () => void
+  setFullPlayerSheet: (sheet: 'sleep' | 'queue' | null) => void
   setDesktopLyricVisible: (visible: boolean) => void
   setDesktopLyricLocked: (locked: boolean) => void
   sleepTimerEndAt: number | null
@@ -72,6 +76,7 @@ let directRetryUsed = false
 let lastForceRefresh = false
 let autoNextTimer: ReturnType<typeof setTimeout> | null = null
 let sleepTimer: ReturnType<typeof setTimeout> | null = null
+let fullPlayerCloseTimer: ReturnType<typeof setTimeout> | null = null
 
 export const MODE_LABELS: Record<PlayMode, string> = {
   order: '顺序播放',
@@ -342,6 +347,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   rightPanelOpen: true,
   rightTab: 'lyrics',
   fullPlayerOpen: false,
+  fullPlayerClosing: false,
+  fullPlayerSheet: null,
   desktopLyricVisible: false,
   desktopLyricLocked: false,
 
@@ -709,7 +716,30 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setRightTab: (tab) => set({ rightTab: tab }),
 
-  setFullPlayerOpen: (open) => set({ fullPlayerOpen: open }),
+  setFullPlayerOpen: (open) => {
+    if (fullPlayerCloseTimer) {
+      clearTimeout(fullPlayerCloseTimer)
+      fullPlayerCloseTimer = null
+    }
+    set({ fullPlayerOpen: open, fullPlayerClosing: false, fullPlayerSheet: open ? get().fullPlayerSheet : null })
+  },
+
+  closeFullPlayer: () => {
+    const state = get()
+    if (!state.fullPlayerOpen) return
+    if (fullPlayerCloseTimer) return
+    if (useSettingsStore.getState().settings.reduceMotion) {
+      set({ fullPlayerOpen: false, fullPlayerClosing: false })
+      return
+    }
+    set({ fullPlayerClosing: true })
+    fullPlayerCloseTimer = setTimeout(() => {
+      fullPlayerCloseTimer = null
+      set({ fullPlayerOpen: false, fullPlayerClosing: false, fullPlayerSheet: null })
+    }, 250)
+  },
+
+  setFullPlayerSheet: (sheet) => set({ fullPlayerSheet: sheet }),
 
   setDesktopLyricVisible: (visible) => {
     set({ desktopLyricVisible: visible })

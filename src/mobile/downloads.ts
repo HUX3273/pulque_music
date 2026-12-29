@@ -420,12 +420,14 @@ async function runTask(task: MobileTask): Promise<void> {
     const ext = guessExt(resolved)
     const base = sanitizeFileName(`${(task.track.artist || []).join('、') || '未知歌手'} - ${task.track.name}`)
     const headers: Record<string, string> = {
+      ...(resolved.headers || {}),
       Referer:
-        task.track.source === 'joox'
+        resolved.headers?.Referer ||
+        (task.track.source === 'joox'
           ? 'https://www.joox.com/'
-          : task.track.source === 'flac'
+          : task.track.source === 'flac' || task.track.source === 'musicfree'
             ? 'https://www.kuwo.cn/'
-            : 'https://music.163.com/'
+            : 'https://music.163.com/')
     }
     const enqueued = await PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
     if (task.status !== 'resolving') {

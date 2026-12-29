@@ -1,4 +1,4 @@
-import { protocol, net } from 'electron'
+import { protocol } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -124,17 +124,39 @@ async function serveRemoteStream(request: Request, target: string): Promise<Resp
     Accept: '*/*',
     'Accept-Encoding': 'identity'
   }
+  const encodedHeaders = new URL(request.url).searchParams.get('h')
+  if (encodedHeaders) {
+    try {
+      const extra = JSON.parse(Buffer.from(encodedHeaders, 'base64url').toString('utf8'))
+      if (extra && typeof extra === 'object') {
+        for (const [key, value] of Object.entries(extra)) {
+          if (typeof value !== 'string' || !key) continue
+          const lower = key.toLowerCase()
+          for (const existing of Object.keys(headers)) {
+            if (existing.toLowerCase() === lower) delete headers[existing]
+          }
+          if (lower === 'range' || lower === 'host' || lower === 'content-length') continue
+          headers[key] = value
+        }
+      }
+    } catch {
+      // ignore malformed headers
+    }
+  }
   const range = request.headers.get('range')
   if (range) headers.Range = range
-  if (parsed.hostname.endsWith('music.126.net')) headers.Referer = 'https://music.163.com/'
-  if (parsed.hostname.includes('joox.com')) headers.Referer = 'https://www.joox.com/'
-  if (parsed.hostname.includes('kuwo.cn')) headers.Referer = 'https://www.kuwo.cn/'
+  if (!headers.Referer) {
+    if (parsed.hostname.endsWith('music.126.net')) headers.Referer = 'https://music.163.com/'
+    if (parsed.hostname.includes('joox.com')) headers.Referer = 'https://www.joox.com/'
+    if (parsed.hostname.includes('kuwo.cn')) headers.Referer = 'https://www.kuwo.cn/'
+  }
 
   try {
-    const upstream = await net.fetch(parsed.toString(), {
+    const upstream = await fetch(parsed.toString(), {
       method: request.method === 'HEAD' ? 'HEAD' : 'GET',
       headers,
-      redirect: 'follow'
+      redirect: 'follow',
+      signal: AbortSignal.timeout(30_000)
     })
     const outHeaders = new Headers()
     for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) {

@@ -1,5 +1,5 @@
-export type MusicSource = 'netease' | 'joox' | 'flac' | 'local';
-export type ApiSource = 'all' | 'netease' | 'joox' | 'flac';
+export type MusicSource = 'netease' | 'joox' | 'flac' | 'musicfree' | 'local';
+export type ApiSource = 'all' | 'netease' | 'joox' | 'flac' | 'musicfree';
 export type PlayMode = 'order' | 'repeat-all' | 'repeat-one' | 'shuffle';
 export type DownloadQuality = 128 | 192 | 320 | 740 | 999;
 export type DownloadStatus =
@@ -39,6 +39,10 @@ export interface Track {
   size?: number;
   mtimeMs?: number;
   metaVerified?: boolean;
+  mfPlatform?: string;
+  mfId?: string;
+  mfRaw?: any;
+  popularity?: number;
   online?: {
     source: MusicSource;
     id: string;
@@ -167,6 +171,7 @@ export interface PlayUrlResult {
   fallback?: boolean;
   fallbackFrom?: string;
   resolvedTrack?: Track;
+  headers?: Record<string, string>;
   expiresAt: number;
 }
 
@@ -221,6 +226,8 @@ export interface Settings {
   displayName?: string;
   lyricsFontSize?: number;
   lyricsAutoScroll?: boolean;
+  enabledSources?: { netease?: boolean; joox?: boolean; flac?: boolean; musicfree?: boolean };
+  musicFreeUrl?: string;
   aiLabEnabled?: boolean;
   aiBaseUrl?: string;
   aiApiKey?: string;

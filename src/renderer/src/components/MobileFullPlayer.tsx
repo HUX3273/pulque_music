@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckCircle2, Image as ImageIcon, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
@@ -48,6 +48,7 @@ export function MobileFullPlayer() {
   const open = usePlayerStore((s) => s.fullPlayerOpen)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const queue = usePlayerStore((s) => s.queue)
+  const currentIndex = usePlayerStore((s) => s.currentIndex)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const isLoading = usePlayerStore((s) => s.isLoading)
   const isBuffering = usePlayerStore((s) => s.isBuffering)
@@ -59,7 +60,10 @@ export function MobileFullPlayer() {
   const playSource = usePlayerStore((s) => s.playSource)
   const sleepTimerEndAt = usePlayerStore((s) => s.sleepTimerEndAt)
   const sleepTimerAfterTrack = usePlayerStore((s) => s.sleepTimerAfterTrack)
-  const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen)
+  const closeFullPlayer = usePlayerStore((s) => s.closeFullPlayer)
+  const fullPlayerClosing = usePlayerStore((s) => s.fullPlayerClosing)
+  const sheet = usePlayerStore((s) => s.fullPlayerSheet)
+  const setSheet = usePlayerStore((s) => s.setFullPlayerSheet)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const next = usePlayerStore((s) => s.next)
   const prev = usePlayerStore((s) => s.prev)
@@ -81,10 +85,11 @@ export function MobileFullPlayer() {
   const openComments = useAppStore((s) => s.openComments)
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
-  const [sheet, setSheet] = useState<'sleep' | 'queue' | null>(null)
   const [now, setNow] = useState(Date.now())
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const backdropTouch = useRef<{ x: number; y: number } | null>(null)
   const coverWrapRef = useRef<HTMLDivElement | null>(null)
+  const sheetRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -136,6 +141,30 @@ export function MobileFullPlayer() {
     window.addEventListener('pulque:open-queue', onOpenQueue)
     return () => window.removeEventListener('pulque:open-queue', onOpenQueue)
   }, [])
+
+  useLayoutEffect(() => {
+    if (sheet !== 'queue') return
+    let raf = 0
+    const scrollToActive = () => {
+      const container = sheetRef.current
+      if (!container) return
+      const active = container.querySelector('.mobile-queue-item.active') as HTMLElement | null
+      if (!active) return
+      const cRect = container.getBoundingClientRect()
+      const aRect = active.getBoundingClientRect()
+      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
+      const target = Math.min(
+        maxTop,
+        Math.max(0, container.scrollTop + (aRect.top - cRect.top) - container.clientHeight / 2 + active.clientHeight / 2)
+      )
+      if (Math.abs(container.scrollTop - target) > 1) container.scrollTop = target
+    }
+    scrollToActive()
+    raf = window.requestAnimationFrame(scrollToActive)
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+    }
+  }, [sheet, currentIndex, currentTrack?.id, queue.length])
 
   useEffect(() => {
     if (!sleepTimerEndAt) return
@@ -218,8 +247,15 @@ export function MobileFullPlayer() {
     const dx = t.clientX - start.x
     const dy = t.clientY - start.y
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return
-    if (dx < 0) setView('lyrics')
-    else setView('cover')
+    if (dx < 0) {
+      setView('lyrics')
+      return
+    }
+    if (view === 'lyrics') {
+      setView('cover')
+      return
+    }
+    if (dx > 80 && start.x <= 48) closeFullPlayer()
   }
 
   const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
@@ -229,7 +265,7 @@ export function MobileFullPlayer() {
 
   return createPortal(
     <div
-      className="mobile-full-player"
+      className={cn('mobile-full-player', fullPlayerClosing && 'closing')}
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
       onTouchCancel={() => {
@@ -242,7 +278,7 @@ export function MobileFullPlayer() {
       <div className="mobile-full-shade" />
 
       <div className="mobile-full-top">
-        <button type="button" className="mobile-full-top-btn" onClick={() => setFullPlayerOpen(false)} aria-label="收起">
+        <button type="button" className="mobile-full-top-btn" onClick={() => closeFullPlayer()} aria-label="收起">
           <QqChevronDown size={28} />
         </button>
         <button type="button" className="mobile-full-dots" onClick={() => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))} aria-label="切换封面/歌词">
@@ -263,7 +299,7 @@ export function MobileFullPlayer() {
         <div className="mobile-full-empty">
           <h2>还没有正在播放的歌曲</h2>
           <p>去发现一首好歌吧</p>
-          <button type="button" className="btn btn-primary" onClick={() => setFullPlayerOpen(false)}>返回</button>
+          <button type="button" className="btn btn-primary" onClick={() => closeFullPlayer()}>返回</button>
         </div>
       ) : (
         <div key={view} className={cn('mobile-full-view', view === 'cover' ? 'view-cover' : 'view-lyrics')}>
@@ -272,11 +308,6 @@ export function MobileFullPlayer() {
               <div className="mobile-full-main mobile-full-cover-mode">
                 <div className="mobile-full-cover-wrap" ref={coverWrapRef}>
                   <Cover src={currentTrack.pic} seed={currentTrack.name} className="mobile-full-cover" radius={20} />
-                  <div className="mobile-full-cover-tags">
-                    {tagList.map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                  </div>
                 </div>
                 <div className="mobile-full-title-row">
                   <div className="mobile-full-title-text">
@@ -287,7 +318,9 @@ export function MobileFullPlayer() {
                   </button>
                 </div>
                 <div className="mobile-full-artist-row">
-                  <span className="mobile-full-artist-name">{currentTrack.artist.join(' / ') || '未知歌手'}</span>
+                  <div className="mobile-full-artist-name">
+                    <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
+                  </div>
                   {tagList.map((tag) => (
                     <span key={tag} className="mobile-full-pill">{tag}</span>
                   ))}
@@ -378,7 +411,9 @@ export function MobileFullPlayer() {
                 <div className="mobile-full-lyrics-head">
                   <div className="mobile-full-title-text">
                     <h1><MarqueeText text={currentTrack.name} /></h1>
-                    <p>{currentTrack.artist.join(' / ') || '未知歌手'}</p>
+                    <div className="mobile-full-lyrics-artist">
+                      <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
+                    </div>
                   </div>
                   <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
                     <QqHeart size={28} filled={isFav} />
@@ -435,8 +470,25 @@ export function MobileFullPlayer() {
       )}
 
       {sheet && (
-        <div className="mobile-sheet-backdrop" onClick={() => setSheet(null)}>
-          <div className="mobile-sheet" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="mobile-sheet-backdrop"
+          onClick={() => setSheet(null)}
+          onTouchStart={(e) => {
+            if (e.target !== e.currentTarget) return
+            const t = e.touches[0]
+            backdropTouch.current = { x: t.clientX, y: t.clientY }
+          }}
+          onTouchEnd={(e) => {
+            const start = backdropTouch.current
+            backdropTouch.current = null
+            if (!start) return
+            const t = e.changedTouches[0]
+            const dx = t.clientX - start.x
+            const dy = t.clientY - start.y
+            if (dx > 50 || dy > 60) setSheet(null)
+          }}
+        >
+          <div className="mobile-sheet" ref={sheetRef} onClick={(e) => e.stopPropagation()}>
             <div className="mobile-sheet-head">
               <strong>{sheet === 'sleep' ? '睡眠定时' : '播放队列'}</strong>
               <button type="button" onClick={() => setSheet(null)} aria-label="关闭"><QqClose size={18} /></button>
@@ -494,7 +546,7 @@ export function MobileFullPlayer() {
                   )}
                 </div>
                 {queue.map((t, i) => {
-                  const active = currentTrack && t.id === currentTrack.id && t.source === currentTrack.source
+                  const active = i === currentIndex || Boolean(currentTrack && t.id === currentTrack.id && t.source === currentTrack.source)
                   return (
                     <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
                       <Cover src={t.pic} seed={t.name} size={40} radius={10} />

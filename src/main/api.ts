@@ -20,6 +20,8 @@ import type {
   Track
 } from '@shared/types'
 import { qualityLabel } from '@shared/quality'
+import { MusicFreeService } from '@shared/musicfree'
+import { rankTracks } from '@shared/searchRank'
 import {
   FLAC_BASE,
   FLAC_PLATFORM,
@@ -44,6 +46,30 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.status = status
   }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    promise
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch(() => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      })
+  })
 }
 
 function sleep(ms: number): Promise<void> {
@@ -191,26 +217,133 @@ interface UrlCandidate {
   trial?: boolean
   fallback?: boolean
   fallbackFrom?: string
+  headers?: Record<string, string>
 }
 
 export class MusicApi {
   private cache: ApiCache
+  private cacheDir: string
   private limiter = new RateLimiter()
   private inflight = new Map<string, Promise<unknown>>()
 
+  private musicFree: MusicFreeService
+  private musicFreeUrl = 'https://moro.cn.mt/plugins/index.json'
+
   constructor(
     cacheDir: string,
-    private getApiBase: () => string
+    private getApiBase: () => string,
+    private getSettings?: () => any
   ) {
     this.cache = new ApiCache(cacheDir)
+    this.cacheDir = cacheDir
+    this.musicFree = new MusicFreeService(
+      {
+        request: async (req) => {
+          const res = await fetch(req.url, {
+            method: req.method || 'GET',
+            headers: req.headers,
+            body: req.body,
+            redirect: 'follow',
+            signal: AbortSignal.timeout(req.timeout || 15000)
+          })
+          const text = await res.text()
+          const headers: Record<string, string> = {}
+          res.headers.forEach((v, k) => {
+            headers[k] = v
+          })
+          return { status: res.status, text, headers }
+        },
+        probeAudio: async ({ url, headers: customHeaders }) => {
+          try {
+            const res = await fetch(url, {
+              headers: { ...(customHeaders || {}), Range: 'bytes=0-8191', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+              redirect: 'follow',
+              signal: AbortSignal.timeout(9000)
+            })
+            const ab = await res.arrayBuffer()
+            return {
+              status: res.status,
+              contentType: res.headers.get('content-type') || '',
+              contentLength: Number(res.headers.get('content-length') || 0) || undefined,
+              contentRange: res.headers.get('content-range') || undefined,
+              bytes: new Uint8Array(ab)
+            }
+          } catch {
+            return { status: 0 }
+          }
+        }
+      },
+      {
+        indexUrl: this.musicFreeUrl,
+        storage: {
+          get: (key) => {
+            try {
+              const file = path.join(path.dirname(this.cacheDirPath()), 'musicfree-cache.json')
+              const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+              return data[key] || null
+            } catch {
+              return null
+            }
+          },
+          set: (key, value) => {
+            try {
+              const file = path.join(path.dirname(this.cacheDirPath()), 'musicfree-cache.json')
+              let data: any = {}
+              try {
+                data = JSON.parse(fs.readFileSync(file, 'utf8'))
+              } catch {
+                data = {}
+              }
+              data[key] = value
+              fs.mkdirSync(path.dirname(file), { recursive: true })
+              fs.writeFileSync(file, JSON.stringify(data), 'utf8')
+            } catch {
+              // ignore cache errors
+            }
+          }
+        }
+      }
+    )
+  }
+
+  private cacheDirPath(): string {
+    return this.cacheDir
+  }
+
+  private syncMusicFreeConfig(): void {
+    const settings = this.getSettings?.() || {}
+    const nextUrl = String(settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json').trim()
+    if (nextUrl && nextUrl !== this.musicFreeUrl) {
+      this.musicFreeUrl = nextUrl
+      this.musicFree.setIndexUrl(nextUrl)
+    }
+  }
+
+  warmupMusicFree(): void {
+    if (!this.isSourceEnabled('musicfree')) return
+    this.syncMusicFreeConfig()
+    this.musicFree.warmup().catch(() => undefined)
+  }
+
+  private isSourceEnabled(source: string): boolean {
+    const enabled = this.getSettings?.()?.enabledSources
+    if (!enabled) return true
+    if (source === 'netease' || source === 'joox' || source === 'flac' || source === 'musicfree') return enabled[source] !== false
+    return true
   }
 
   private apiBase(): string {
     return (this.getApiBase() || OTTER_DEFAULT).replace(/\/+$/, '')
   }
 
-  private streamUrl(url: string): string {
-    return `pulque://stream/${base64url(url)}`
+  private streamUrl(url: string, headers?: Record<string, string>): string {
+    const base = `pulque://stream/${base64url(url)}`
+    if (!headers || !Object.keys(headers).length) return base
+    try {
+      return `${base}?h=${base64url(JSON.stringify(headers))}`
+    } catch {
+      return base
+    }
   }
 
   private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
@@ -220,7 +353,9 @@ export class MusicApi {
     if (running) return running
     const promise = loader()
       .then((value) => {
-        this.cache.set(key, value, ttlMs)
+        const empty =
+          value && typeof value === 'object' && Array.isArray((value as any).items) && (value as any).items.length === 0
+        if (!empty) this.cache.set(key, value, ttlMs)
         return value
       })
       .finally(() => {
@@ -228,6 +363,16 @@ export class MusicApi {
       })
     this.inflight.set(key, promise)
     return promise
+  }
+
+  private rankResult(res: SearchResult, query: string): SearchResult {
+    if (!res.items || res.items.length < 2) return res
+    const sourceOrder = new Map<string, number>()
+    res.items.forEach((track, index) => {
+      const key = `${track.source}:${track.id}`
+      if (!sourceOrder.has(key)) sourceOrder.set(key, index)
+    })
+    return { ...res, items: rankTracks(res.items, query, { sourceOrder }) }
   }
 
   private async fetchJson<T = any>(
@@ -700,41 +845,63 @@ export class MusicApi {
   ): Promise<SearchResult> {
     const q = keyword.trim()
     if (!q) return { items: [], hasMore: false, source }
-    const key = `search:v3:${source}:${normalizeText(q)}:${page}:${limit}`
-    return this.cached(key, 5 * 60_000, async () => {
-      if (source === 'netease') return this.searchNetease(q, page, limit)
-      if (source === 'joox') return this.searchJoox(q, page, limit)
-      if (source === 'flac') return this.searchFlac(q, page, limit)
-      const [ne, joox, flac] = await Promise.allSettled([
-        this.searchNetease(q, page, limit),
-        this.searchJoox(q, page, limit),
-        this.searchFlac(q, page, limit)
-      ])
-      if (ne.status === 'rejected' && joox.status === 'rejected' && flac.status === 'rejected') {
-        throw new Error(`搜索失败：${(ne.reason as Error)?.message || '网络异常'}`)
+    this.syncMusicFreeConfig()
+    const key = `search:v6:${source}:${normalizeText(q)}:${page}:${limit}`
+    return this.cached(key, source === 'all' ? 45_000 : 3 * 60_000, async () => {
+      if (source === 'musicfree') {
+        if (!this.isSourceEnabled('musicfree')) return { items: [], hasMore: false, source: 'musicfree' }
+        if (page > 1) return { items: [], hasMore: false, source: 'musicfree' }
+        const items = await withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 6000, [] as Track[])
+        return { items, hasMore: false, total: items.length || undefined, source: 'musicfree' }
       }
-      const neItems = ne.status === 'fulfilled' ? ne.value.items : []
-      const jooxItems = joox.status === 'fulfilled' ? joox.value.items : []
-      const flacItems = flac.status === 'fulfilled' ? flac.value.items : []
-      const seen = new Set(neItems.map((t) => trackKey(t)))
-      const merged = [...neItems]
-      for (const item of [...jooxItems, ...flacItems]) {
+      if (source === 'netease') {
+        if (!this.isSourceEnabled('netease')) return { items: [], hasMore: false, source }
+        return this.rankResult(await this.searchNetease(q, page, limit), q)
+      }
+      if (source === 'joox') {
+        if (!this.isSourceEnabled('joox')) return { items: [], hasMore: false, source }
+        const jooxResult = await withTimeout(this.searchJoox(q, page, limit), 8000, { items: [], hasMore: false, source: 'joox' })
+        return this.rankResult(jooxResult, q)
+      }
+      if (source === 'flac') {
+        if (!this.isSourceEnabled('flac')) return { items: [], hasMore: false, source }
+        return this.rankResult(await this.searchFlac(q, page, limit), q)
+      }
+      const useNe = this.isSourceEnabled('netease')
+      const useJoox = this.isSourceEnabled('joox')
+      const useFlac = this.isSourceEnabled('flac')
+      const useMf = this.isSourceEnabled('musicfree')
+      if (!useNe && !useJoox && !useFlac && !useMf) return { items: [], hasMore: false, source: 'all' }
+      const otherEnabled = useNe || useFlac || useMf
+      const empty = { items: [] as Track[], hasMore: false, total: 0 }
+      const [ne, flac, mf, joox] = await Promise.all([
+        useNe ? withTimeout(this.searchNetease(q, page, limit).catch(() => empty), 6000, { ...empty, source: 'netease' as const }) : Promise.resolve({ ...empty, source: 'netease' as const }),
+        useFlac ? withTimeout(this.searchFlac(q, page, limit).catch(() => empty), 3200, { ...empty, source: 'flac' as const }) : Promise.resolve({ ...empty, source: 'flac' as const }),
+        useMf && page === 1 ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 3400, [] as Track[]) : Promise.resolve([] as Track[]),
+        useJoox
+          ? withTimeout(this.searchJoox(q, page, limit).catch(() => empty), otherEnabled ? 1600 : 8000, { ...empty, source: 'joox' as const })
+          : Promise.resolve({ ...empty, source: 'joox' as const })
+      ])
+      const seen = new Set(ne.items.map((t) => trackKey(t)))
+      const merged: Track[] = [...ne.items]
+      for (const item of [...flac.items, ...mf, ...joox.items]) {
         const k = trackKey(item)
         if (!seen.has(k)) {
           seen.add(k)
           merged.push(item)
         }
       }
-      const total =
-        (ne.status === 'fulfilled' ? ne.value.total || 0 : 0) +
-        (joox.status === 'fulfilled' ? joox.value.items.length : 0) +
-        (flac.status === 'fulfilled' ? flac.value.items.length : 0)
+      const sourceOrder = new Map<string, number>()
+      for (const list of [ne.items, flac.items, mf, joox.items]) {
+        list.forEach((track, index) => {
+          const key = `${track.source}:${track.id}`
+          if (!sourceOrder.has(key)) sourceOrder.set(key, index)
+        })
+      }
+      const total = (ne.total || 0) + flac.items.length + mf.length + joox.items.length
       return {
-        items: merged,
-        hasMore:
-          (ne.status === 'fulfilled' && ne.value.hasMore) ||
-          (joox.status === 'fulfilled' && joox.value.hasMore) ||
-          (flac.status === 'fulfilled' && flac.value.hasMore),
+        items: rankTracks(merged, q, { sourceOrder }),
+        hasMore: Boolean(ne.hasMore || flac.hasMore || joox.hasMore),
         total: total || undefined,
         source: 'all'
       }
@@ -1019,6 +1186,21 @@ export class MusicApi {
           return { lyric: '', tlyric: '' }
         }
       }
+      if (track.source === 'musicfree') {
+        const mf = await this.musicFree.getLyric(track).catch(() => ({ lyric: '', tlyric: '' }))
+        if (mf.lyric) return mf
+        try {
+          const res = await this.searchNetease(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
+          const match = res.items.find((t) => normalizeText(t.name) === normalizeText(track.name))
+          if (match) {
+            const data = await this.neLyric(match.id)
+            if (data.lyric) return data
+          }
+        } catch {
+          // ignore
+        }
+        return mf
+      }
       if (track.source === 'flac') {
         try {
           const data = await this.flacPost('getLyric', {
@@ -1206,7 +1388,7 @@ export class MusicApi {
       (requestedBr === 999 && actualBr < 999 && actualBr < 740)
     return {
       url: candidate.url,
-      streamUrl: this.streamUrl(candidate.url),
+      streamUrl: this.streamUrl(candidate.url, candidate.headers),
       br: actualBr,
       size: candidate.size,
       type: candidate.type,
@@ -1323,7 +1505,7 @@ export class MusicApi {
 
   private async fallbackSearch(
     track: Track,
-    target: 'netease' | 'joox' | 'flac',
+    target: 'netease' | 'joox' | 'flac' | 'musicfree',
     br: number,
     forceRefresh: boolean
   ): Promise<PlayUrlResult | null> {
@@ -1335,7 +1517,9 @@ export class MusicApi {
           ? await this.searchNetease(query, 1, 8)
           : target === 'joox'
             ? await this.searchJoox(query, 1, 8)
-            : await this.searchFlac(query, 1, 8)
+            : target === 'musicfree'
+              ? { items: await this.musicFree.search(query, 12), hasMore: false, source: 'musicfree' as const }
+              : await this.searchFlac(query, 1, 8)
       const nameKey = normalizeText(track.name)
       const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
       const score = (c: Track) => {
@@ -1361,7 +1545,9 @@ export class MusicApi {
           ? await this.resolveNeteaseUrl(match, Math.min(br, 320), forceRefresh)
           : target === 'joox'
             ? await this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
-            : await this.resolveFlacUrl(match, br, forceRefresh)
+            : target === 'musicfree'
+              ? await this.resolveMusicFreeUrl({ ...match, duration: match.duration || track.duration }, br, forceRefresh)
+              : await this.resolveFlacUrl(match, br, forceRefresh)
       if (!resolved) return null
       return {
         ...resolved,
@@ -1371,6 +1557,50 @@ export class MusicApi {
       }
     } catch {
       return null
+    }
+  }
+
+  private async resolveMusicFreeUrl(track: Track, br: number, forceRefresh = false): Promise<PlayUrlResult | null> {
+    if (!this.isSourceEnabled('musicfree')) return null
+    this.syncMusicFreeConfig()
+    let media = await this.musicFree.resolveMedia(track, br, forceRefresh).catch(() => null)
+    let resolvedTrack: Track | undefined
+    if (!media) {
+      const query = `${track.name} ${track.artist?.[0] || ''}`.trim()
+      const matches = await this.musicFree.search(query, 10).catch(() => [] as Track[])
+      const nameKey = normalizeText(track.name)
+      const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
+      const candidates = matches.filter((m) => {
+        const cn = normalizeText(m.name)
+        const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
+        if (!nameOk) return false
+        const ca = (m.artist || []).map(normalizeText)
+        const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
+        if (!artistOk) return false
+        const durDiff = track.duration && m.duration ? Math.abs(track.duration - m.duration) : 0
+        return !(track.duration && m.duration && durDiff > 15000)
+      })
+      for (const candidate of candidates.slice(0, 3)) {
+        const probeTrack: Track = { ...candidate, duration: candidate.duration || track.duration, pic: track.pic || candidate.pic, album: track.album || candidate.album }
+        media = await this.musicFree.resolveMedia(probeTrack, br, true).catch(() => null)
+        if (media) {
+          resolvedTrack = probeTrack
+          break
+        }
+      }
+    }
+    if (!media) return null
+    return {
+      url: media.url,
+      streamUrl: this.streamUrl(media.url, media.headers),
+      br: media.br,
+      size: media.size,
+      type: media.type,
+      source: 'musicfree',
+      quality: media.quality,
+      headers: media.headers,
+      resolvedTrack,
+      expiresAt: Date.now() + 5 * 60_000
     }
   }
 
@@ -1394,27 +1624,42 @@ export class MusicApi {
       }
     }
     const force = Boolean(options.forceRefresh)
+    this.syncMusicFreeConfig()
     let result: PlayUrlResult | null = null
-    if (track.source === 'netease') {
+    if (track.source === 'musicfree') {
+      result = await this.resolveMusicFreeUrl(track, br, force)
+      if (!result && this.isSourceEnabled('flac')) result = await this.fallbackSearch(track, 'flac', br, force)
+      if (!result && this.isSourceEnabled('netease')) result = await this.fallbackSearch(track, 'netease', br, force)
+      if (!result && this.isSourceEnabled('joox')) result = await this.fallbackSearch(track, 'joox', br, force)
+    } else if (track.source === 'netease') {
       const id = track.url_id || track.id
       const direct = br < 740 ? await this.neDirectUrl(id, br).catch(() => null) : null
       if (direct && !direct.trial) {
         result = this.toPlayUrl(direct, br, 'netease')
         this.cache.set(`url:netease:${id}:${br}`, result, 8 * 60_000)
       } else {
-        const flac = await this.fallbackSearch(track, 'flac', br, force)
-        if (flac) return flac
+        if (this.isSourceEnabled('flac')) {
+          const flac = await this.fallbackSearch(track, 'flac', br, force)
+          if (flac) return flac
+        }
+        if (this.isSourceEnabled('musicfree')) {
+          const mf = await this.fallbackSearch(track, 'musicfree', br, force)
+          if (mf) return mf
+        }
         result = await this.resolveNeteaseUrl(track, br, force)
       }
-      if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
+      if (!result && this.isSourceEnabled('joox')) result = await this.fallbackSearch(track, 'joox', br, force)
+      if (!result && this.isSourceEnabled('musicfree')) result = await this.fallbackSearch(track, 'musicfree', br, force)
     } else if (track.source === 'joox') {
       result = await this.resolveJooxUrl(track, br, force)
-      if (!result) result = await this.fallbackSearch(track, 'flac', br, force)
-      if (!result) result = await this.fallbackSearch(track, 'netease', br, force)
+      if (!result && this.isSourceEnabled('flac')) result = await this.fallbackSearch(track, 'flac', br, force)
+      if (!result && this.isSourceEnabled('musicfree')) result = await this.fallbackSearch(track, 'musicfree', br, force)
+      if (!result && this.isSourceEnabled('netease')) result = await this.fallbackSearch(track, 'netease', br, force)
     } else if (track.source === 'flac') {
       result = await this.resolveFlacUrl(track, br, force)
-      if (!result) result = await this.fallbackSearch(track, 'netease', br, force)
-      if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
+      if (!result && this.isSourceEnabled('musicfree')) result = await this.fallbackSearch(track, 'musicfree', br, force)
+      if (!result && this.isSourceEnabled('netease')) result = await this.fallbackSearch(track, 'netease', br, force)
+      if (!result && this.isSourceEnabled('joox')) result = await this.fallbackSearch(track, 'joox', br, force)
     }
     if (!result) {
       throw new Error('暂时没有找到可用的播放地址，请稍后重试或切换音质')

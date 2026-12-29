@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   AudioLines,
   Disc3,
@@ -57,6 +57,22 @@ export function NowPlayingPanel() {
   const [palette, setPalette] = useState<Palette>(() =>
     currentTrack ? fallbackPalette(currentTrack.name) : { primary: 'rgb(31 143 122)', secondary: 'rgb(18 60 74)', accent: 'rgb(46 230 182)' }
   )
+  const queueListRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open || rightTab !== 'queue') return
+    const timer = window.setTimeout(() => {
+      const container = queueListRef.current
+      if (!container) return
+      const active = container.querySelector('.queue-row.active') as HTMLElement | null
+      if (!active) return
+      const cRect = container.getBoundingClientRect()
+      const aRect = active.getBoundingClientRect()
+      const top = container.scrollTop + (aRect.top - cRect.top) - container.clientHeight / 2 + active.clientHeight / 2
+      container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    }, 70)
+    return () => window.clearTimeout(timer)
+  }, [open, rightTab, currentIndex, queue.length, currentTrack?.id])
 
   useEffect(() => {
     if (!currentTrack) {
@@ -272,7 +288,7 @@ export function NowPlayingPanel() {
                     清空
                   </button>
                 </div>
-                <div className="np-queue-list">
+                <div className="np-queue-list" ref={queueListRef}>
                   {queue.map((track, index) => {
                     const active = index === currentIndex
                     return (
