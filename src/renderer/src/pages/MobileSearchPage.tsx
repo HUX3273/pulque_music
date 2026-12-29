@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Flame, History, Loader2, MoreVertical, Play, Search, Shuffle, X } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { QqClose, QqFlame, QqHistory, QqMore, QqPlay, QqSearch, QqShuffle } from '@/components/QqIcons'
 import type { ApiSource, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -144,7 +145,7 @@ export function MobileSearchPage() {
     <div className="mobile-page qq-search-page">
       <div className="qq-search-top">
         <div className="qq-search-input">
-          <Search size={18} />
+          <QqSearch size={18} />
           <input
             ref={inputRef}
             value={query}
@@ -157,7 +158,7 @@ export function MobileSearchPage() {
           />
           {query && (
             <button type="button" className="qq-search-clear" onClick={clearInput} aria-label="清空">
-              <X size={15} />
+              <QqClose size={15} />
             </button>
           )}
         </div>
@@ -182,14 +183,14 @@ export function MobileSearchPage() {
           {searchHistory.length > 0 && (
             <section className="qq-search-block">
               <div className="qq-search-block-head">
-                <h2><History size={16} />搜索历史</h2>
+                <h2><QqHistory size={16} />搜索历史</h2>
                 <button type="button" onClick={clearSearchHistory}>清空</button>
               </div>
               <div className="qq-search-history">
                 {searchHistory.map((k) => (
                   <span key={k} className="qq-history-chip">
                     <button type="button" onClick={() => pickKeyword(k)}>{k}</button>
-                    <button type="button" onClick={() => removeSearchHistory(k)} aria-label="删除"><X size={11} /></button>
+                    <button type="button" onClick={() => removeSearchHistory(k)} aria-label="删除"><QqClose size={11} /></button>
                   </span>
                 ))}
               </div>
@@ -197,7 +198,7 @@ export function MobileSearchPage() {
           )}
           <section className="qq-search-block">
             <div className="qq-search-block-head">
-              <h2><Flame size={16} />热门搜索</h2>
+              <h2><QqFlame size={16} />热门搜索</h2>
             </div>
             <div className="qq-hot-grid">
               {HOT_SEARCHES.map((k, i) => (
@@ -217,8 +218,8 @@ export function MobileSearchPage() {
             <h2>{loading ? '搜索中…' : `搜索结果${total ? ` · ${total} 首` : results.length ? ` · ${results.length} 首` : ''}`}</h2>
             {results.length > 0 && (
               <div className="qq-search-result-actions">
-                <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}><Play size={13} fill="currentColor" />播放</button>
-                <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}><Shuffle size={13} />随机</button>
+                <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}><QqPlay size={13} />播放</button>
+                <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}><QqShuffle size={13} />随机</button>
               </div>
             )}
           </div>
@@ -230,7 +231,7 @@ export function MobileSearchPage() {
             </div>
           ) : results.length === 0 ? (
             <div className="qq-search-empty">
-              <Search size={28} />
+              <QqSearch size={28} />
               <p>没有找到「{searchedQuery}」相关的歌曲</p>
             </div>
           ) : (
@@ -256,7 +257,7 @@ export function MobileSearchPage() {
                       <div className="qq-search-right">
                         <span className="qq-search-duration">{formatDuration(track.duration || 0)}</span>
                         <button type="button" className="qq-search-more" onClick={(e) => openMore(e, track)} aria-label="更多操作">
-                          <MoreVertical size={18} />
+                          <QqMore size={18} />
                         </button>
                       </div>
                     </div>

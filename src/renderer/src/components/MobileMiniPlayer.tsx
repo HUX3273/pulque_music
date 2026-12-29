@@ -1,7 +1,9 @@
-import { Heart, ListMusic, Loader2, Pause, Play } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { QqHeart, QqPause, QqPlay, QqQueue } from './QqIcons'
 import { usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { Cover } from './Cover'
+import { setCoverTransitionFrom } from '@/lib/coverTransition'
 
 export function MobileMiniPlayer() {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -20,8 +22,16 @@ export function MobileMiniPlayer() {
   const vip = Number(currentTrack.fee || 0) === 1 || Number(currentTrack.fee || 0) === 4
   const artistText = currentTrack.artist.join(' / ') || '未知歌手'
 
+  const openFull = (target: EventTarget | null) => {
+    const host = (target as HTMLElement | null)?.closest('.qq-mini') as HTMLElement | null
+    const cover = host?.querySelector('.qq-mini-cover') as HTMLElement | null
+    if (cover) setCoverTransitionFrom(cover.getBoundingClientRect())
+    else setCoverTransitionFrom(null)
+    setFullPlayerOpen(true)
+  }
+
   return (
-    <div className="mobile-mini-player qq-mini" onClick={() => setFullPlayerOpen(true)}>
+    <div className="mobile-mini-player qq-mini" onClick={(e) => openFull(e.target)}>
       <div className="qq-mini-cover">
         <Cover src={currentTrack.pic} seed={currentTrack.name} className="qq-mini-cover-inner" />
         <svg className="qq-mini-ring" viewBox="0 0 100 100" aria-hidden="true">
@@ -58,7 +68,7 @@ export function MobileMiniPlayer() {
           }}
           aria-label={isFav ? '取消喜欢' : '喜欢'}
         >
-          <Heart size={21} fill={isFav ? 'currentColor' : 'none'} />
+          <QqHeart size={21} filled={isFav} />
         </button>
         <button
           type="button"
@@ -69,19 +79,19 @@ export function MobileMiniPlayer() {
           }}
           aria-label={isPlaying ? '暂停' : '播放'}
         >
-          {isLoading ? <Loader2 size={22} className="spin" /> : isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+          {isLoading ? <Loader2 size={22} className="spin" /> : isPlaying ? <QqPause size={22} /> : <QqPlay size={22} />}
         </button>
         <button
           type="button"
           className="qq-mini-btn"
           onClick={(e) => {
             e.stopPropagation()
-            setFullPlayerOpen(true)
+            openFull(e.currentTarget)
             window.setTimeout(() => window.dispatchEvent(new CustomEvent('pulque:open-queue')), 80)
           }}
           aria-label="播放队列"
         >
-          <ListMusic size={21} />
+          <QqQueue size={21} />
         </button>
       </div>
     </div>

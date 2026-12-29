@@ -1,0 +1,396 @@
+import type { CSSProperties } from 'react'
+
+interface IconProps {
+  size?: number | string
+  className?: string
+  style?: CSSProperties
+}
+
+const base = (size: number | string | undefined, className?: string, style?: CSSProperties) => ({
+  width: size ?? 24,
+  height: size ?? 24,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  className,
+  style
+})
+
+export function QqNote(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M9.5 17.5V6.8l7-1.6v10.4" />
+      <ellipse cx="7.2" cy="17.7" rx="2.3" ry="1.9" fill="currentColor" stroke="none" />
+      <ellipse cx="14.2" cy="15.8" rx="2.3" ry="1.9" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqNoteRing(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M10.4 16V8.6l4.6-1.1v7.2" strokeWidth="1.7" />
+      <ellipse cx="9" cy="16.2" rx="1.7" ry="1.4" fill="currentColor" stroke="none" />
+      <ellipse cx="13.6" cy="15" rx="1.7" ry="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqDownloadCircle(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 6.8v7.4" />
+      <path d="M9 11.5l3 3 3-3" />
+      <path d="M8.2 17.2h7.6" />
+    </svg>
+  )
+}
+
+export function QqCalendar(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <rect x="3.2" y="5" width="17.6" height="15.8" rx="3.4" />
+      <path d="M8 3.2v3.6M16 3.2v3.6" />
+      <text
+        x="12"
+        y="16.4"
+        textAnchor="middle"
+        fontSize="7.8"
+        fontWeight="800"
+        fill="currentColor"
+        stroke="none"
+        fontFamily="system-ui, sans-serif"
+      >
+        1
+      </text>
+    </svg>
+  )
+}
+
+export function QqShirt(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M8.7 4.2L4 6.7l1.9 3.7 2.1-.9V20h8V9.5l2.1.9L20 6.7l-4.7-2.5c-.5 1.4-1.8 2.2-3.3 2.2s-2.8-.8-3.3-2.2Z" />
+    </svg>
+  )
+}
+
+export function QqMail(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <rect x="3" y="5.4" width="18" height="13.2" rx="2.6" />
+      <path d="M4.2 7l7.8 5.8L19.8 7" />
+    </svg>
+  )
+}
+
+export function QqMenu(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 7h16M4 12h16M4 17h16" strokeWidth="2.2" />
+    </svg>
+  )
+}
+
+export function QqHeart({ filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path
+        d="M12 20.2S4.6 15.7 4.6 10.3A4.2 4.2 0 0 1 12 7.8a4.2 4.2 0 0 1 7.4 2.5c0 5.4-7.4 9.9-7.4 9.9Z"
+        fill={filled ? 'currentColor' : 'none'}
+      />
+    </svg>
+  )
+}
+
+export function QqPlay(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M8.2 5.3v13.4L19 12 8.2 5.3Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqPause(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <rect x="7" y="5.2" width="3.6" height="13.6" rx="1.1" fill="currentColor" stroke="none" />
+      <rect x="13.4" y="5.2" width="3.6" height="13.6" rx="1.1" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqQueue(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 7h10.5M4 12h8M4 17h6" strokeWidth="2" />
+      <path d="M17 9.2v6.6" />
+      <ellipse cx="15.3" cy="16.1" rx="1.8" ry="1.5" fill="currentColor" stroke="none" />
+      <path d="M17 9.2l2.6-.6" />
+    </svg>
+  )
+}
+
+export function QqBag(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M5.4 8.2h13.2l1 11.2H4.4l1-11.2Z" />
+      <path d="M8.6 9V7.4a3.4 3.4 0 0 1 6.8 0V9" />
+    </svg>
+  )
+}
+
+export function QqSearch(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="10.8" cy="10.8" r="6.8" />
+      <path d="M16 16l5 5" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqMore(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqClose(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M6 6l12 12M18 6L6 18" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqChevronLeft(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M14.5 5.5L8 12l6.5 6.5" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqChevronRight(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M9.5 5.5L16 12l-6.5 6.5" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqChevronDown(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M5.5 9.5L12 16l6.5-6.5" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqUser(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4.5 20.2c1.2-4.1 4-6.2 7.5-6.2s6.3 2.1 7.5 6.2" />
+    </svg>
+  )
+}
+
+export function QqSettings(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 7h7M15 7h5M4 12h3M11 12h9M4 17h9M17 17h3" />
+      <circle cx="13" cy="7" r="2" />
+      <circle cx="9" cy="12" r="2" />
+      <circle cx="15" cy="17" r="2" />
+    </svg>
+  )
+}
+
+export function QqCamera(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 8.5h3l1.4-2h7.2L17 8.5h3v10.2H4V8.5Z" />
+      <circle cx="12" cy="13.3" r="3.2" />
+    </svg>
+  )
+}
+
+export function QqPlus(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M12 5v14M5 12h14" strokeWidth="2" />
+    </svg>
+  )
+}
+
+export function QqImport(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 15.5v3.2A1.8 1.8 0 0 0 5.8 20.5h12.4a1.8 1.8 0 0 0 1.8-1.8v-3.2" />
+      <path d="M12 4.5v10.2M8.4 11.2L12 14.8l3.6-3.6" />
+    </svg>
+  )
+}
+
+export function QqDownload(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M12 4.5v10.4M8 11.3l4 4 4-4M4.5 19.2h15" />
+    </svg>
+  )
+}
+
+export function QqComment(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M20 11.6c0 4-3.6 7.2-8 7.2-1 0-2-.2-2.9-.5L4.5 20l1.3-3.7A6.8 6.8 0 0 1 4 11.6c0-4 3.6-7.2 8-7.2s8 3.2 8 7.2Z" />
+      <path d="M8.5 11.8h.01M12 11.8h.01M15.5 11.8h.01" strokeWidth="2.4" />
+    </svg>
+  )
+}
+
+export function QqMoon(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M20 14.2A8.4 8.4 0 0 1 9.8 4 8.6 8.6 0 1 0 20 14.2Z" />
+    </svg>
+  )
+}
+
+export function QqGauge(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.2 16.5a8.4 8.4 0 1 1 15.6 0" />
+      <path d="M12 13.2l3.8-4.2" strokeWidth="2" />
+      <circle cx="12" cy="13.6" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqLyrics(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M5 6.2h14M12 6.2v13M8.2 19.2h7.6" strokeWidth="1.9" />
+    </svg>
+  )
+}
+
+export function QqShare(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="17.5" cy="6" r="2.4" />
+      <circle cx="6.5" cy="12" r="2.4" />
+      <circle cx="17.5" cy="18" r="2.4" />
+      <path d="M8.7 10.8l6.6-3.6M8.7 13.2l6.6 3.6" />
+    </svg>
+  )
+}
+
+export function QqRepeat(props: IconProps & { one?: boolean }) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M5 9.5A3.5 3.5 0 0 1 8.5 6H18M15 3l3 3-3 3M19 14.5a3.5 3.5 0 0 1-3.5 3.5H6M9 21l-3-3 3-3" />
+      {props.one ? <path d="M11.2 10.2l1.6-1v5.4" strokeWidth="1.6" /> : null}
+    </svg>
+  )
+}
+
+export function QqShuffle(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 7h2.6c3.8 0 5.2 10 9 10H20M4 17h2.6c1.2 0 2.2-1 3-2.2M14.2 9.2c.8-1.2 1.8-2.2 3.4-2.2H20" />
+      <path d="M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" />
+    </svg>
+  )
+}
+
+export function QqPrev(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M7.2 6.2v11.6" strokeWidth="2.2" />
+      <path d="M19 6.2L9.6 12 19 17.8V6.2Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqNext(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M16.8 6.2v11.6" strokeWidth="2.2" />
+      <path d="M5 6.2l9.4 5.8L5 17.8V6.2Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function QqRefresh(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M19.2 9.2A8 8 0 0 0 5.5 7.4L4 9M4.8 14.8A8 8 0 0 0 18.5 16.6L20 15" />
+      <path d="M4 5v4h4M20 19v-4h-4" />
+    </svg>
+  )
+}
+
+export function QqHeadphones(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.5 14v-2a7.5 7.5 0 0 1 15 0v2" />
+      <rect x="3.5" y="13" width="3.6" height="6.4" rx="1.8" />
+      <rect x="16.9" y="13" width="3.6" height="6.4" rx="1.8" />
+    </svg>
+  )
+}
+
+export function QqLeaf(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M20 4.5c-8.2.3-13 4.2-13 9.6 0 2.5 1.7 4.4 4.2 4.4 5.2 0 8.5-5.3 8.8-14Z" fill="currentColor" stroke="none" />
+      <path d="M4.5 20c2.2-4.6 5.6-7.5 10.2-9.2" stroke="currentColor" strokeWidth="1.4" fill="none" />
+    </svg>
+  )
+}
+
+export function QqHistory(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.2 12a7.8 7.8 0 1 0 2.3-5.5L4 9" />
+      <path d="M4 4.8V9h4.2M12 7.6V12l3 1.8" />
+    </svg>
+  )
+}
+
+export function QqFlame(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M12.4 3.5c.5 3.3-2.8 4.7-2.8 8.1 0 1.4.9 2.4 2 2.4 1.5 0 2.3-1.2 2.1-2.8 2 1.4 3.3 3.2 3.3 5.2 0 2.8-2.2 4.6-5 4.6s-5.3-2-5.3-5.3c0-4.8 4.3-7 5.7-12.2Z" />
+    </svg>
+  )
+}
+
+export function QqHome(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 10.6L12 4l8 6.6V20a1 1 0 0 1-1 1h-4.6v-6.2H9.6V21H5a1 1 0 0 1-1-1v-9.4Z" />
+    </svg>
+  )
+}
+
+export function QqAi(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M12 3.6l1.6 4.5 4.5 1.6-4.5 1.6L12 15.8l-1.6-4.5-4.5-1.6 4.5-1.6L12 3.6Z" fill="currentColor" stroke="none" />
+      <path d="M18.2 14.4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1Z" fill="currentColor" stroke="none" />
+      <path d="M6 15.2l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}

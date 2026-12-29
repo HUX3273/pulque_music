@@ -759,6 +759,41 @@ function registerIpc(): void {
     return true
   })
 
+  ipcMain.handle('ai:chat', async (_event, options: any) => {
+    try {
+      const base = String(options?.baseUrl || 'https://opencode.ai/zen/v1').replace(/\/+$/, '')
+      const url = `${base}/chat/completions`
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${String(options?.apiKey || 'public')}`,
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        },
+        body: JSON.stringify({
+          model: String(options?.model || 'nemotron-3.5-lightning-free'),
+          messages: Array.isArray(options?.messages) ? options.messages : [],
+          temperature: 0.7,
+          max_tokens: 1400
+        }),
+        signal: AbortSignal.timeout(30_000)
+      })
+      const text = await res.text()
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}：${text.slice(0, 200)}` }
+      let data: any = null
+      try {
+        data = JSON.parse(text)
+      } catch {
+        return { ok: false, error: 'AI 返回了无法解析的数据' }
+      }
+      const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || data?.output_text || ''
+      return { ok: true, text: String(content) }
+    } catch (err: any) {
+      return { ok: false, error: String(err?.name === 'TimeoutError' ? 'AI 请求超时' : err?.message || err) }
+    }
+  })
+
   ipcMain.handle('settings:chooseDownloadDir', async () => {
     const res = await openDialog({
       title: '选择下载目录',

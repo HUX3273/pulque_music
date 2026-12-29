@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { DesktopLyricPayload } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
@@ -26,24 +26,25 @@ import { Toasts } from '@/components/Toasts'
 import { MobileNav } from '@/components/MobileNav'
 import { MobileHeader } from '@/components/MobileHeader'
 import { MobileMiniPlayer } from '@/components/MobileMiniPlayer'
-import { MobileFullPlayer } from '@/components/MobileFullPlayer'
-import { HomePage } from '@/pages/HomePage'
-import { SearchPage } from '@/pages/SearchPage'
-import { PlaylistPage } from '@/pages/PlaylistPage'
-import { ChartsPage } from '@/pages/ChartsPage'
-import { PlaylistSquarePage } from '@/pages/PlaylistSquarePage'
-import { PlaylistsPage } from '@/pages/PlaylistsPage'
-import { UserPlaylistPage } from '@/pages/UserPlaylistPage'
-import { LikedPage } from '@/pages/LikedPage'
-import { HistoryPage } from '@/pages/HistoryPage'
-import { LocalPage } from '@/pages/LocalPage'
-import { DownloadsPage } from '@/pages/DownloadsPage'
-import { SettingsPage } from '@/pages/SettingsPage'
-import { ArtistPage } from '@/pages/ArtistPage'
-import { AlbumPage } from '@/pages/AlbumPage'
+const MobileFullPlayer = lazy(() => import('@/components/MobileFullPlayer').then((m) => ({ default: m.MobileFullPlayer })))
+const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
+const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
+const PlaylistPage = lazy(() => import('@/pages/PlaylistPage').then((m) => ({ default: m.PlaylistPage })))
+const ChartsPage = lazy(() => import('@/pages/ChartsPage').then((m) => ({ default: m.ChartsPage })))
+const PlaylistSquarePage = lazy(() => import('@/pages/PlaylistSquarePage').then((m) => ({ default: m.PlaylistSquarePage })))
+const PlaylistsPage = lazy(() => import('@/pages/PlaylistsPage').then((m) => ({ default: m.PlaylistsPage })))
+const UserPlaylistPage = lazy(() => import('@/pages/UserPlaylistPage').then((m) => ({ default: m.UserPlaylistPage })))
+const LikedPage = lazy(() => import('@/pages/LikedPage').then((m) => ({ default: m.LikedPage })))
+const HistoryPage = lazy(() => import('@/pages/HistoryPage').then((m) => ({ default: m.HistoryPage })))
+const LocalPage = lazy(() => import('@/pages/LocalPage').then((m) => ({ default: m.LocalPage })))
+const DownloadsPage = lazy(() => import('@/pages/DownloadsPage').then((m) => ({ default: m.DownloadsPage })))
+const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+const ArtistPage = lazy(() => import('@/pages/ArtistPage').then((m) => ({ default: m.ArtistPage })))
+const AlbumPage = lazy(() => import('@/pages/AlbumPage').then((m) => ({ default: m.AlbumPage })))
 import { MobileHomePage } from '@/pages/MobileHomePage'
 import { MobileSearchPage } from '@/pages/MobileSearchPage'
 import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
+import { MobileAiLabPage } from '@/pages/MobileAiLabPage'
 
 export default function App() {
   const page = useAppStore((s) => s.page)
@@ -64,6 +65,7 @@ export default function App() {
   const queueLength = usePlayerStore((s) => s.queue.length)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
   const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
+  const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
 
   const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricWindow = getLyricWindow(parsedLyrics, currentTime)
@@ -497,6 +499,8 @@ export default function App() {
         return <MobileSearchPage />
       case 'library':
         return <MobileLibraryPage />
+      case 'ai-lab':
+        return <MobileAiLabPage />
       default:
         return renderPage()
     }
@@ -505,15 +509,23 @@ export default function App() {
   if (isMobileApp()) {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
+    const isAiLab = page.name === 'ai-lab'
+    const hideHeader = isSearchPage || isAiLab
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}`}>
-        {!isSearchPage && <MobileHeader />}
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}`}>
+        {!hideHeader && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
-          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}`}>{renderMobilePage()}</div>
+          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}`}>
+            <Suspense fallback={null}>{renderMobilePage()}</Suspense>
+          </div>
         </main>
         <MobileMiniPlayer />
         <MobileNav />
-        <MobileFullPlayer />
+        {fullPlayerOpen && (
+          <Suspense fallback={null}>
+            <MobileFullPlayer />
+          </Suspense>
+        )}
         <ContextMenu />
         <DownloadQualityModal />
         <AddToPlaylistModal />
@@ -530,7 +542,7 @@ export default function App() {
       <div className="app-body">
         <Sidebar />
         <main className="main-area" ref={mainRef}>
-          <div className="page-wrap">{renderPage()}</div>
+          <div className="page-wrap"><Suspense fallback={null}>{renderPage()}</Suspense></div>
         </main>
         <NowPlayingPanel />
       </div>

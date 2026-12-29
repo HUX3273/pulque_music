@@ -24,7 +24,12 @@ export const DEFAULT_SETTINGS: Settings = {
   apiBase: 'https://otter-music.pages.dev',
   showRightPanel: true,
   reduceMotion: false,
-  autoResumeDownloads: true
+  autoResumeDownloads: true,
+  avatar: '',
+  aiLabEnabled: true,
+  aiBaseUrl: 'https://opencode.ai/zen/v1',
+  aiApiKey: 'public',
+  aiModel: 'nemotron-3.5-lightning-free'
 }
 
 interface SettingsState {

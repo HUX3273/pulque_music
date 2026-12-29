@@ -396,6 +396,9 @@ export function SettingsPage() {
             <SettingRow title="减少界面动画" desc="关闭部分过渡与动效，适合低配置设备或远程桌面">
               <Toggle checked={settings.reduceMotion} onChange={(v) => update({ reduceMotion: v })} />
             </SettingRow>
+            <SettingRow title="显示 AI 实验室入口" desc="在移动端底部导航「首页」与「我的」中间显示 AI 实验室入口；关闭后隐藏入口但保留 AI 配置">
+              <Toggle checked={settings.aiLabEnabled !== false} onChange={(v) => update({ aiLabEnabled: v })} />
+            </SettingRow>
           </SectionCard>
 
           <SectionCard icon={<PlayCircle size={20} />} title="播放与音质" desc="在线播放的默认音质与回退策略">

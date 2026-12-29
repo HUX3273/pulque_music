@@ -1,24 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ChevronRight,
-  CircleArrowDown,
-  FolderOpen,
-  Heart,
-  ListMusic,
-  Play,
-  Plus,
-  ShoppingBag,
-  UserRound
-} from 'lucide-react'
+
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore, activeDownloadCount } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
+import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
 import { MobileUpdateModal } from '@/components/MobileUpdateModal'
+import { QqBag, QqCamera, QqChevronRight, QqDownloadCircle, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 
 export function MobileLibraryPage() {
   const navigate = useAppStore((s) => s.navigate)
@@ -31,6 +23,8 @@ export function MobileLibraryPage() {
   const reorderPlaylists = useLibraryStore((s) => s.reorderPlaylists)
   const tasks = useDownloadsStore((s) => s.tasks)
   const status = useSyncStore((s) => s.status)
+  const avatar = useSettingsStore((s) => s.settings.avatar || '')
+  const updateSettings = useSettingsStore((s) => s.update)
   const playAll = usePlayerStore((s) => s.playAll)
   const [createOpen, setCreateOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
@@ -41,6 +35,7 @@ export function MobileLibraryPage() {
   const [dragOffset, setDragOffset] = useState(0)
   const [settling, setSettling] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const dragRef = useRef<{
     id: string
     startY: number
@@ -335,18 +330,72 @@ export function MobileLibraryPage() {
   }, [history, completed, tasks, playlists, navigate])
 
   const quickStats = [
-    { key: 'fav', label: `收藏 ${favorites.length}`, icon: Heart, onClick: () => navigate({ name: 'liked' }), dot: false },
-    { key: 'local', label: `本地 ${localTracks.length}`, icon: CircleArrowDown, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
-    { key: 'playlists', label: `歌单 ${playlists.length}`, icon: ListMusic, onClick: () => navigate({ name: 'playlists' }), dot: false },
-    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, icon: ShoppingBag, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
+    { key: 'fav', label: `收藏 ${favorites.length}`, render: () => <QqHeart size={25} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
+    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
+    { key: 'playlists', label: `歌单 ${playlists.length}`, render: () => <QqQueue size={25} />, onClick: () => navigate({ name: 'playlists' }), dot: false },
+    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqBag size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
   ]
+
+  const openAvatarPicker = () => {
+    if (!status?.configured) {
+      openLogin()
+      return
+    }
+    avatarInputRef.current?.click()
+  }
+
+  const handleAvatarFile = (file: File | undefined) => {
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      toast.error('头像格式不支持', '请选择图片文件')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        try {
+          const size = 256
+          const canvas = document.createElement('canvas')
+          canvas.width = size
+          canvas.height = size
+          const ctx = canvas.getContext('2d')
+          if (!ctx) return
+          const side = Math.min(img.width, img.height)
+          const sx = (img.width - side) / 2
+          const sy = (img.height - side) / 2
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size)
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.86)
+          updateSettings({ avatar: dataUrl })
+          toast.success('头像已更新', '会随云同步到其他设备')
+        } catch {
+          toast.error('头像处理失败')
+        }
+      }
+      img.onerror = () => toast.error('头像读取失败')
+      img.src = String(reader.result || '')
+    }
+    reader.onerror = () => toast.error('头像读取失败')
+    reader.readAsDataURL(file)
+  }
 
   return (
     <div className="mobile-page qq-mine">
       <div className="qq-profile-wrap">
-        <button type="button" className="qq-profile-avatar" onClick={openLogin} aria-label="账号">
-          {initial || <UserRound size={32} />}
+        <button type="button" className="qq-profile-avatar" onClick={openAvatarPicker} aria-label="头像与账号">
+          {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
+          {status?.configured && <span className="qq-avatar-camera"><QqCamera size={11} /></span>}
         </button>
+        <input
+          ref={avatarInputRef}
+          type="file"
+          accept="image/*"
+          className="qq-avatar-input"
+          onChange={(e) => {
+            handleAvatarFile(e.target.files?.[0])
+            e.target.value = ''
+          }}
+        />
         <div className="qq-profile-card">
           <div className="qq-profile-main" onClick={openLogin}>
             <div className="qq-profile-info">
@@ -391,25 +440,22 @@ export function MobileLibraryPage() {
       </div>
 
       <div className="qq-stats">
-        {quickStats.map((s) => {
-          const Icon = s.icon
-          return (
-            <button key={s.key} type="button" className="qq-stat" onClick={s.onClick}>
-              <span className="qq-stat-icon">
-                <Icon size={25} fill={s.key === 'fav' ? 'currentColor' : 'none'} strokeWidth={s.key === 'fav' ? 0 : 1.9} />
-                {s.dot && <i className="qq-red-dot" />}
-              </span>
-              <span className="qq-stat-label">{s.label}</span>
-            </button>
-          )
-        })}
+        {quickStats.map((s) => (
+          <button key={s.key} type="button" className="qq-stat" onClick={s.onClick}>
+            <span className="qq-stat-icon">
+              {s.render()}
+              {s.dot && <i className="qq-red-dot" />}
+            </span>
+            <span className="qq-stat-label">{s.label}</span>
+          </button>
+        ))}
       </div>
 
       <section className="qq-recent-section">
         <div className="qq-mine-head">
           <h2>最近播放</h2>
           <button type="button" onClick={() => navigate({ name: 'history' })} aria-label="最近播放">
-            <ChevronRight size={20} />
+            <QqChevronRight size={20} />
           </button>
         </div>
         <div className="qq-recent-scroll">
@@ -419,7 +465,7 @@ export function MobileLibraryPage() {
                 <Cover src={c.cover} seed={c.seed} className="qq-recent-cover-inner" />
                 {c.playable && (
                   <span className="qq-recent-play">
-                    <Play size={13} fill="currentColor" />
+                    <QqPlay size={13} />
                   </span>
                 )}
               </div>
@@ -439,9 +485,9 @@ export function MobileLibraryPage() {
             收藏歌单 0
           </button>
           <div className="qq-pl-actions">
-            <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><Plus size={22} /></button>
-            <button type="button" onClick={() => navigate({ name: 'square' })} aria-label="导入歌单"><FolderOpen size={20} /></button>
-            <button type="button" onClick={() => navigate({ name: 'playlists' })} aria-label="管理全部歌单"><ChevronRight size={22} /></button>
+            <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><QqPlus size={22} /></button>
+            <button type="button" onClick={() => navigate({ name: 'square' })} aria-label="导入歌单"><QqImport size={20} /></button>
+            <button type="button" onClick={() => navigate({ name: 'playlists' })} aria-label="管理全部歌单"><QqChevronRight size={22} /></button>
           </div>
         </div>
 
@@ -485,7 +531,7 @@ export function MobileLibraryPage() {
                       }}
                       aria-label="播放歌单"
                     >
-                      <Play size={13} fill="currentColor" />
+                      <QqPlay size={13} />
                     </button>
                   </div>
                   <div className="qq-pl-info">
@@ -497,7 +543,7 @@ export function MobileLibraryPage() {
             })}
             {playlists.length === 0 && (
               <button type="button" className="qq-pl-empty" onClick={() => setCreateOpen(true)}>
-                <span><Plus size={22} /></span>
+                <span><QqPlus size={22} /></span>
                 <strong>创建第一个歌单</strong>
                 <em>收藏你喜欢的音乐，随时想听就听</em>
               </button>
@@ -505,7 +551,7 @@ export function MobileLibraryPage() {
           </div>
         ) : (
           <div className="qq-pl-empty qq-collected-empty">
-            <span><ListMusic size={22} /></span>
+            <span><QqQueue size={22} /></span>
             <strong>暂无收藏歌单</strong>
             <em>去歌单广场发现更多好音乐</em>
             <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>

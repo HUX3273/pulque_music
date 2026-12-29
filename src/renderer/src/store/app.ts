@@ -5,6 +5,7 @@ import type { ApiSource, Track } from '@shared/types'
 export type Page =
   | { name: 'home' }
   | { name: 'library' }
+  | { name: 'ai-lab' }
   | { name: 'search'; query?: string; source?: ApiSource }
   | { name: 'playlist'; id: string; kind: 'online' | 'chart'; title?: string; cover?: string | null }
   | { name: 'charts' }

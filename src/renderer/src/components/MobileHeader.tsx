@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CalendarDays, ChevronLeft, Mail, Menu, Music2, Search, Settings, Shirt, UserRound } from 'lucide-react'
+import { QqCalendar, QqChevronLeft, QqDownloadCircle, QqMail, QqMenu, QqNote, QqNoteRing, QqSearch, QqSettings, QqShirt, QqUser } from './QqIcons'
 import { useAppStore } from '@/store/app'
 import { useSyncStore } from '@/store/sync'
 import { usePlayerStore } from '@/store/player'
@@ -36,8 +36,8 @@ export function MobileHeader() {
     return (
       <header className="mobile-header qq-header qq-header-home">
         <button type="button" className="qq-search-pill" onClick={openSearch}>
-          <span className="qq-search-avatar"><Music2 size={15} /></span>
-          <span className="qq-search-text">孙燕姿 心动歌手</span>
+          <span className="qq-search-avatar"><QqNote size={16} /></span>
+          <span className="qq-search-text">搜索歌曲、歌手、歌单</span>
         </button>
         <div className="qq-header-actions">
           <button
@@ -45,12 +45,20 @@ export function MobileHeader() {
             className="qq-head-icon qq-ring-icon"
             onClick={() => (currentTrack ? setFullPlayerOpen(true) : openSearch())}
             aria-label="正在播放"
+            title={currentTrack ? '正在播放' : '搜索歌曲'}
           >
-            <Music2 size={15} />
+            <QqNoteRing size={22} />
+            {currentTrack && <i className="qq-head-live" />}
           </button>
-          <button type="button" className="qq-head-icon qq-coin-icon" onClick={openLogin} aria-label="福利">
-            <span className="qq-coin-symbol">¥</span>
-            <em>福利</em>
+          <button
+            type="button"
+            className="qq-head-icon qq-ring-icon"
+            onClick={() => navigate({ name: 'downloads' })}
+            aria-label="下载管理"
+            title="下载管理"
+          >
+            <QqDownloadCircle size={22} />
+            {activeDownloads > 0 && <em className="qq-icon-badge green">{Math.min(99, activeDownloads)}</em>}
           </button>
         </div>
       </header>
@@ -62,8 +70,8 @@ export function MobileHeader() {
       <>
         <header className="mobile-header qq-header qq-header-mine">
           <button type="button" className="qq-search-pill" onClick={openSearch}>
-            <span className="qq-search-avatar"><Music2 size={15} /></span>
-            <span className="qq-search-text">难哄 原著有声剧</span>
+            <span className="qq-search-avatar"><QqNote size={16} /></span>
+            <span className="qq-search-text">搜索歌曲、歌手、歌单</span>
           </button>
           <div className="qq-header-actions">
             <button
@@ -71,11 +79,9 @@ export function MobileHeader() {
               className="qq-head-icon"
               onClick={() => navigate({ name: 'history' })}
               aria-label="最近播放"
+              title="最近播放"
             >
-              <span className="qq-cal-icon">
-                <CalendarDays size={19} />
-                <em>1</em>
-              </span>
+              <QqCalendar size={22} />
               {history.length > 0 && <i className="qq-red-dot" />}
             </button>
             <button
@@ -83,20 +89,22 @@ export function MobileHeader() {
               className="qq-head-icon"
               onClick={() => navigate({ name: 'settings' })}
               aria-label="主题与外观"
+              title="主题与外观"
             >
-              <Shirt size={20} />
+              <QqShirt size={21} />
             </button>
             <button
               type="button"
               className="qq-head-icon"
               onClick={() => navigate({ name: 'downloads' })}
               aria-label="下载管理"
+              title="下载管理"
             >
-              <Mail size={20} />
+              <QqMail size={21} />
               {downloadBadge > 0 && <em className="qq-icon-badge">{Math.min(99, downloadBadge)}</em>}
             </button>
-            <button type="button" className="qq-head-icon" onClick={() => setMenuOpen(true)} aria-label="更多">
-              <Menu size={22} />
+            <button type="button" className="qq-head-icon" onClick={() => setMenuOpen(true)} aria-label="更多" title="更多">
+              <QqMenu size={22} />
             </button>
           </div>
         </header>
@@ -140,16 +148,16 @@ export function MobileHeader() {
       <div className="mobile-header-left">
         {canBack ? (
           <button type="button" className="mobile-header-back" onClick={back} aria-label="返回">
-            <ChevronLeft size={24} />
+            <QqChevronLeft size={24} />
           </button>
         ) : (
           <button type="button" className="mobile-header-back" onClick={() => navigate({ name: 'home' })} aria-label="首页">
-            <ChevronLeft size={24} />
+            <QqChevronLeft size={24} />
           </button>
         )}
       </div>
       <button type="button" className="mobile-header-search" onClick={openSearch}>
-        <Search size={16} />
+        <QqSearch size={16} />
         <span>搜索歌曲、歌手、歌单</span>
       </button>
       <div className="mobile-header-actions">
@@ -160,7 +168,7 @@ export function MobileHeader() {
             onClick={() => setFullPlayerOpen(true)}
             aria-label="正在播放"
           >
-            <Music2 size={19} />
+            <QqNoteRing size={20} />
           </button>
         )}
         <button
@@ -169,7 +177,7 @@ export function MobileHeader() {
           onClick={openLogin}
           aria-label="账号"
         >
-          <UserRound size={19} />
+          <QqUser size={19} />
         </button>
         <button
           type="button"
@@ -177,7 +185,7 @@ export function MobileHeader() {
           onClick={() => navigate({ name: 'settings' })}
           aria-label="设置"
         >
-          <Settings size={19} />
+          <QqSettings size={19} />
         </button>
       </div>
     </header>

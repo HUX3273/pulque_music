@@ -121,6 +121,10 @@ const api = {
     chooseDownloadDir: () => ipcRenderer.invoke('settings:chooseDownloadDir') as Promise<string | null>,
     defaultDownloadDir: () => ipcRenderer.invoke('settings:defaultDownloadDir') as Promise<string>
   },
+  ai: {
+    chat: (options: { baseUrl: string; apiKey: string; model: string; messages: { role: string; content: string }[] }) =>
+      ipcRenderer.invoke('ai:chat', options) as Promise<{ ok: boolean; text?: string; error?: string }>
+  },
   sync: {
     status: () => ipcRenderer.invoke('sync:status') as Promise<SyncStatus>,
     saveConfig: (input: SyncConfigInput) => ipcRenderer.invoke('sync:saveConfig', input) as Promise<SyncStatus>,

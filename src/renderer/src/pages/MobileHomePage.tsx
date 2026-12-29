@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Headphones, Heart, Leaf, Loader2, Play, RefreshCw, X } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import type { HomeData, OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatCount, safeError, sourceLabel } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { QqClose, QqHeadphones, QqHeart, QqLeaf, QqPlay, QqRefresh } from '@/components/QqIcons'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -27,6 +28,42 @@ function readHomeCache(): HomeData | null {
 }
 
 const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书', 'AI作歌']
+
+function seededShuffle<T>(input: T[], seed: string): T[] {
+  let h = 2166136261
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  const rand = () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507)
+    h = Math.imul(h ^ (h >>> 13), 3266489909)
+    return ((h >>> 0) % 100000) / 100000
+  }
+  const arr = [...input]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+function todayKey(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function buildDaily30(poolTracks: Track[]): Track[] {
+  const seen = new Set<string>()
+  const pool: Track[] = []
+  for (const t of poolTracks) {
+    const key = `${t.source}:${t.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    pool.push(t)
+  }
+  return seededShuffle(pool, `daily30:${todayKey()}`).slice(0, 30)
+}
 
 export function MobileHomePage() {
   const initialDataRef = useRef<HomeData | null>(readHomeCache())
@@ -129,6 +166,89 @@ export function MobileHomePage() {
     return cols
   }, [redTracks])
 
+  const dailyTracks = useMemo(() => {
+    const pool: Track[] = []
+    for (const pl of recommended.slice(0, 3)) pool.push(...(tracksByPl[pl.id] || []))
+    if (pool.length < 30) pool.push(...forYouTracks)
+    return buildDaily30(pool)
+  }, [recommended, tracksByPl, forYouTracks])
+
+  const forYouMix = useMemo(() => {
+    const pool: Track[] = []
+    for (const t of favorites) pool.push(t)
+    for (const h of history) pool.push(h.track)
+    for (const t of forYouTracks) pool.push(t)
+    for (const pl of recommended.slice(1, 3)) pool.push(...(tracksByPl[pl.id] || []))
+    const seen = new Set<string>()
+    const unique: Track[] = []
+    for (const t of pool) {
+      const key = `${t.source}:${t.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      unique.push(t)
+    }
+    return seededShuffle(unique, `foryou:${todayKey()}`).slice(0, 50)
+  }, [favorites, history, forYouTracks, recommended, tracksByPl])
+
+  const playForYou = async () => {
+    let tracks = forYouMix
+    if (!tracks.length) {
+      const lists = await Promise.all(
+        recommended.slice(0, 2).map(async (pl) => {
+          const cached = tracksByPl[pl.id]
+          if (cached?.length) return cached
+          try {
+            const full = await window.pulque.api.playlist(pl.id)
+            return full.tracks || []
+          } catch {
+            return [] as Track[]
+          }
+        })
+      )
+      const pool = [...favorites, ...history.map((h) => h.track), ...lists.flat()]
+      const seen = new Set<string>()
+      const unique = pool.filter((t) => {
+        const key = `${t.source}:${t.id}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      tracks = seededShuffle(unique, `foryou:${todayKey()}`).slice(0, 50)
+    }
+    if (!tracks.length) {
+      toast.info('正在准备 For You', '请稍后再试')
+      return
+    }
+    await playAll(tracks, 0)
+    toast.success('For You', '已为你混合播放喜欢、最近播放与推荐')
+  }
+
+  const playDaily = async () => {
+    let tracks = dailyTracks
+    if (!tracks.length) {
+      const lists = await Promise.all(
+        recommended.slice(0, 3).map(async (pl) => {
+          const cached = tracksByPl[pl.id]
+          if (cached?.length) return cached
+          try {
+            const full = await window.pulque.api.playlist(pl.id)
+            return full.tracks || []
+          } catch {
+            return [] as Track[]
+          }
+        })
+      )
+      tracks = buildDaily30(lists.flat())
+      if (tracks.length) setTracksByPl((prev) => ({ ...prev, [recommended[0]?.id || 'daily']: lists[0] || [] }))
+    }
+    if (!tracks.length) {
+      toast.info('正在准备今日 30 首', '请稍后再试')
+      return
+    }
+    await playAll(tracks, 0)
+    toast.success('Daily 30', `今日 ${tracks.length} 首已开始播放`)
+  }
+
   const programs = useMemo(() => {
     const list = [...recommended.slice(2, 8)]
     if (list.length < 4) list.push(...charts.slice(0, 4))
@@ -169,8 +289,8 @@ export function MobileHomePage() {
     navigate({ name: 'playlist', id: pl.id, kind: 'online', title: pl.name, cover: pl.cover })
   }
 
-  const cardBottomText = (pl: OnlinePlaylist) => {
-    const t = (tracksByPl[pl.id] || [])[0]
+  const cardBottomText = (pl: OnlinePlaylist, idx: number) => {
+    const t = idx === 0 ? forYouMix[0] : idx === 1 ? dailyTracks[0] : (tracksByPl[pl.id] || [])[0]
     return t ? `${t.name} - ${t.artist[0] || '未知歌手'}` : pl.name
   }
 
@@ -212,11 +332,6 @@ export function MobileHomePage() {
     playAll(redTracks, 0).catch(() => undefined)
   }
 
-  const playCountFor = (idx: number) => {
-    const base = recommended[0]?.playCount || charts[0]?.playCount || 120000
-    return formatCount(Math.max(1000, Math.round(base / (idx + 1) / 1.7)))
-  }
-
   return (
     <div className="mobile-page qq-home">
       <div className="qq-home-tabs">
@@ -255,8 +370,18 @@ export function MobileHomePage() {
                   </div>
                 )
               }
+              const isDaily = idx === 1
+              const isForYou = idx === 0
               return (
-                <div key={pl.id} className="qq-hero-card" onClick={() => openPlaylist(pl)}>
+                <div
+                  key={pl.id}
+                  className="qq-hero-card"
+                  onClick={() => {
+                    if (isForYou) playForYou().catch(() => undefined)
+                    else if (isDaily) playDaily().catch(() => undefined)
+                    else openPlaylist(pl)
+                  }}
+                >
                   <Cover src={pl.cover} seed={pl.name} className="qq-hero-bg" />
                   <div className="qq-hero-shade" />
                   <div className="qq-hero-head">
@@ -264,17 +389,19 @@ export function MobileHomePage() {
                     <div className="qq-hero-sub">{subtitle}</div>
                   </div>
                   <div className="qq-hero-foot">
-                    <span>{cardBottomText(pl)}</span>
+                    <span>{cardBottomText(pl, idx)}</span>
                     <button
                       type="button"
                       className="qq-hero-play"
                       onClick={(e) => {
                         e.stopPropagation()
-                        playPlaylist(pl).catch(() => undefined)
+                        if (isForYou) playForYou().catch(() => undefined)
+                        else if (isDaily) playDaily().catch(() => undefined)
+                        else playPlaylist(pl).catch(() => undefined)
                       }}
                       aria-label="播放"
                     >
-                      {busyId === pl.id ? <Loader2 size={16} className="spin" /> : <Play size={16} fill="currentColor" />}
+                      {busyId === pl.id ? <Loader2 size={16} className="spin" /> : <QqPlay size={16} />}
                     </button>
                   </div>
                 </div>
@@ -286,7 +413,7 @@ export function MobileHomePage() {
             <div className="qq-section-head">
               <h2>你的红心歌曲与同频好歌</h2>
               <button type="button" className="qq-section-play" onClick={playRedList} aria-label="播放全部">
-                <Play size={14} fill="currentColor" />
+                <QqPlay size={14} />
               </button>
               <button
                 type="button"
@@ -294,7 +421,7 @@ export function MobileHomePage() {
                 onClick={() => load(true).catch(() => undefined)}
                 aria-label="换一批"
               >
-                <RefreshCw size={18} className={refreshing ? 'spin' : ''} />
+                <QqRefresh size={18} className={refreshing ? 'spin' : ''} />
               </button>
             </div>
             <div className="qq-song-columns">
@@ -329,8 +456,7 @@ export function MobileHomePage() {
                           }}
                           aria-label={fav ? '取消喜欢' : '喜欢'}
                         >
-                          <Heart size={20} fill={fav ? 'currentColor' : 'none'} />
-                          <em>{playCountFor(globalIdx)}</em>
+                          <QqHeart size={20} filled={fav} />
                         </button>
                       </div>
                     )
@@ -343,9 +469,9 @@ export function MobileHomePage() {
           {!hidePrograms && programs.length > 0 && (
             <section className="qq-section qq-programs">
               <div className="qq-section-head">
-                <h2>热门节目，听点不一样的<span className="qq-leaf"><Leaf size={17} fill="currentColor" /></span></h2>
+                <h2>热门节目，听点不一样的<span className="qq-leaf"><QqLeaf size={17} /></span></h2>
                 <button type="button" className="qq-section-close" onClick={() => setHidePrograms(true)} aria-label="关闭">
-                  <X size={18} />
+                  <QqClose size={18} />
                 </button>
               </div>
               <div className="qq-program-columns">
@@ -360,7 +486,7 @@ export function MobileHomePage() {
                             {pl.description || (pl.tracks?.[0] ? `${pl.tracks[0].name} · ${pl.tracks[0].artist[0]}` : '精选节目 · 沉浸聆听')}
                           </div>
                           <div className="qq-program-meta">
-                            <span className="qq-program-plays"><Headphones size={12} />{formatCount(pl.playCount)}</span>
+                            <span className="qq-program-plays"><QqHeadphones size={12} />{formatCount(pl.playCount)}</span>
                             <span className="qq-program-badge">神作必听</span>
                           </div>
                         </div>
@@ -373,7 +499,7 @@ export function MobileHomePage() {
                           }}
                           aria-label="播放节目"
                         >
-                          {busyId === pl.id ? <Loader2 size={16} className="spin" /> : <Play size={16} fill="currentColor" />}
+                          {busyId === pl.id ? <Loader2 size={16} className="spin" /> : <QqPlay size={16} />}
                         </button>
                       </div>
                     ))}

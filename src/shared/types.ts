@@ -216,6 +216,11 @@ export interface Settings {
   showRightPanel: boolean;
   reduceMotion: boolean;
   autoResumeDownloads: boolean;
+  avatar?: string;
+  aiLabEnabled?: boolean;
+  aiBaseUrl?: string;
+  aiApiKey?: string;
+  aiModel?: string;
 }
 
 export interface HistoryEntry {

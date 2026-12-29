@@ -31,7 +31,11 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'desktopLyricShowTranslation',
   'reduceMotion',
   'showRightPanel',
-  'autoResumeDownloads'
+  'autoResumeDownloads',
+  'avatar',
+  'aiLabEnabled',
+  'aiBaseUrl',
+  'aiModel'
 ]
 
 function pickSettings(settings: Partial<Settings> | undefined): Partial<Settings> {

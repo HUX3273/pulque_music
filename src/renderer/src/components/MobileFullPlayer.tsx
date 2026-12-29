@@ -1,31 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  CheckCircle2,
-  ChevronDown,
-  Download,
-  Gauge,
-  Heart,
-  Image as ImageIcon,
-  ListMusic,
-  ListOrdered,
-  Loader2,
-  MessageCircle,
-  Moon,
-  MoreVertical,
-  Pause,
-  Play,
-  Repeat,
-  Repeat1,
-  Share2,
-  Shuffle,
-  SkipBack,
-  SkipForward,
-  Sparkles,
-  Trash2,
-  Type,
-  X
-} from 'lucide-react'
+import { CheckCircle2, Image as ImageIcon, Loader2, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useAppStore } from '@/store/app'
@@ -33,10 +8,30 @@ import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { getLyricWindow } from '@/lib/lrc'
 import { findLocalTrackForOnline } from '@/lib/localSync'
+import { takeCoverTransitionFrom } from '@/lib/coverTransition'
 import { openTrackMenu } from '@/lib/menus'
 import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
+import {
+  QqChevronDown,
+  QqClose,
+  QqComment,
+  QqDownload,
+  QqGauge,
+  QqHeart,
+  QqLyrics,
+  QqMoon,
+  QqMore,
+  QqNext,
+  QqPause,
+  QqPlay,
+  QqPrev,
+  QqQueue,
+  QqRepeat,
+  QqShare,
+  QqShuffle
+} from './QqIcons'
 
 const RATES = [0.75, 1, 1.25, 1.5]
 const SLEEP_OPTIONS = [
@@ -83,6 +78,44 @@ export function MobileFullPlayer() {
   const [sheet, setSheet] = useState<'sleep' | 'queue' | null>(null)
   const [now, setNow] = useState(Date.now())
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const coverWrapRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const from = takeCoverTransitionFrom()
+    if (!from) return
+    const el = coverWrapRef.current
+    if (!el) return
+    const to = el.getBoundingClientRect()
+    if (!to.width || !to.height) return
+    const dx = from.left - to.left
+    const dy = from.top - to.top
+    const sx = from.width / to.width
+    const sy = from.height / to.height
+    el.style.transition = 'none'
+    el.style.transformOrigin = 'top left'
+    el.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`
+    el.style.opacity = '0.82'
+    let raf2 = 0
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        el.style.transition = 'transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease'
+        el.style.transform = 'translate(0, 0) scale(1, 1)'
+        el.style.opacity = '1'
+      })
+    })
+    const timer = window.setTimeout(() => {
+      el.style.transition = ''
+      el.style.transform = ''
+      el.style.opacity = ''
+      el.style.transformOrigin = ''
+    }, 460)
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      window.cancelAnimationFrame(raf2)
+      window.clearTimeout(timer)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) {
@@ -113,7 +146,7 @@ export function MobileFullPlayer() {
 
   const isFav = currentTrack ? favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source) : false
   const localMatch = currentTrack && currentTrack.source !== 'local' ? findLocalTrackForOnline(currentTrack, localTracks) : null
-  const ModeIcon = mode === 'shuffle' ? Shuffle : mode === 'repeat-one' ? Repeat1 : mode === 'repeat-all' ? Repeat : ListOrdered
+  const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const bufferedPct = Math.min(100, buffered * 100)
   const busy = isLoading || isBuffering
@@ -205,7 +238,7 @@ export function MobileFullPlayer() {
 
       <div className="mobile-full-top">
         <button type="button" className="mobile-full-top-btn" onClick={() => setFullPlayerOpen(false)} aria-label="收起">
-          <ChevronDown size={28} strokeWidth={1.8} />
+          <QqChevronDown size={28} />
         </button>
         <button type="button" className="mobile-full-dots" onClick={() => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))} aria-label="切换封面/歌词">
           <span className={cn(view === 'cover' && 'active')} />
@@ -213,10 +246,10 @@ export function MobileFullPlayer() {
         </button>
         <div className="mobile-full-top-actions">
           <button type="button" className="mobile-full-top-btn" onClick={shareTrack} aria-label="分享" disabled={!currentTrack}>
-            <Share2 size={22} strokeWidth={1.8} />
+            <QqShare size={22} />
           </button>
           <button type="button" className="mobile-full-top-btn" onClick={onMore} aria-label="更多操作" disabled={!currentTrack}>
-            <MoreVertical size={24} strokeWidth={1.8} />
+            <QqMore size={24} />
           </button>
         </div>
       </div>
@@ -232,7 +265,7 @@ export function MobileFullPlayer() {
           {view === 'cover' ? (
             <>
               <div className="mobile-full-main mobile-full-cover-mode">
-                <div className="mobile-full-cover-wrap">
+                <div className="mobile-full-cover-wrap" ref={coverWrapRef}>
                   <Cover src={currentTrack.pic} seed={currentTrack.name} className="mobile-full-cover" radius={20} />
                   <div className="mobile-full-cover-tags">
                     <span>{sourceText}</span>
@@ -245,7 +278,7 @@ export function MobileFullPlayer() {
                     <h1>{currentTrack.name}</h1>
                   </div>
                   <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
-                    <Heart size={28} strokeWidth={1.8} fill={isFav ? 'currentColor' : 'none'} />
+                    <QqHeart size={28} filled={isFav} />
                   </button>
                 </div>
                 <div className="mobile-full-artist-row">
@@ -273,22 +306,22 @@ export function MobileFullPlayer() {
                     </button>
                   ) : (
                     <button type="button" className="mobile-full-action" onClick={() => openDownloadDialog([currentTrack])} aria-label="下载" title="下载">
-                      <Download size={24} strokeWidth={1.8} />
+                      <QqDownload size={24} />
                     </button>
                   )}
                   <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
-                    <MessageCircle size={24} strokeWidth={1.8} />
+                    <QqComment size={24} />
                   </button>
                   <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
-                    <Moon size={24} strokeWidth={1.8} />
+                    <QqMoon size={24} />
                     {sleepActive && <i className="mobile-full-action-dot" />}
                   </button>
                   <button type="button" className="mobile-full-action" onClick={cycleRate} aria-label="倍速" title={`倍速 ${rate}x`}>
-                    <Gauge size={24} strokeWidth={1.8} />
+                    <QqGauge size={24} />
                     <span className="mobile-full-action-badge">{rate}x</span>
                   </button>
                   <button type="button" className="mobile-full-action" onClick={() => setView('lyrics')} aria-label="歌词" title="歌词">
-                    <Type size={24} strokeWidth={1.8} />
+                    <QqLyrics size={24} />
                   </button>
                 </div>
 
@@ -313,19 +346,19 @@ export function MobileFullPlayer() {
 
                 <div className="mobile-full-controls">
                   <button type="button" className="mobile-full-side-btn" onClick={cycleMode} aria-label={`播放模式：${MODE_LABELS[mode]}`}>
-                    <ModeIcon size={24} strokeWidth={1.8} />
+                    <ModeIcon size={24} />
                   </button>
                   <button type="button" className="mobile-full-skip" onClick={() => prev().catch(() => undefined)} aria-label="上一首">
-                    <SkipBack size={32} strokeWidth={1.8} />
+                    <QqPrev size={32} />
                   </button>
                   <button type="button" className="mobile-full-play" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
-                    {busy ? <Loader2 size={34} className="spin" /> : isPlaying ? <Pause size={34} fill="currentColor" /> : <Play size={34} fill="currentColor" style={{ marginLeft: 3 }} />}
+                    {busy ? <Loader2 size={34} className="spin" /> : isPlaying ? <QqPause size={34} /> : <QqPlay size={34} />}
                   </button>
                   <button type="button" className="mobile-full-skip" onClick={() => next().catch(() => undefined)} aria-label="下一首">
-                    <SkipForward size={32} strokeWidth={1.8} />
+                    <QqNext size={32} />
                   </button>
                   <button type="button" className="mobile-full-side-btn" onClick={() => setSheet('queue')} aria-label="播放队列">
-                    <ListMusic size={24} strokeWidth={1.8} />
+                    <QqQueue size={24} />
                   </button>
                 </div>
                 <div className="mobile-full-footnote">
@@ -343,7 +376,7 @@ export function MobileFullPlayer() {
                     <p>{currentTrack.artist.join(' / ') || '未知歌手'}</p>
                   </div>
                   <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
-                    <Heart size={28} strokeWidth={1.8} fill={isFav ? 'currentColor' : 'none'} />
+                    <QqHeart size={28} filled={isFav} />
                   </button>
                 </div>
                 <div className="mobile-full-lyrics-body">
@@ -367,24 +400,24 @@ export function MobileFullPlayer() {
               <div className="mobile-full-bottom mobile-full-bottom-lyrics">
                 <div className="mobile-full-lyrics-actions">
                   <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
-                    <Moon size={24} strokeWidth={1.8} />
+                    <QqMoon size={24} />
                     {sleepActive && <i className="mobile-full-action-dot" />}
                   </button>
                   <button type="button" className="mobile-full-action" onClick={cycleRate} aria-label="倍速" title={`倍速 ${rate}x`}>
-                    <Gauge size={24} strokeWidth={1.8} />
+                    <QqGauge size={24} />
                     <span className="mobile-full-action-badge">{rate}x</span>
                   </button>
                   <button type="button" className="mobile-full-action" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
-                    <ListMusic size={24} strokeWidth={1.8} />
+                    <QqQueue size={24} />
                   </button>
                   <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
-                    <MessageCircle size={24} strokeWidth={1.8} />
+                    <QqComment size={24} />
                   </button>
                   <button type="button" className="mobile-full-action" onClick={() => setView('cover')} aria-label="封面" title="封面">
                     <ImageIcon size={24} strokeWidth={1.8} />
                   </button>
                   <button type="button" className="mobile-full-play mobile-full-play-lyrics" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
-                    {busy ? <Loader2 size={30} className="spin" /> : isPlaying ? <Pause size={30} fill="currentColor" /> : <Play size={30} fill="currentColor" style={{ marginLeft: 3 }} />}
+                    {busy ? <Loader2 size={30} className="spin" /> : isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}
                   </button>
                 </div>
               </div>
@@ -398,7 +431,7 @@ export function MobileFullPlayer() {
           <div className="mobile-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="mobile-sheet-head">
               <strong>{sheet === 'sleep' ? '睡眠定时' : '播放队列'}</strong>
-              <button type="button" onClick={() => setSheet(null)} aria-label="关闭"><X size={18} /></button>
+              <button type="button" onClick={() => setSheet(null)} aria-label="关闭"><QqClose size={18} /></button>
             </div>
             {sheet === 'sleep' ? (
               <div className="mobile-sleep-options">
@@ -471,7 +504,7 @@ export function MobileFullPlayer() {
                         }}
                         aria-label="移除"
                       >
-                        <X size={15} />
+                        <QqClose size={15} />
                       </button>
                     </div>
                   )

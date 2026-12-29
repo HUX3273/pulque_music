@@ -102,8 +102,8 @@ export function installMobileShim(): void {
     },
     app: {
       info: async () => ({
-        version: '1.5.0',
-        versionCode: 11,
+        version: '1.6.0',
+        versionCode: 12,
         platform: 'android',
         paths: {
           userData: '应用私有存储',
@@ -133,6 +133,38 @@ export function installMobileShim(): void {
     store: {
       get: readStore,
       set: writeStore
+    },
+    ai: {
+      chat: async (options: { baseUrl: string; apiKey: string; model: string; messages: { role: string; content: string }[] }) => {
+        try {
+          const base = String(options?.baseUrl || 'https://opencode.ai/zen/v1').replace(/\/+$/, '')
+          const res = await PulqueNative.webdavRequest({
+            url: `${base}/chat/completions`,
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${String(options?.apiKey || 'public')}`
+            },
+            body: JSON.stringify({
+              model: String(options?.model || 'nemotron-3.5-lightning-free'),
+              messages: Array.isArray(options?.messages) ? options.messages : [],
+              temperature: 0.7,
+              max_tokens: 1400
+            })
+          })
+          if (res.status < 200 || res.status >= 300) return { ok: false, error: `HTTP ${res.status}：${String(res.text || '').slice(0, 200)}` }
+          let data: any = null
+          try {
+            data = JSON.parse(res.text || '')
+          } catch {
+            return { ok: false, error: 'AI 返回了无法解析的数据' }
+          }
+          const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || data?.output_text || ''
+          return { ok: true, text: String(content) }
+        } catch (err: any) {
+          return { ok: false, error: String(err?.message || err) }
+        }
+      }
     },
     api: {
       search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
