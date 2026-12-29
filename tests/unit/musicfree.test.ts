@@ -110,7 +110,7 @@ describe('MusicFree 运行时', () => {
       }),
       { storage: { get: () => null, set: () => undefined } }
     )
-    const index = await svc.loadIndex()
+    const index = await svc.loadIndex(true)
     expect(index).toHaveLength(1)
     expect(index[0].platform).toBe('拾光·酷我')
     const tracks = await svc.search('晴天 周杰伦', 5)

@@ -451,3 +451,49 @@ export function dedupeSameTracks(tracks: Track[]): Track[] {
   }
   return out
 }
+
+export interface FavoriteLookup {
+  keys: Set<string>
+  byName: Map<string, Track[]>
+}
+
+function favoriteNameKey(track: Pick<Track, 'name'>): string {
+  return normalizeText(track.name)
+}
+
+export function buildFavoriteLookup(favorites: Track[]): FavoriteLookup {
+  const keys = new Set<string>()
+  const byName = new Map<string, Track[]>()
+  for (const fav of favorites) {
+    if (!fav) continue
+    keys.add(`${fav.source}:${fav.id}`)
+    if (fav.source === 'local') {
+      keys.add(localSyncId(fav))
+      if (fav.fileName) keys.add(`local-file:${fav.fileName.toLowerCase()}`)
+      if (fav.online?.source && fav.online.id) keys.add(`${fav.online.source}:${String(fav.online.id)}`)
+    }
+    const nameKey = favoriteNameKey(fav)
+    if (!nameKey) continue
+    const list = byName.get(nameKey)
+    if (list) list.push(fav)
+    else byName.set(nameKey, [fav])
+  }
+  return { keys, byName }
+}
+
+export function isFavoriteInLookup(lookup: FavoriteLookup, track: Track | null | undefined): boolean {
+  if (!track) return false
+  if (lookup.keys.has(`${track.source}:${track.id}`)) return true
+  if (track.source === 'local') {
+    if (lookup.keys.has(localSyncId(track))) return true
+    if (track.fileName && lookup.keys.has(`local-file:${track.fileName.toLowerCase()}`)) return true
+  }
+  if (track.online?.source && track.online.id && lookup.keys.has(`${track.online.source}:${String(track.online.id)}`)) {
+    return true
+  }
+  const nameKey = favoriteNameKey(track)
+  if (!nameKey) return false
+  const candidates = lookup.byName.get(nameKey)
+  if (!candidates || !candidates.length) return false
+  return candidates.some((fav) => isSameTrack(fav, track))
+}

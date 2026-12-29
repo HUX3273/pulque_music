@@ -65,6 +65,9 @@ interface AppState {
   loginOpen: boolean
   openLogin: () => void
   closeLogin: () => void
+  lyricMatchTrack: Track | null
+  openLyricMatch: (track: Track) => void
+  closeLyricMatch: () => void
 }
 
 function pageKey(page: Page): string {
@@ -120,5 +123,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeComments: () => set({ commentsTarget: null }),
   loginOpen: false,
   openLogin: () => set({ loginOpen: true }),
-  closeLogin: () => set({ loginOpen: false })
+  closeLogin: () => set({ loginOpen: false }),
+  lyricMatchTrack: null,
+  openLyricMatch: (track) => set({ lyricMatchTrack: track }),
+  closeLyricMatch: () => set({ lyricMatchTrack: null })
 }))

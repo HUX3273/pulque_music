@@ -27,6 +27,7 @@ import { MobileNav } from '@/components/MobileNav'
 import { MobileHeader } from '@/components/MobileHeader'
 import { MobileMiniPlayer } from '@/components/MobileMiniPlayer'
 import { MobileUpdateModal } from '@/components/MobileUpdateModal'
+import { LyricMatchSheet } from '@/components/LyricMatchSheet'
 const MobileFullPlayer = lazy(() => import('@/components/MobileFullPlayer').then((m) => ({ default: m.MobileFullPlayer })))
 const MobileLikedPage = lazy(() => import('@/pages/MobileLikedPage').then((m) => ({ default: m.MobileLikedPage })))
 const MobileLocalPage = lazy(() => import('@/pages/MobileLocalPage').then((m) => ({ default: m.MobileLocalPage })))
@@ -74,6 +75,7 @@ export default function App() {
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const duration = usePlayerStore((s) => s.duration)
   const favorites = useLibraryStore((s) => s.favorites)
+  const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
   const currentTime = usePlayerStore((s) => s.currentTime)
   const queueLength = usePlayerStore((s) => s.queue.length)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
@@ -82,6 +84,11 @@ export default function App() {
 
   const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricWindow = getLyricWindow(parsedLyrics, currentTime)
+
+  useEffect(() => {
+    if (!currentTrack) return
+    useLyricsStore.getState().refreshOverride(currentTrack)
+  }, [lyricOverrides, currentTrack?.source, currentTrack?.id])
 
   useEffect(() => {
     applyAppearance({ theme, accent, reduceMotion })
@@ -615,6 +622,7 @@ export default function App() {
         <AddToPlaylistModal />
         <CommentsDrawer />
         <LoginModal />
+        <LyricMatchSheet />
         <Toasts />
         <MobileUpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} initialInfo={updateInfo} />
       </div>
@@ -639,6 +647,7 @@ export default function App() {
       <AddToPlaylistModal />
       <CommentsDrawer />
       <LoginModal />
+      <LyricMatchSheet />
       <Toasts />
       <MobileUpdateModal open={updateOpen} onClose={() => setUpdateOpen(false)} initialInfo={updateInfo} />
       {dragging && (

@@ -1,6 +1,7 @@
 import CryptoJS from 'crypto-js'
 import type { Track } from './types'
 import { rankTracks } from './searchRank'
+import { MUSICFREE_BUILTIN_INDEX, MUSICFREE_BUILTIN_PLUGINS } from './musicfreeBuiltin'
 
 export const MUSICFREE_INDEX_URL = 'https://moro.cn.mt/plugins/index.json'
 export const MUSICFREE_FALLBACK_INDEXES = [
@@ -429,19 +430,19 @@ export class MusicFreeService {
   async loadIndex(force = false): Promise<MusicFreePluginInfo[]> {
     if (this.index && !force) return this.index
     if (!force) {
+      let cached: MusicFreePluginInfo[] | null = null
       try {
-        const cached = await this.storage?.get('mf:index')
-        if (cached) {
-          const list = JSON.parse(cached)
-          if (Array.isArray(list) && list.length) {
-            this.index = list
-            this.refreshIndex().catch(() => undefined)
-            return list
-          }
+        const raw = await this.storage?.get('mf:index')
+        if (raw) {
+          const list = JSON.parse(raw)
+          if (Array.isArray(list) && list.length) cached = list
         }
       } catch {
-        // ignore cache errors
+        cached = null
       }
+      this.index = cached || (MUSICFREE_BUILTIN_INDEX as MusicFreePluginInfo[])
+      this.refreshIndex().catch(() => undefined)
+      return this.index
     }
     return this.refreshIndex()
   }
@@ -512,7 +513,8 @@ export class MusicFreeService {
         }
         if (!settled) {
           settled = true
-          reject(new Error('MusicFree 音源列表加载失败，请检查网络'))
+          this.index = MUSICFREE_BUILTIN_INDEX as MusicFreePluginInfo[]
+          resolve(this.index)
         }
       }
       for (const url of urls) {
@@ -627,6 +629,15 @@ export class MusicFreeService {
   }
 
   private async loadPlugin(platform: string): Promise<LoadedPlugin | null> {
+    const builtinCode = MUSICFREE_BUILTIN_PLUGINS[platform]
+    if (builtinCode) {
+      const list = await this.loadIndex().catch(() => [] as MusicFreePluginInfo[])
+      const info = list.find((p) => p.platform === platform) || MUSICFREE_BUILTIN_INDEX.find((p) => p.platform === platform)
+      if (info) {
+        const built = this.buildPlugin(info as MusicFreePluginInfo, builtinCode)
+        if (built) return built
+      }
+    }
     const list = await this.loadIndex().catch(() => [] as MusicFreePluginInfo[])
     const info = list.find((p) => p.platform === platform)
     if (!info) return null
@@ -669,44 +680,57 @@ export class MusicFreeService {
     if (!q) return []
     const list = await this.loadIndex()
     const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
-    const results = await Promise.all(
-      targets.map(async (info) => {
-        const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 8000, null)
-        if (!plugin) return [] as Track[]
-        const res: any = await withTimeout(
-          Promise.resolve()
-            .then(() => plugin.api.search(q, 1, 'music'))
-            .catch(() => null),
-          4000,
-          null
-        )
-        const items: any[] = Array.isArray(res?.data) ? res.data : []
-        const out: Track[] = []
-        for (const item of items) {
-          if (!item || item.id === undefined || item.id === null) continue
-          const title = String(item.title || '').trim()
-          if (!title) continue
-          const artists = splitArtists(item.artist)
-          const durationSec = Number(item.duration || 0)
-          out.push({
-            id: `mf:${info.platform}:${item.id}`,
-            name: title,
-            artist: artists.length ? artists : ['未知歌手'],
-            album: String(item.album || '').trim(),
-            pic: item.artwork || item.pic || null,
-            source: 'musicfree',
-            url_id: String(item.id),
-            lyric_id: String(item.id),
-            duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0,
-            fee: 0,
-            mfPlatform: info.platform,
-            mfId: String(item.id),
-            mfRaw: item
-          })
-        }
-        return out
-      })
-    )
+    const runPlatforms = async (): Promise<{ results: Track[][]; timedOut: boolean }> => {
+      let timedOut = false
+      const results = await Promise.all(
+        targets.map(async (info) => {
+          const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 9000, null)
+          if (!plugin) {
+            timedOut = true
+            return [] as Track[]
+          }
+          const res: any = await withTimeout(
+            Promise.resolve()
+              .then(() => plugin.api.search(q, 1, 'music'))
+              .catch(() => null),
+            6500,
+            null
+          )
+          if (res === null) timedOut = true
+          const items: any[] = Array.isArray(res?.data) ? res.data : []
+          const out: Track[] = []
+          for (const item of items) {
+            if (!item || item.id === undefined || item.id === null) continue
+            const title = String(item.title || '').trim()
+            if (!title) continue
+            const artists = splitArtists(item.artist)
+            const durationSec = Number(item.duration || 0)
+            out.push({
+              id: `mf:${info.platform}:${item.id}`,
+              name: title,
+              artist: artists.length ? artists : ['未知歌手'],
+              album: String(item.album || '').trim(),
+              pic: item.artwork || item.pic || null,
+              source: 'musicfree',
+              url_id: String(item.id),
+              lyric_id: String(item.id),
+              duration: durationSec > 0 ? Math.round(durationSec * 1000) : 0,
+              fee: 0,
+              mfPlatform: info.platform,
+              mfId: String(item.id),
+              mfRaw: item
+            })
+          }
+          return out
+        })
+      )
+      return { results, timedOut }
+    }
+    let { results, timedOut } = await runPlatforms()
+    if (timedOut && results.every((r) => r.length === 0)) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      ;({ results } = await runPlatforms())
+    }
     const hitCounts = new Map<string, number>()
     for (const listTracks of results) {
       const platformKeys = new Set<string>()

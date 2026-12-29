@@ -46,6 +46,21 @@ const SLEEP_OPTIONS = [
   { minutes: 120, label: '120 分钟' }
 ]
 
+function dragVisual(view: 'cover' | 'lyrics', x: number, width: number) {
+  const progress = view === 'cover' ? Math.max(0, Math.min(1, -x / width)) : Math.max(0, Math.min(1, x / width))
+  return {
+    pager: `translate3d(calc(${view === 'cover' ? '0%' : '-100%'} + ${x}px), 0, 0)`,
+    cover: {
+      opacity: view === 'cover' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
+      transform: `scale(${view === 'cover' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
+    } as CSSProperties,
+    lyrics: {
+      opacity: view === 'lyrics' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
+      transform: `scale(${view === 'lyrics' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
+    } as CSSProperties
+  }
+}
+
 export function MobileFullPlayer() {
   const open = usePlayerStore((s) => s.fullPlayerOpen)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -85,14 +100,17 @@ export function MobileFullPlayer() {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openComments = useAppStore((s) => s.openComments)
+  const openLyricMatch = useAppStore((s) => s.openLyricMatch)
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
   const [now, setNow] = useState(Date.now())
-  const swipeStartRef = useRef<{ x: number; y: number; t: number; locked: 'h' | 'v' | null } | null>(null)
   const dragXRef = useRef(0)
-  const [dragX, setDragX] = useState(0)
+  const dragRafRef = useRef(0)
   const [draggingView, setDraggingView] = useState(false)
   const playerRef = useRef<HTMLDivElement | null>(null)
+  const pagerRef = useRef<HTMLDivElement | null>(null)
+  const coverPageRef = useRef<HTMLDivElement | null>(null)
+  const lyricsPageRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<'cover' | 'lyrics'>(view)
   viewRef.current = view
   const coverPressTimer = useRef<number | null>(null)
@@ -181,6 +199,26 @@ export function MobileFullPlayer() {
     const el = playerRef.current
     if (!el) return
     let start: { x: number; y: number; t: number; locked: 'h' | 'v' | null } | null = null
+    let raf = 0
+    const applyDrag = (x: number) => {
+      const visual = dragVisual(viewRef.current, x, window.innerWidth || 400)
+      if (pagerRef.current) pagerRef.current.style.transform = visual.pager
+      if (coverPageRef.current) {
+        coverPageRef.current.style.opacity = String(visual.cover.opacity)
+        coverPageRef.current.style.transform = String(visual.cover.transform)
+      }
+      if (lyricsPageRef.current) {
+        lyricsPageRef.current.style.opacity = String(visual.lyrics.opacity)
+        lyricsPageRef.current.style.transform = String(visual.lyrics.transform)
+      }
+    }
+    const scheduleDrag = () => {
+      if (raf) return
+      raf = window.requestAnimationFrame(() => {
+        raf = 0
+        applyDrag(dragXRef.current)
+      })
+    }
     const onStart = (e: TouchEvent) => {
       const target = e.target as HTMLElement | null
       if (!target || !target.closest) return
@@ -217,19 +255,22 @@ export function MobileFullPlayer() {
         next = Math.min(width * 0.94, Math.max(-width * 0.28, next))
       }
       dragXRef.current = next
-      setDragX(next)
+      scheduleDrag()
     }
     const onEnd = (e: TouchEvent) => {
       if (!start) return
       const st = start
       start = null
+      if (raf) {
+        window.cancelAnimationFrame(raf)
+        raf = 0
+      }
       const t = e.changedTouches[0]
       const dx = t ? t.clientX - st.x : 0
       const dy = t ? t.clientY - st.y : 0
       const dt = Date.now() - st.t
-      setDraggingView(false)
       dragXRef.current = 0
-      setDragX(0)
+      setDraggingView(false)
       if (st.locked !== 'h') return
       const width = window.innerWidth || 400
       const threshold = Math.max(64, width * 0.18)
@@ -246,8 +287,11 @@ export function MobileFullPlayer() {
     }
     const onCancel = () => {
       start = null
+      if (raf) {
+        window.cancelAnimationFrame(raf)
+        raf = 0
+      }
       dragXRef.current = 0
-      setDragX(0)
       setDraggingView(false)
     }
     el.addEventListener('touchstart', onStart, { passive: true })
@@ -255,6 +299,7 @@ export function MobileFullPlayer() {
     el.addEventListener('touchend', onEnd, { passive: true })
     el.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
+      if (raf) window.cancelAnimationFrame(raf)
       el.removeEventListener('touchstart', onStart)
       el.removeEventListener('touchmove', onMove)
       el.removeEventListener('touchend', onEnd)
@@ -273,7 +318,6 @@ export function MobileFullPlayer() {
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
-  const reloadLyrics = useLyricsStore((s) => s.reload)
   const lyricWindow = useMemo(() => getLyricWindow(parsed, currentTime), [parsed, currentTime])
 
   const isFav = currentTrack ? isFavoriteTrack(favorites, currentTrack) : false
@@ -385,10 +429,8 @@ export function MobileFullPlayer() {
     clearCoverPress()
     coverPressTimer.current = window.setTimeout(() => {
       if (coverPressMoved.current) return
-      swipeStartRef.current = null
-      setDraggingView(false)
       dragXRef.current = 0
-      setDragX(0)
+      setDraggingView(false)
       setSheet('cover')
     }, 520)
   }
@@ -451,84 +493,10 @@ export function MobileFullPlayer() {
     }
   }
 
-  const onTouchStart = (e: React.TouchEvent) => {
-    const target = e.target as HTMLElement
-    if (
-      target.closest(
-        '.mobile-sheet, input, .range-slider, .mobile-full-top, .mobile-full-bottom, .mobile-full-controls, .mobile-full-actions, .mobile-full-lyrics-actions'
-      )
-    ) {
-      return
-    }
-    if (e.touches.length !== 1) return
-    const t = e.touches[0]
-    swipeStartRef.current = { x: t.clientX, y: t.clientY, t: Date.now(), locked: null }
-  }
-
-  const onTouchMove = (e: React.TouchEvent) => {
-    const start = swipeStartRef.current
-    if (!start) return
-    const t = e.touches[0]
-    const dx = t.clientX - start.x
-    const dy = t.clientY - start.y
-    if (!start.locked) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
-      start.locked = Math.abs(dx) >= Math.abs(dy) * 1.15 ? 'h' : 'v'
-      if (start.locked === 'h') setDraggingView(true)
-    }
-    if (start.locked !== 'h') return
-    const width = window.innerWidth || 400
-    let next = dx
-    if (view === 'cover') {
-      if (next > 0) next *= 0.28
-      next = Math.max(-width * 0.94, Math.min(width * 0.28, next))
-    } else {
-      if (next < 0) next *= 0.28
-      next = Math.min(width * 0.94, Math.max(-width * 0.28, next))
-    }
-    dragXRef.current = next
-    setDragX(next)
-  }
-
-  const onTouchEnd = (e: React.TouchEvent) => {
-    const start = swipeStartRef.current
-    swipeStartRef.current = null
-    if (!start) return
-    const t = e.changedTouches[0]
-    const dx = t.clientX - start.x
-    const dy = t.clientY - start.y
-    const dt = Date.now() - start.t
-    setDraggingView(false)
-    dragXRef.current = 0
-    setDragX(0)
-    if (start.locked !== 'h') return
-    const width = window.innerWidth || 400
-    const threshold = Math.max(64, width * 0.18)
-    const fast = Math.abs(dx) / Math.max(1, dt) > 0.45 && Math.abs(dx) > 36
-    if (view === 'cover') {
-      if (dx < -threshold || (dx < -36 && fast)) {
-        setView('lyrics')
-        return
-      }
-      if (start.x <= 48 && dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.4) closeFullPlayer()
-    } else if (dx > threshold || (dx > 36 && fast)) {
-      setView('cover')
-    }
-  }
-
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 400 : 400
-  const dragProgress =
-    view === 'cover'
-      ? Math.max(0, Math.min(1, -dragX / viewportWidth))
-      : Math.max(0, Math.min(1, dragX / viewportWidth))
-  const coverPageStyle: CSSProperties = {
-    opacity: view === 'cover' ? 1 - dragProgress * 0.35 : 0.65 + dragProgress * 0.35,
-    transform: `scale(${view === 'cover' ? 1 - dragProgress * 0.06 : 0.94 + dragProgress * 0.06})`
-  }
-  const lyricsPageStyle: CSSProperties = {
-    opacity: view === 'lyrics' ? 1 - dragProgress * 0.35 : 0.65 + dragProgress * 0.35,
-    transform: `scale(${view === 'lyrics' ? 1 - dragProgress * 0.06 : 0.94 + dragProgress * 0.06})`
-  }
+  const visual = dragVisual(view, dragXRef.current, viewportWidth)
+  const coverPageStyle: CSSProperties = visual.cover
+  const lyricsPageStyle: CSSProperties = visual.lyrics
 
   const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
   const sourceText = currentTrack ? sourceLabel(currentTrack.source) : ''
@@ -538,7 +506,7 @@ export function MobileFullPlayer() {
   return createPortal(
     <div
       ref={playerRef}
-      className={cn('mobile-full-player', fullPlayerClosing && 'closing')}
+      className={cn('mobile-full-player', fullPlayerClosing && 'closing', draggingView && 'dragging')}
     >
       <div className="mobile-full-bg">
         {currentTrack?.pic && <img src={currentTrack.pic} alt="" draggable={false} />}
@@ -571,10 +539,11 @@ export function MobileFullPlayer() {
         </div>
       ) : (
         <div
+          ref={pagerRef}
           className={cn('mobile-full-pager', draggingView && 'dragging')}
-          style={{ transform: `translate3d(calc(${view === 'cover' ? '0%' : '-100%'} + ${dragX}px), 0, 0)` }}
+          style={{ transform: visual.pager }}
         >
-          <div className="mobile-full-page mobile-full-page-cover" style={coverPageStyle}>
+          <div ref={coverPageRef} className="mobile-full-page mobile-full-page-cover" style={coverPageStyle}>
             <div className="mobile-full-main mobile-full-cover-mode">
               <div
                 className="mobile-full-cover-wrap"
@@ -684,7 +653,7 @@ export function MobileFullPlayer() {
             </div>
           </div>
 
-          <div className="mobile-full-page mobile-full-page-lyrics" style={lyricsPageStyle}>
+          <div ref={lyricsPageRef} className="mobile-full-page mobile-full-page-lyrics" style={lyricsPageStyle}>
             <div className="mobile-full-main mobile-full-lyrics-mode">
               <div className="mobile-full-lyrics-head">
                 <div className="mobile-full-title-text">
@@ -693,6 +662,10 @@ export function MobileFullPlayer() {
                     <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
                   </div>
                 </div>
+                <button type="button" className="mobile-full-lyric-switch" onClick={() => openLyricMatch(currentTrack)} aria-label="匹配其他歌词">
+                  <RefreshCw size={13} />
+                  换歌词
+                </button>
                 <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
                   <QqHeart size={28} filled={isFav} />
                 </button>
@@ -710,7 +683,7 @@ export function MobileFullPlayer() {
                       <button
                         type="button"
                         className="mobile-full-lyric-rematch"
-                        onClick={() => reloadLyrics(currentTrack).catch(() => undefined)}
+                        onClick={() => openLyricMatch(currentTrack)}
                       >
                         <RefreshCw size={14} />
                         重新匹配歌词

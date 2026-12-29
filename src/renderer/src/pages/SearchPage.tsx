@@ -70,7 +70,7 @@ export function SearchPage() {
   const clearSearchHistory = useLibraryStore((s) => s.clearSearchHistory)
 
   const initialQuery = page.name === 'search' ? page.query || '' : ''
-  const initialSource = page.name === 'search' ? page.source || 'flac' : 'flac'
+  const initialSource = page.name === 'search' ? page.source || 'all' : 'all'
 
   const [query, setQuery] = useState(initialQuery)
   const [source, setSource] = useState<ApiSource>(initialSource)
@@ -148,7 +148,7 @@ export function SearchPage() {
   useEffect(() => {
     if (page.name !== 'search') return
     const q = (page.query || '').trim()
-    const src = page.source || 'flac'
+    const src = page.source || 'all'
     if (q && `${src}:${q}` !== lastSearchedRef.current) {
       setQuery(q)
       setSource(src)

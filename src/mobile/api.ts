@@ -808,7 +808,7 @@ export class MobileMusicApi {
       if (source === 'musicfree') {
         if (!this.isSourceEnabled('musicfree')) return { items: [], hasMore: false, source: 'musicfree' }
         if (page > 1) return { items: [], hasMore: false, source: 'musicfree' }
-        const items = await withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 12000, [] as Track[])
+        const items = await withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 15000, [] as Track[])
         return { items, hasMore: false, total: items.length || undefined, source: 'musicfree' }
       }
       if (source === 'netease') {
@@ -835,7 +835,7 @@ export class MobileMusicApi {
         useNe ? withTimeout(this.searchNetease(q, page, limit).catch(() => empty), 6000, { ...empty, source: 'netease' as const }) : Promise.resolve({ ...empty, source: 'netease' as const }),
         useFlac ? withTimeout(this.searchFlac(q, page, limit).catch(() => empty), 3200, { ...empty, source: 'flac' as const }) : Promise.resolve({ ...empty, source: 'flac' as const }),
         useMf && page === 1
-          ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 4500, [] as Track[])
+          ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 6500, [] as Track[])
           : Promise.resolve([] as Track[]),
         useJoox
           ? withTimeout(
@@ -1592,6 +1592,30 @@ export class MobileMusicApi {
 
   clearCache(): void {
     this.cache.clear()
+  }
+
+  async fetchJson(
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
+    timeoutMs = 12_000
+  ): Promise<any> {
+    if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('仅支持 http/https 请求')
+    let data: any = undefined
+    if (init?.body) {
+      try {
+        data = JSON.parse(init.body)
+      } catch {
+        data = init.body
+      }
+    }
+    const res = await httpRequest(url, {
+      method: init?.method || 'GET',
+      headers: init?.headers,
+      data,
+      timeout: Math.min(20_000, Math.max(1000, timeoutMs || 12_000))
+    })
+    if (res.status >= 400) throw new Error(`HTTP ${res.status}`)
+    return res.data
   }
 }
 

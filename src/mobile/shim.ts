@@ -113,8 +113,8 @@ export function installMobileShim(): void {
         } catch {
           nativeInfo = null
         }
-        const version = String(nativeInfo?.version || '1.7.3')
-        const versionCode = Number(nativeInfo?.build || 0) || 18
+        const version = String(nativeInfo?.version || '1.7.4')
+        const versionCode = Number(nativeInfo?.build || 0) || 19
         return {
           version,
           versionCode,
@@ -222,6 +222,7 @@ export function installMobileShim(): void {
         mobileApi.warmupMusicFree()
         return true
       },
+      fetchJson: (url: string, init?: any, timeoutMs?: number) => mobileApi.fetchJson(url, init, timeoutMs),
       clearCache: () => {
         mobileApi.clearCache()
         return true

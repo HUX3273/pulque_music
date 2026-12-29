@@ -37,7 +37,7 @@ export function MobileSearchPage() {
 
   const initialQuery = page.name === 'search' ? page.query || '' : ''
   const [query, setQuery] = useState(initialQuery)
-  const [source, setSource] = useState<ApiSource>(page.name === 'search' ? page.source || 'flac' : 'flac')
+  const [source, setSource] = useState<ApiSource>(page.name === 'search' ? page.source || 'all' : 'all')
   const [results, setResults] = useState<Track[]>([])
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)

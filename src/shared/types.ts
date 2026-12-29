@@ -89,6 +89,31 @@ export interface LyricResult {
   tlyric: string;
 }
 
+export interface LyricCandidate {
+  id: string;
+  channel: 'current' | 'local' | 'lrclib' | 'netease' | 'musicfree' | string;
+  sourceLabel: string;
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+  lyric: string;
+  tlyric?: string;
+  synced?: boolean;
+}
+
+export interface LyricOverride {
+  candidateId: string;
+  channel: string;
+  sourceLabel: string;
+  title: string;
+  artist: string;
+  album?: string;
+  lyric: string;
+  tlyric?: string;
+  updatedAt: number;
+}
+
 export interface HomeData {
   recommended: OnlinePlaylist[];
   hotPlaylists: OnlinePlaylist[];
@@ -258,6 +283,7 @@ export interface LibraryData {
   localFiles: string[];
   lastScanAt?: number;
   syncMeta?: SyncMeta;
+  lyricOverrides?: Record<string, LyricOverride>;
 }
 
 export interface PlayerPersist {
@@ -372,6 +398,7 @@ export interface SyncData {
   history: HistoryEntry[];
   searchHistory: string[];
   settings: Partial<Settings>;
+  lyricOverrides?: Record<string, LyricOverride>;
 }
 
 export interface SyncPayload {

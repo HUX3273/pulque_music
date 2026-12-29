@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -53,7 +53,6 @@ export function MobileLikedPage() {
   const syncConfigured = useSyncStore((s) => Boolean(s.status?.configured))
 
   const [tab, setTab] = useState<LikedTab>('songs')
-  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const [sort, setSort] = useState<SortKey>('default')
   const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
@@ -211,7 +210,15 @@ export function MobileLikedPage() {
       toast.info('当前歌曲不在收藏列表中', currentTrack.name)
       return
     }
-    const el = rowRefs.current[trackKey(target)]
+    const key = trackKey(target)
+    const rows = document.querySelectorAll<HTMLElement>('.qq-liked-list .qq-track-row')
+    let el: HTMLElement | null = null
+    for (const row of Array.from(rows)) {
+      if (row.dataset.trackKey === key) {
+        el = row
+        break
+      }
+    }
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     else toast.info('当前歌曲不在当前列表中', target.name)
   }
@@ -319,9 +326,7 @@ export function MobileLikedPage() {
                 return (
                   <div
                     key={key}
-                    ref={(el) => {
-                      rowRefs.current[key] = el
-                    }}
+                    data-track-key={key}
                     className={`qq-track-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
                     onClick={() => {
                       if (selectionMode) toggleSelect(key)

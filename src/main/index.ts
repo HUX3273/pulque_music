@@ -664,6 +664,11 @@ function registerIpc(): void {
     api.clearCache()
     return true
   })
+  ipcMain.handle(
+    'api:fetchJson',
+    (_event, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }, timeoutMs?: number) =>
+      api.fetchExternalJson(String(url || ''), init, Number(timeoutMs) || 12_000)
+  )
 
   ipcMain.handle('downloads:list', () => downloads.getTasks())
   ipcMain.handle('downloads:add', (_event, track: Track, quality: DownloadQuality) =>

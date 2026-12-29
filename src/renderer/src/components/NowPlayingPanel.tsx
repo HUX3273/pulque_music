@@ -54,6 +54,7 @@ export function NowPlayingPanel() {
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openComments = useAppStore((s) => s.openComments)
+  const openLyricMatch = useAppStore((s) => s.openLyricMatch)
 
   const [palette, setPalette] = useState<Palette>(() =>
     currentTrack ? fallbackPalette(currentTrack.name) : { primary: 'rgb(31 143 122)', secondary: 'rgb(18 60 74)', accent: 'rgb(46 230 182)' }
@@ -97,7 +98,6 @@ export function NowPlayingPanel() {
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
-  const reloadLyrics = useLyricsStore((s) => s.reload)
 
   const isFav = currentTrack
     ? isFavoriteTrack(favorites, currentTrack)
@@ -255,11 +255,18 @@ export function NowPlayingPanel() {
           <div className="np-content">
             {rightTab === 'lyrics' && (
               <div className="np-lyrics-wrap">
+                {currentTrack && (
+                  <div className="np-lyrics-tools">
+                    <button type="button" className="np-lyrics-match" onClick={() => openLyricMatch(currentTrack)}>
+                      匹配其他歌词
+                    </button>
+                  </div>
+                )}
                 {lyricError && (
                   <div className="lyrics-error-bar">
                     <span>歌词加载失败</span>
-                    <button type="button" onClick={() => reloadLyrics(currentTrack).catch(() => undefined)}>
-                      重试
+                    <button type="button" onClick={() => openLyricMatch(currentTrack)}>
+                      重新匹配
                     </button>
                   </div>
                 )}

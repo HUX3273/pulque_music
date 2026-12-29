@@ -9,6 +9,7 @@ import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
+import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import {
   QqAddPlaylist,
   QqCheckList,
@@ -26,7 +27,7 @@ import {
   QqSort,
   QqTarget
 } from '@/components/QqIcons'
-import { isFavoriteTrack, findLocalTrackForOnline } from '@/lib/localSync'
+import { isFavoriteTrack, findLocalTrackForOnline, buildFavoriteLookup, isFavoriteInLookup } from '@/lib/localSync'
 
 type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'recent'
 
@@ -58,11 +59,13 @@ export function MobileLocalPage() {
   const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [renderLimit, setRenderLimit] = useState(80)
+  const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const scanningRef = useRef(false)
   const autoScannedRef = useRef(false)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   const runScan = async () => {
     if (scanningRef.current) return
@@ -139,7 +142,28 @@ export function MobileLocalPage() {
     return sorted
   }, [localTracks, filter, sort])
 
+  const shownTracks = useMemo(() => visibleTracks.slice(0, renderLimit), [visibleTracks, renderLimit])
+  useEffect(() => {
+    setRenderLimit(80)
+  }, [filter, sort, localTracks])
+  useEffect(() => {
+    const el = loadMoreRef.current
+    if (!el || renderLimit >= visibleTracks.length) return
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setRenderLimit((v) => Math.min(visibleTracks.length, v + 100))
+        }
+      },
+      { rootMargin: '500px 0px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [renderLimit, visibleTracks.length])
+
   const selectedTracks = useMemo(() => localTracks.filter((t) => selected.has(trackKey(t))), [localTracks, selected])
+  const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
   const pausedCount = tasks.filter((t) => t.status === 'paused').length
   const progressPct = progress && progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0
 
@@ -165,7 +189,7 @@ export function MobileLocalPage() {
     if (!selectedTracks.length) return
     let added = 0
     for (const t of selectedTracks) {
-      if (!isFavoriteTrack(favorites, t)) {
+      if (!isFavoriteInLookup(favoriteLookup, t)) {
         toggleFavorite(t)
         added++
       }
@@ -236,7 +260,7 @@ export function MobileLocalPage() {
         { id: 'add', label: '添加到歌单', icon: <QqAddPlaylist size={16} />, onClick: () => openAddToPlaylist([track]) },
         {
           id: 'like',
-          label: isFavoriteTrack(favorites, track) ? '取消喜欢' : '添加到我喜欢',
+          label: isFavoriteInLookup(favoriteLookup, track) ? '取消喜欢' : '添加到我喜欢',
           icon: <QqHeart size={16} />,
           onClick: () => toggleFavorite(track)
         },
@@ -256,20 +280,43 @@ export function MobileLocalPage() {
     })
   }
 
-  const locateTarget = currentTrack
-    ? currentTrack.source === 'local'
-      ? currentTrack
-      : findLocalTrackForOnline(currentTrack, localTracks)
-    : null
+  const locateTarget = useMemo(
+    () =>
+      currentTrack
+        ? currentTrack.source === 'local'
+          ? currentTrack
+          : findLocalTrackForOnline(currentTrack, localTracks)
+        : null,
+    [currentTrack, localTracks]
+  )
 
   const locatePlaying = () => {
     if (!locateTarget) {
       toast.info('当前歌曲不在本地列表中', currentTrack?.name)
       return
     }
-    const el = rowRefs.current[trackKey(locateTarget)]
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    else toast.info('当前歌曲不在当前列表中', locateTarget.name)
+    const key = trackKey(locateTarget)
+    const scrollToTarget = () => {
+      const rows = listRef.current?.querySelectorAll<HTMLElement>('.qq-local-row')
+      let el: HTMLElement | null = null
+      if (rows) {
+        for (const row of Array.from(rows)) {
+          if (row.dataset.trackKey === key) {
+            el = row
+            break
+          }
+        }
+      }
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      else toast.info('当前歌曲不在当前列表中', locateTarget.name)
+    }
+    const index = visibleTracks.findIndex((t) => trackKey(t) === key)
+    if (index >= renderLimit) {
+      setRenderLimit(index + 60)
+      window.requestAnimationFrame(() => window.requestAnimationFrame(scrollToTarget))
+      return
+    }
+    scrollToTarget()
   }
 
   return (
@@ -335,6 +382,10 @@ export function MobileLocalPage() {
           <strong>{stats.count} 首本地歌曲</strong>
           <span>支持 FLAC / MP3 / M4A / OGG · 占用 {formatBytes(stats.size)}</span>
         </div>
+        <button type="button" className="qq-local-health-btn" onClick={() => setCleanupOpen(true)}>
+          <QqRefresh size={16} />
+          体检清理
+        </button>
       </div>
 
       <div className="qq-play-toolbar">
@@ -378,18 +429,16 @@ export function MobileLocalPage() {
         </div>
       ) : (
         <div className="qq-local-list" ref={listRef}>
-          {visibleTracks.map((track) => {
+          {shownTracks.map((track) => {
             const key = trackKey(track)
             const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
-            const fav = isFavoriteTrack(favorites, track)
+            const fav = isFavoriteInLookup(favoriteLookup, track)
             const checked = selected.has(key)
             const plays = playCounts.get(key) || 0
             return (
               <div
                 key={key}
-                ref={(el) => {
-                  rowRefs.current[key] = el
-                }}
+                data-track-key={key}
                 className={`qq-track-row qq-local-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
                 onClick={() => {
                   if (selectionMode) toggleSelect(key)
@@ -443,10 +492,16 @@ export function MobileLocalPage() {
               </div>
             )
           })}
+          {renderLimit < visibleTracks.length && (
+            <div className="qq-local-more" ref={loadMoreRef}>
+              已显示 {shownTracks.length} / {visibleTracks.length} 首，继续滑动加载更多
+            </div>
+          )}
         </div>
       )}
 
       {locateTarget && <LocatePlayingButton onClick={locatePlaying} />}
+      <LocalCleanupSheet open={cleanupOpen} onClose={() => setCleanupOpen(false)} />
     </div>
   )
 }

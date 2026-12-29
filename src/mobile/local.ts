@@ -57,6 +57,12 @@ export const mobileLocal = {
       const ext = extOf(item.path || item.title || '')
       const lossless = ext === 'flac' || ext === 'wav' || ext === 'ape' || ext === 'aiff'
       const cover = item.coverPath ? Capacitor.convertFileSrc(item.coverPath) : null
+      const estimatedBitrate =
+        item.bitrate && item.bitrate > 0
+          ? item.bitrate
+          : item.size && item.duration && item.duration > 0
+            ? Math.round((item.size * 8000) / item.duration)
+            : undefined
       tracks.push({
         id: `local:${hashString(item.path || item.uri || item.id)}`,
         name: item.title || '未知歌曲',
@@ -70,7 +76,7 @@ export const mobileLocal = {
         filePath: item.path || item.uri,
         fileName: (item.path || '').split('/').pop() || item.title,
         format: (ext || 'audio').toUpperCase(),
-        bitrate: item.bitrate,
+        bitrate: estimatedBitrate,
         sampleRate: item.sampleRate,
         lossless,
         size: item.size,

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   HistoryEntry,
+  LyricOverride,
   Settings,
   SyncConfigInput,
   SyncPayload,
@@ -58,6 +59,10 @@ function trackKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}:${track.id}`
 }
 
+function favoriteTrackKey(track: Track): string {
+  return track.source === 'local' ? localSyncId(track) : `${track.source}:${track.id}`
+}
+
 function canonicalTombstones(t: Partial<SyncTombstones> | undefined): SyncTombstones {
   const deleted = Object.fromEntries(
     Object.entries(t?.deletedPlaylists || {}).sort(([a], [b]) => a.localeCompare(b))
@@ -80,7 +85,10 @@ function fingerprint(payload: SyncPayload): string {
       playlists: payload.data.playlists,
       history: payload.data.history,
       searchHistory: payload.data.searchHistory,
-      settings: pickSettings(payload.data.settings)
+      settings: pickSettings(payload.data.settings),
+      lyricOverrides: Object.fromEntries(
+        Object.entries(payload.data.lyricOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
+      )
     },
     tombstones: canonicalTombstones(payload.tombstones)
   })
@@ -113,7 +121,8 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       playlists: lib.playlists.map(toSyncPlaylist),
       history: toSyncHistory(lib.history),
       searchHistory: lib.searchHistory,
-      settings: pickSettings(settings)
+      settings: pickSettings(settings),
+      lyricOverrides: lib.lyricOverrides || {}
     },
     tombstones: {
       deletedPlaylists: meta.deletedPlaylists || {},
@@ -141,7 +150,7 @@ function mergeFavoriteMeta(
   return out
 }
 
-function mergePayloads(
+export function mergePayloads(
   local: SyncPayload,
   remote: SyncPayload
 ): { payload: SyncPayload; settingsFromRemote: boolean } {
@@ -184,9 +193,9 @@ function mergePayloads(
 
   // Favorites: union, then apply add/remove timestamps
   const favMap = new Map<string, Track>()
-  for (const t of local.data.favorites || []) favMap.set(trackKey(t), t)
+  for (const t of local.data.favorites || []) favMap.set(favoriteTrackKey(t), t)
   for (const t of remote.data.favorites || []) {
-    const key = trackKey(t)
+    const key = favoriteTrackKey(t)
     if (!favMap.has(key)) favMap.set(key, t)
   }
   for (const [key, meta] of Object.entries(favoriteMeta)) {
@@ -230,6 +239,18 @@ function mergePayloads(
     : { ...remoteSettings, ...localSettings }
   const settingsUpdatedAt = Math.max(localSettingsAt, remoteSettingsAt)
 
+  const lyricOverrides: Record<string, LyricOverride> = {}
+  const localOverrides = local.data.lyricOverrides || {}
+  const remoteOverrides = remote.data.lyricOverrides || {}
+  for (const [key, value] of Object.entries(localOverrides)) {
+    if (value && value.lyric) lyricOverrides[key] = value
+  }
+  for (const [key, value] of Object.entries(remoteOverrides)) {
+    if (!value || !value.lyric) continue
+    const existing = lyricOverrides[key]
+    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOverrides[key] = value
+  }
+
   return {
     payload: {
       version: 1,
@@ -237,7 +258,7 @@ function mergePayloads(
       deviceId: local.deviceId,
       deviceName: local.deviceName,
       settingsUpdatedAt,
-      data: { favorites, playlists, history, searchHistory, settings },
+      data: { favorites, playlists, history, searchHistory, settings, lyricOverrides },
       tombstones: { deletedPlaylists, favoriteMeta, historyClearedAt }
     },
     settingsFromRemote
@@ -255,7 +276,8 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
       deletedPlaylists: payload.tombstones.deletedPlaylists || {},
       favoriteMeta: payload.tombstones.favoriteMeta || {},
       historyClearedAt: payload.tombstones.historyClearedAt
-    }
+    },
+    lyricOverrides: payload.data.lyricOverrides || {}
   })
   if (settingsFromRemote) {
     useSettingsStore.getState().applyRemote(pickSettings(payload.data.settings))

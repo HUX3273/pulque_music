@@ -14,7 +14,7 @@ import {
   QqPlay,
   QqTrash
 } from '@/components/QqIcons'
-import { isFavoriteTrack } from '@/lib/localSync'
+import { isFavoriteTrack, buildFavoriteLookup, isFavoriteInLookup } from '@/lib/localSync'
 
 function timeLabel(ts: number): string {
   const diff = Date.now() - ts
@@ -39,6 +39,7 @@ export function MobileHistoryPage() {
   const playAll = usePlayerStore((s) => s.playAll)
 
   const tracks = useMemo(() => history.map((h) => h.track), [history])
+  const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
 
   const openMenu = (e: React.MouseEvent, entry: (typeof history)[number]) => {
     e.stopPropagation()
@@ -116,7 +117,7 @@ export function MobileHistoryPage() {
         <div className="qq-history-list">
           {history.map((entry) => {
             const track = entry.track
-            const fav = isFavoriteTrack(favorites, track)
+            const fav = isFavoriteInLookup(favoriteLookup, track)
             return (
               <div
                 key={entry.id}

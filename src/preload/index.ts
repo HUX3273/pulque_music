@@ -63,7 +63,12 @@ const api = {
     prefetch: (track: Track, br: number) => ipcRenderer.invoke('api:prefetch', track, br),
     test: () => ipcRenderer.invoke('api:test'),
     warmupMusicFree: () => ipcRenderer.invoke('api:warmupMusicFree'),
-    clearCache: () => ipcRenderer.invoke('api:clearCache')
+    clearCache: () => ipcRenderer.invoke('api:clearCache'),
+    fetchJson: (
+      url: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string },
+      timeoutMs?: number
+    ) => ipcRenderer.invoke('api:fetchJson', url, init, timeoutMs)
   },
   downloads: {
     list: () => ipcRenderer.invoke('downloads:list') as Promise<DownloadTask[]>,

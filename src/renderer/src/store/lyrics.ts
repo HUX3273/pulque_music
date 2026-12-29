@@ -1,8 +1,9 @@
 import { create } from 'zustand'
-import type { Track } from '@shared/types'
+import type { LyricOverride, Track } from '@shared/types'
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { clearOnlineMatchCache, matchOnlineTrackDetailed } from '@/lib/localSync'
+import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed } from '@/lib/localSync'
+import { useLibraryStore } from './library'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -38,6 +39,8 @@ interface LyricsState {
   errors: Record<string, string>
   fetch: (track: Track, force?: boolean) => Promise<void>
   reload: (track: Track) => Promise<void>
+  applyOverride: (track: Track, override: LyricOverride) => void
+  refreshOverride: (track: Track | null | undefined) => void
   get: (track: Track | null | undefined) => ParsedLyrics | null
   isLoading: (track: Track | null | undefined) => boolean
   getError: (track: Track | null | undefined) => string
@@ -50,6 +53,18 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   fetch: async (track, force = false) => {
     const key = lyricKey(track)
     const state = get()
+    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
+    if (override && override.lyric) {
+      const parsedOverride = parseLyrics(override.lyric, override.tlyric || '')
+      if (!state.cache[key] || force) {
+        set({
+          cache: { ...state.cache, [key]: parsedOverride },
+          loading: { ...state.loading, [key]: false },
+          errors: { ...state.errors, [key]: '' }
+        })
+      }
+      return
+    }
     if (!force && (state.cache[key] || state.loading[key])) return
     set({ loading: { ...state.loading, [key]: true }, errors: { ...state.errors, [key]: '' } })
     try {
@@ -103,6 +118,11 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   },
   reload: async (track) => {
     const key = lyricKey(track)
+    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
+    if (override && override.lyric) {
+      get().applyOverride(track, override)
+      return
+    }
     if (track.source === 'local') clearOnlineMatchCache(track)
     set((s) => {
       const cache = { ...s.cache }
@@ -110,6 +130,20 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       return { cache, loading: { ...s.loading, [key]: false }, errors: { ...s.errors, [key]: '' } }
     })
     await get().fetch(track, true)
+  },
+  applyOverride: (track, override) => {
+    const key = lyricKey(track)
+    const parsed = parseLyrics(override.lyric, override.tlyric || '')
+    set((s) => ({
+      cache: { ...s.cache, [key]: parsed },
+      loading: { ...s.loading, [key]: false },
+      errors: { ...s.errors, [key]: '' }
+    }))
+  },
+  refreshOverride: (track) => {
+    if (!track) return
+    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
+    if (override && override.lyric) get().applyOverride(track, override)
   },
   get: (track) => {
     if (!track) return null

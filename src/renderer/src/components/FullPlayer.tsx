@@ -72,6 +72,7 @@ export function FullPlayer() {
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openComments = useAppStore((s) => s.openComments)
+  const openLyricMatch = useAppStore((s) => s.openLyricMatch)
 
   const [palette, setPalette] = useState<Palette>(() => fallbackPalette(currentTrack?.name || 'pulque'))
 
@@ -102,7 +103,6 @@ export function FullPlayer() {
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
-  const reloadLyrics = useLyricsStore((s) => s.reload)
 
   const style = useMemo(
     () =>
@@ -256,9 +256,9 @@ export function FullPlayer() {
               <div className="full-lyrics-head">
                 <span>歌词</span>
                 {parsed?.hasTranslation && <em>双语翻译</em>}
-                {lyricError && (
-                  <button type="button" className="text-btn" onClick={() => reloadLyrics(currentTrack).catch(() => undefined)}>
-                    重新加载
+                {currentTrack && (
+                  <button type="button" className="text-btn" onClick={() => openLyricMatch(currentTrack)}>
+                    匹配歌词
                   </button>
                 )}
               </div>

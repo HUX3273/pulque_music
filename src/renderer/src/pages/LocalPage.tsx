@@ -30,6 +30,7 @@ import { trackSelectKey } from '@/lib/selection'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
 import { EmptyState } from '@/components/EmptyState'
+import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import { isFavoriteTrack } from '@/lib/localSync'
 
 type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'recent'
@@ -57,6 +58,7 @@ export function LocalPage() {
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState<SortKey>('default')
   const [selectionMode, setSelectionMode] = useState(false)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   useAutoEnrichLocalTracks(localTracks)
 
@@ -269,6 +271,10 @@ export function LocalPage() {
               </button>
             </>
           )}
+          <button type="button" className="btn btn-secondary" onClick={() => setCleanupOpen(true)} disabled={!localTracks.length}>
+            <ListChecks size={16} />
+            体检清理
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => runScan().catch(() => undefined)} disabled={scanning}>
             {scanning ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />}
             {scanning ? '扫描中…' : mobile ? '扫描手机音乐' : '重新扫描'}
@@ -500,6 +506,7 @@ export function LocalPage() {
           )}
         </>
       )}
+      <LocalCleanupSheet open={cleanupOpen} onClose={() => setCleanupOpen(false)} />
     </div>
   )
 }

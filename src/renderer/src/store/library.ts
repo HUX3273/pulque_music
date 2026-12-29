@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { HistoryEntry, LibraryData, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import type { HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { uid } from '@/lib/utils'
 import { dedupeSameTracks, favoriteKey, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
 
@@ -8,6 +8,7 @@ interface LibraryState extends LibraryData {
   hydrate: (data: Partial<LibraryData> | null) => void
   toggleFavorite: (track: Track) => boolean
   removeFavorites: (tracks: Track[]) => number
+  setLyricOverride: (track: Track, override: LyricOverride | null) => void
   isFavorite: (trackId: string) => boolean
   createPlaylist: (name: string, description?: string) => UserPlaylist
   renamePlaylist: (id: string, name: string, description?: string, cover?: string | null) => void
@@ -38,6 +39,7 @@ interface LibraryState extends LibraryData {
     history: HistoryEntry[]
     searchHistory: string[]
     syncMeta: SyncMeta
+    lyricOverrides?: Record<string, LyricOverride>
   }) => void
 }
 
@@ -49,7 +51,8 @@ const EMPTY: LibraryData = {
   localTracks: [],
   localFolders: [],
   localFiles: [],
-  syncMeta: {}
+  syncMeta: {},
+  lyricOverrides: {}
 }
 
 function snapshot(state: LibraryState): LibraryData {
@@ -62,7 +65,8 @@ function snapshot(state: LibraryState): LibraryData {
     localFolders: state.localFolders,
     localFiles: state.localFiles,
     lastScanAt: state.lastScanAt,
-    syncMeta: state.syncMeta || {}
+    syncMeta: state.syncMeta || {},
+    lyricOverrides: state.lyricOverrides || {}
   }
 }
 
@@ -103,6 +107,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localFiles: Array.isArray(d.localFiles) ? d.localFiles : [],
       lastScanAt: d.lastScanAt,
       syncMeta: d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {},
+      lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
       hydrated: true
     })
   },
@@ -124,7 +129,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       favoriteMeta[key] = { addedAt: now }
     }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
-    schedulePersist()
+    persistNow()
     return !exists
   },
   removeFavorites: (tracks) => {
@@ -141,8 +146,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     const favorites = current.filter((fav) => !tracks.some((track) => isSameTrack(fav, track)))
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
-    schedulePersist()
+    persistNow()
     return removed.length
+  },
+  setLyricOverride: (track, override) => {
+    const key = favoriteKey(track)
+    const current = { ...(get().lyricOverrides || {}) }
+    if (override) current[key] = override
+    else delete current[key]
+    set({ lyricOverrides: current })
+    persistNow()
   },
   isFavorite: (trackId) => get().favorites.some((t) => t.id === trackId),
   createPlaylist: (name, description = '') => {
@@ -424,6 +437,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const apply = (t: Track) => (same(t) ? { ...t, ...patch } : t)
     const state = get()
     const now = Date.now()
+    const overrides = { ...(state.lyricOverrides || {}) }
+    const updatedTrack = { ...oldTrack, ...patch }
+    const newKey = favoriteKey(updatedTrack)
+    if (overrides[key] && newKey !== key) {
+      overrides[newKey] = overrides[key]
+      delete overrides[key]
+    }
     set({
       localTracks: state.localTracks.map(apply),
       favorites: state.favorites.map(apply),
@@ -436,7 +456,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         })
         return changed ? { ...p, tracks, updatedAt: now } : p
       }),
-      history: state.history.map((entry) => ({ ...entry, track: apply(entry.track) }))
+      history: state.history.map((entry) => ({ ...entry, track: apply(entry.track) })),
+      lyricOverrides: overrides
     })
     schedulePersist()
   },
@@ -465,7 +486,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
       delete favoriteMeta[oldFavKey]
     }
-    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta } })
+    const lyricOverrides = { ...(state.lyricOverrides || {}) }
+    if (lyricOverrides[oldFavKey]) {
+      lyricOverrides[newFavKey] = lyricOverrides[oldFavKey]
+      delete lyricOverrides[oldFavKey]
+    }
+    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta }, lyricOverrides })
     schedulePersist()
   },
   replaceTrack: (oldTrack, newTrack) => {
@@ -514,7 +540,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
       delete favoriteMeta[oldFavKey]
     }
-    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta } })
+    const lyricOverrides = { ...(state.lyricOverrides || {}) }
+    if (lyricOverrides[oldFavKey]) {
+      lyricOverrides[newFavKey] = lyricOverrides[oldFavKey]
+      delete lyricOverrides[oldFavKey]
+    }
+    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta }, lyricOverrides })
     schedulePersist()
     return true
   },
@@ -525,7 +556,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       playlists: resolvePlaylistsLocal(data.playlists, localTracks),
       history: resolveHistoryLocal(data.history, localTracks),
       searchHistory: data.searchHistory,
-      syncMeta: data.syncMeta || {}
+      syncMeta: data.syncMeta || {},
+      lyricOverrides: data.lyricOverrides || get().lyricOverrides || {}
     })
     persistNow()
   }
