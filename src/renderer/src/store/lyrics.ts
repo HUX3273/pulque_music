@@ -2,7 +2,31 @@ import { create } from 'zustand'
 import type { Track } from '@shared/types'
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { matchOnlineTrack } from '@/lib/localSync'
+import { matchOnlineTrackDetailed } from '@/lib/localSync'
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    promise
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch(() => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      })
+  })
+}
 
 export function lyricKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}:${track.id}`
@@ -29,22 +53,36 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     if (state.cache[key] || state.loading[key]) return
     set({ loading: { ...state.loading, [key]: true }, errors: { ...state.errors, [key]: '' } })
     try {
-      let parsed: ParsedLyrics
-      if (track.source === 'local') {
-        const raw = await window.pulque.local.getLyric(track.filePath || '')
-        parsed = parseLyrics(raw)
-        if (!parsed.lines.length) {
+      const api = window.pulque.api as any
+      const fetchOnlineLyric = async (onlineTrack: Track) => {
+        if (typeof api.lyricFast === 'function') {
+          return await withTimeout(api.lyricFast(onlineTrack), 4500, { lyric: '', tlyric: '' })
+        }
+        return await withTimeout(api.lyric(onlineTrack), 7000, { lyric: '', tlyric: '' })
+      }
+      const work = (async (): Promise<ParsedLyrics> => {
+        if (track.source === 'local') {
+          const raw = await window.pulque.local.getLyric(track.filePath || '')
+          let parsed = parseLyrics(raw)
+          if (parsed.lines.length) return parsed
           const onlineTrack = track.online
             ? { ...track, source: track.online.source, id: track.online.id, lyric_id: track.online.lyric_id, url_id: track.online.url_id, pic: track.online.pic || track.pic }
-            : await matchOnlineTrack(track)
-          if (onlineTrack) {
-            const res = await window.pulque.api.lyric(onlineTrack)
-            parsed = parseLyrics(res?.lyric || '', res?.tlyric || '')
-          }
+            : (await matchOnlineTrackDetailed(track))?.match || null
+          if (!onlineTrack) return parsed
+          const res = await fetchOnlineLyric(onlineTrack)
+          return parseLyrics(res?.lyric || '', res?.tlyric || '')
         }
-      } else {
-        const res = await window.pulque.api.lyric(track)
-        parsed = parseLyrics(res?.lyric || '', res?.tlyric || '')
+        const res = await fetchOnlineLyric(track)
+        return parseLyrics(res?.lyric || '', res?.tlyric || '')
+      })()
+      const parsed = await withTimeout(work, 9000, null as ParsedLyrics | null)
+      if (!parsed) {
+        set((s) => ({
+          cache: { ...s.cache, [key]: parseLyrics('') },
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '歌词加载超时，点击重新加载' }
+        }))
+        return
       }
       set((s) => ({
         cache: { ...s.cache, [key]: parsed },

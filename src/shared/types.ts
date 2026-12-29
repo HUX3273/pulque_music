@@ -38,6 +38,7 @@ export interface Track {
   lossless?: boolean;
   size?: number;
   mtimeMs?: number;
+  metaVerified?: boolean;
   online?: {
     source: MusicSource;
     id: string;
@@ -218,6 +219,8 @@ export interface Settings {
   autoResumeDownloads: boolean;
   avatar?: string;
   displayName?: string;
+  lyricsFontSize?: number;
+  lyricsAutoScroll?: boolean;
   aiLabEnabled?: boolean;
   aiBaseUrl?: string;
   aiApiKey?: string;

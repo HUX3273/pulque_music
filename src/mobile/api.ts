@@ -604,6 +604,30 @@ export class MobileMusicApi {
     return { items, hasMore: items.length >= limit, source: 'joox' }
   }
 
+  async searchFast(keyword: string, limit = 8): Promise<SearchResult> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, source: 'netease' }
+    try {
+      const res = await httpRequest(
+        `${NETEASE_BASE}/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1&limit=${limit}&offset=0`,
+        {
+          headers: {
+            Referer: 'https://music.163.com/',
+            Origin: 'https://music.163.com',
+            Cookie: 'os=pc; appver=2.9.7'
+          },
+          timeout: 4500
+        }
+      )
+      if (res.status >= 400) return { items: [], hasMore: false, source: 'netease' }
+      const data = res.data
+      const songs: any[] = data?.result?.songs || []
+      return { items: songs.map((item) => this.mapCloudSong(item)), hasMore: false, source: 'netease' }
+    } catch {
+      return { items: [], hasMore: false, source: 'netease' }
+    }
+  }
+
   async search(keyword: string, source: ApiSource = 'all', page = 1, limit = 20): Promise<SearchResult> {
     const q = keyword.trim()
     if (!q) return { items: [], hasMore: false, source }
@@ -842,6 +866,31 @@ export class MobileMusicApi {
         tracks: songs.map((s) => this.mapCloudSong(s))
       }
     })
+  }
+
+  async lyricFast(track: Track): Promise<LyricResult> {
+    if (track.source === 'netease') {
+      try {
+        const res = await httpRequest(
+          `${NETEASE_BASE}/api/song/lyric?id=${encodeURIComponent(track.lyric_id || track.id)}&lv=1&kv=1&tv=-1`,
+          {
+            headers: {
+              Referer: 'https://music.163.com/',
+              Origin: 'https://music.163.com',
+              Cookie: 'os=pc; appver=2.9.7'
+            },
+            timeout: 4500
+          }
+        )
+        if (res.status < 400) {
+          const data = res.data
+          return { lyric: data?.lrc?.lyric || '', tlyric: data?.tlyric?.lyric || '' }
+        }
+      } catch {
+        // fall through
+      }
+    }
+    return { lyric: '', tlyric: '' }
   }
 
   async lyric(track: Track): Promise<LyricResult> {

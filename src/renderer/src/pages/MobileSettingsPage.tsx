@@ -4,6 +4,7 @@ import { QUALITY_OPTIONS } from '@shared/quality'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
+import { useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { syncProviderLabel } from '@/lib/syncProviders'
@@ -68,10 +69,10 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const syncNow = useSyncStore((s) => s.syncNow)
 
-  const [version, setVersion] = useState('1.7.0')
+  const [version, setVersion] = useState('1.7.1')
   const [profileOpen, setProfileOpen] = useState(false)
-  const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const profileAvatarRef = useRef<HTMLInputElement | null>(null)
+  const lyricCacheCount = useLyricsStore((s) => Object.keys(s.cache).length)
 
   const displayName = (settings.displayName || '').trim()
   const accountName = syncStatus?.config.username || ''
@@ -82,7 +83,7 @@ export function MobileSettingsPage() {
     loadSyncStatus().catch(() => undefined)
     window.pulque.app
       .info()
-      .then((info) => setVersion(String(info.version || '1.7.0')))
+      .then((info) => setVersion(String(info.version || '1.7.1')))
       .catch(() => undefined)
   }, [loadSyncStatus])
 
@@ -118,6 +119,15 @@ export function MobileSettingsPage() {
     }
   }
 
+  const requestFileAccess = () => {
+    const fn = (window.pulque.local as any)?.requestAllFilesAccess
+    if (typeof fn === 'function') {
+      fn()
+        .then(() => toast.info('写入封面与歌词需要「所有文件访问权限」', '未授权时下载仍可完成，但不会写入标签'))
+        .catch(() => undefined)
+    }
+  }
+
   return (
     <div className="qq-subpage qq-setpage">
       <MobileQqHeader title="设置" />
@@ -126,31 +136,17 @@ export function MobileSettingsPage() {
       <div className="qq-set-group">
         <SetRow
           title="个人资料"
-          sub={syncStatus?.configured ? `${shownName} · ${syncProviderLabel(syncStatus.config.provider)}` : '设置头像、自定义用户名与云账号'}
+          sub={`${shownName}${settings.avatar ? ' · 已设置头像' : ''} · 修改头像、用户名与云账号`}
           right={<QqChevronRight size={22} />}
           onClick={() => setProfileOpen(true)}
-        />
-        <SetRow
-          title="自定义用户名"
-          sub={displayName || '未设置（显示云账号名）'}
-          right={<QqChevronRight size={22} />}
-          onClick={() => setProfileOpen(true)}
-        />
-        <SetRow
-          title="账号头像"
-          sub={settings.avatar ? '已设置头像 · 点击更换' : '上传图片，自动裁剪为 256×256'}
-          right={<QqChevronRight size={22} />}
-          onClick={() => avatarInputRef.current?.click()}
         />
         <SetRow
           title="云同步"
-          sub={syncStatus?.configured ? `已开启 · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}` : '登录云账号，跨设备同步歌单、收藏与设置'}
-          right={<QqChevronRight size={22} />}
-          onClick={openLogin}
-        />
-        <SetRow
-          title="云账号管理"
-          sub={syncStatus?.configured ? `${accountName} · ${syncStatus.config.deviceName}` : '登录 / 配置 WebDAV 云同步'}
+          sub={
+            syncStatus?.configured
+              ? `已开启 · ${accountName} · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}`
+              : '登录云账号，跨设备同步歌单、收藏、头像与设置'
+          }
           right={<QqChevronRight size={22} />}
           onClick={openLogin}
         />
@@ -162,6 +158,37 @@ export function MobileSettingsPage() {
           title="歌词翻译"
           sub="在播放页歌词中显示双语翻译"
           right={<Switch checked={settings.desktopLyricShowTranslation !== false} onChange={(v) => update({ desktopLyricShowTranslation: v })} />}
+        />
+        <SetRow
+          title="歌词字号"
+          sub="播放页歌词的显示大小"
+          right={
+            <select
+              className="qq-set-select"
+              value={settings.lyricsFontSize || 21}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => update({ lyricsFontSize: Number(e.target.value) || 21 })}
+            >
+              <option value={16}>小</option>
+              <option value={21}>标准</option>
+              <option value={25}>大</option>
+              <option value={30}>特大</option>
+            </select>
+          }
+        />
+        <SetRow
+          title="自动滚动歌词"
+          sub="跟随当前播放行自动滚动，关闭后可手动滑动查看"
+          right={<Switch checked={settings.lyricsAutoScroll !== false} onChange={(v) => update({ lyricsAutoScroll: v })} />}
+        />
+        <SetRow
+          title="清除歌词缓存"
+          sub={lyricCacheCount ? `已缓存 ${lyricCacheCount} 首歌词` : '暂无歌词缓存'}
+          right={<QqChevronRight size={22} />}
+          onClick={() => {
+            useLyricsStore.setState({ cache: {}, errors: {}, loading: {} })
+            toast.success('歌词缓存已清除')
+          }}
         />
       </div>
 
@@ -227,13 +254,29 @@ export function MobileSettingsPage() {
         />
         <SetRow
           title="内嵌专辑封面"
-          sub="下载完成后把封面写入音频标签"
-          right={<Switch checked={settings.embedCover} onChange={(v) => update({ embedCover: v })} />}
+          sub="下载完成后把封面写入 MP3 标签（需文件权限）"
+          right={
+            <Switch
+              checked={settings.embedCover}
+              onChange={(v) => {
+                update({ embedCover: v })
+                if (v) requestFileAccess()
+              }}
+            />
+          }
         />
         <SetRow
           title="内嵌歌词"
-          sub="把 LRC 歌词写入音频标签"
-          right={<Switch checked={settings.embedLyrics} onChange={(v) => update({ embedLyrics: v })} />}
+          sub="把 LRC 歌词写入 MP3 标签（需文件权限）"
+          right={
+            <Switch
+              checked={settings.embedLyrics}
+              onChange={(v) => {
+                update({ embedLyrics: v })
+                if (v) requestFileAccess()
+              }}
+            />
+          }
         />
       </div>
 
@@ -283,17 +326,6 @@ export function MobileSettingsPage() {
       </div>
 
       <div className="qq-set-footer">谱雀 Pulque Music · v{version}</div>
-
-      <input
-        ref={avatarInputRef}
-        type="file"
-        accept="image/*"
-        className="qq-avatar-input"
-        onChange={(e) => {
-          handleAvatarFile(e.target.files?.[0])
-          e.target.value = ''
-        }}
-      />
 
       <Modal
         open={profileOpen}

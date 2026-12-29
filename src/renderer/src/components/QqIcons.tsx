@@ -497,3 +497,20 @@ export function QqCloud(props: IconProps) {
     </svg>
   )
 }
+
+export function QqFolder(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M3.4 7.4a2 2 0 0 1 2-2h4.2l2 2.4h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2V7.4Z" />
+      <path d="M9.6 14.2h4.8M12 11.8v4.8" strokeWidth="1.7" />
+    </svg>
+  )
+}
+
+export function QqTrash(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.5 7h15M9.5 7V4.8h5V7M6.8 7l.9 12.2h8.6L17.2 7M10 10.5v5.5M14 10.5v5.5" />
+    </svg>
+  )
+}

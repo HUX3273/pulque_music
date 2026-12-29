@@ -8,6 +8,8 @@ interface MobileTask extends DownloadTask {
   localUri?: string
   retriedFresh?: boolean
   notifiedComplete?: boolean
+  tagging?: boolean
+  tagged?: boolean
 }
 
 const STORAGE_KEY = 'qiyin_downloads'
@@ -16,12 +18,14 @@ let tasks: MobileTask[] = []
 let loaded = false
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+let queueRunning = false
+let pumpAgain = false
 const changeListeners = new Set<(tasks: DownloadTask[]) => void>()
 const completeListeners = new Set<(task: DownloadTask) => void>()
 const speedState = new Map<string, { bytes: number; time: number }>()
 
 function cloneTask(task: MobileTask): DownloadTask {
-  const { nativeId, localUri, retriedFresh, notifiedComplete, ...rest } = task
+  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, ...rest } = task
   return { ...rest, track: { ...task.track } }
 }
 
@@ -45,7 +49,8 @@ function schedulePersist(): void {
 }
 
 function persistNow(): void {
-  Preferences.set({ key: STORAGE_KEY, value: JSON.stringify(tasks) }).catch(() => undefined)
+  const serialized = tasks.map((t) => ({ ...t, tagging: undefined, tagged: undefined }))
+  Preferences.set({ key: STORAGE_KEY, value: JSON.stringify(serialized) }).catch(() => undefined)
 }
 
 async function loadTasks(): Promise<void> {
@@ -62,9 +67,90 @@ async function loadTasks(): Promise<void> {
   }
   for (const t of tasks) {
     t.speed = 0
+    t.tagging = false
     if (t.status === 'resolving' || t.status === 'processing') {
       t.status = 'paused'
+      t.tagged = false
       t.error = '上次下载已中断，点击继续'
+    }
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    promise
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch(() => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      })
+  })
+}
+
+async function readSettings(): Promise<any> {
+  try {
+    const api = (window as any).pulque
+    if (!api?.store?.get) return null
+    return await api.store.get('settings')
+  } catch {
+    return null
+  }
+}
+
+function isSlotActive(task: MobileTask): boolean {
+  if (task.status === 'resolving' || task.status === 'processing') return true
+  if (task.status === 'downloading') return true
+  if (task.status === 'queued' && task.nativeId) return true
+  return false
+}
+
+async function pumpQueue(): Promise<void> {
+  if (queueRunning) {
+    pumpAgain = true
+    return
+  }
+  queueRunning = true
+  try {
+    await loadTasks()
+    const settings = await readSettings()
+    const limit = Math.max(1, Math.min(4, Number(settings?.downloadConcurrency || 2)))
+    let active = tasks.filter(isSlotActive).length
+    const waiting = tasks
+      .filter((t) => t.status === 'queued' && !t.nativeId)
+      .sort((a, b) => a.createdAt - b.createdAt)
+    let changed = false
+    for (const task of waiting) {
+      if (active >= limit) break
+      task.status = 'resolving'
+      task.error = undefined
+      task.speed = 0
+      active++
+      changed = true
+      runTask(task).catch(() => undefined)
+    }
+    if (changed) {
+      emit()
+      schedulePersist()
+      startPolling()
+    }
+  } finally {
+    queueRunning = false
+    if (pumpAgain) {
+      pumpAgain = false
+      pumpQueue().catch(() => undefined)
     }
   }
 }
@@ -128,6 +214,67 @@ function stopPollingIfIdle(): void {
   }
 }
 
+async function completeWithTags(task: MobileTask): Promise<void> {
+  if (task.tagging || task.tagged) return
+  task.tagged = true
+  const settings = await readSettings()
+  const wantCover = settings?.embedCover !== false
+  const wantLyric = settings?.embedLyrics !== false
+  const finish = () => {
+    task.tagging = false
+    markCompleted(task)
+    emit()
+    schedulePersist()
+    pumpQueue().catch(() => undefined)
+  }
+  if (!wantCover && !wantLyric) {
+    finish()
+    return
+  }
+  if (!task.filePath || !/\.mp3$/i.test(task.filePath)) {
+    task.tagError = '当前音频格式暂不支持写入标签'
+    finish()
+    return
+  }
+  task.tagging = true
+  task.status = 'processing'
+  emit()
+  schedulePersist()
+  try {
+    const track = task.resolvedTrack || task.track
+    let coverUrl = ''
+    if (wantCover) {
+      coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
+    }
+    let lyric = ''
+    if (wantLyric) {
+      const res = await withTimeout(
+        mobileApi.lyricFast(track).catch(() => ({ lyric: '', tlyric: '' })),
+        4500,
+        { lyric: '', tlyric: '' }
+      )
+      lyric = res?.lyric || ''
+    }
+    if (coverUrl || lyric) {
+      const res: any = await PulqueNative.embedTags({
+        path: task.filePath,
+        title: track.name,
+        artist: (track.artist || []).join(' / '),
+        album: track.album || '',
+        coverUrl,
+        lyric
+      })
+      task.coverEmbedded = Boolean(wantCover && res?.cover)
+      task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
+      if (res?.warning) task.tagError = String(res.warning)
+    }
+  } catch (err: any) {
+    task.tagError = String(err?.message || err || '写入标签失败')
+  } finally {
+    finish()
+  }
+}
+
 function markCompleted(task: MobileTask): void {
   task.status = 'completed'
   task.progress = 100
@@ -166,6 +313,7 @@ async function reconcile(): Promise<void> {
   let changed = false
   for (const task of tasks) {
     if (!task.nativeId) continue
+    if (task.status === 'completed') continue
     const info = map.get(task.nativeId)
     if (!info) {
       if (ACTIVE.has(task.status)) {
@@ -208,7 +356,8 @@ async function reconcile(): Promise<void> {
       if (info.totalBytes > 0 && info.receivedBytes >= info.totalBytes) {
         task.receivedBytes = info.totalBytes
         task.totalBytes = info.totalBytes
-        markCompleted(task)
+        if (!task.tagged && !task.tagging) completeWithTags(task).catch(() => undefined)
+        else if (!task.tagging) markCompleted(task)
         changed = true
       } else if (waitingRetry) {
         task.status = 'queued'
@@ -223,7 +372,11 @@ async function reconcile(): Promise<void> {
     } else if (info.status === 'successful') {
       task.receivedBytes = info.totalBytes || task.receivedBytes
       task.totalBytes = info.totalBytes || task.totalBytes
-      markCompleted(task)
+      if (!task.tagged && !task.tagging) {
+        completeWithTags(task).catch(() => undefined)
+      } else if (!task.tagging) {
+        markCompleted(task)
+      }
       changed = true
     } else if (info.status === 'failed') {
       const reason = info.reason || 0
@@ -246,12 +399,14 @@ async function reconcile(): Promise<void> {
         task.speed = 0
         task.eta = undefined
         changed = true
+        pumpQueue().catch(() => undefined)
       }
     }
   }
   if (changed) {
     emit()
     schedulePersist()
+    pumpQueue().catch(() => undefined)
   }
   stopPollingIfIdle()
 }
@@ -275,6 +430,7 @@ async function runTask(task: MobileTask): Promise<void> {
     const enqueued = await PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
     if (task.status !== 'resolving') {
       PulqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
+      pumpQueue().catch(() => undefined)
       return
     }
     task.nativeId = enqueued.id
@@ -300,6 +456,7 @@ async function runTask(task: MobileTask): Promise<void> {
       emit()
       schedulePersist()
     }
+    pumpQueue().catch(() => undefined)
   }
 }
 
@@ -307,6 +464,7 @@ export const mobileDownloads = {
   async list(): Promise<DownloadTask[]> {
     await loadTasks()
     await reconcile().catch(() => undefined)
+    pumpQueue().catch(() => undefined)
     return tasks.map(cloneTask).sort((a, b) => b.createdAt - a.createdAt)
   },
 
@@ -328,7 +486,7 @@ export const mobileDownloads = {
       id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       track: { ...track, artist: [...(track.artist || [])], url_id: track.url_id || track.id, lyric_id: track.lyric_id || track.id },
       quality,
-      status: 'resolving',
+      status: 'queued',
       progress: 0,
       receivedBytes: 0,
       totalBytes: 0,
@@ -338,7 +496,7 @@ export const mobileDownloads = {
     tasks.unshift(task)
     emit()
     schedulePersist()
-    runTask(task).catch(() => undefined)
+    pumpQueue().catch(() => undefined)
     return cloneTask(task)
   },
 
@@ -370,14 +528,16 @@ export const mobileDownloads = {
     emit()
     schedulePersist()
     stopPollingIfIdle()
+    pumpQueue().catch(() => undefined)
   },
 
   async resume(id: string): Promise<void> {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (!task) return
-    if (task.status !== 'paused' && task.status !== 'error') return
-    task.status = 'resolving'
+    const resumable = task.status === 'paused' || task.status === 'error' || (task.status === 'queued' && !task.nativeId)
+    if (!resumable) return
+    task.status = 'queued'
     task.error = undefined
     task.progress = 0
     task.receivedBytes = 0
@@ -387,9 +547,11 @@ export const mobileDownloads = {
     task.nativeId = undefined
     task.retriedFresh = false
     task.notifiedComplete = false
+    task.tagged = false
+    task.tagging = false
     emit()
     schedulePersist()
-    runTask(task).catch(() => undefined)
+    pumpQueue().catch(() => undefined)
   },
 
   async cancel(id: string): Promise<void> {
@@ -401,6 +563,7 @@ export const mobileDownloads = {
     emit()
     schedulePersist()
     stopPollingIfIdle()
+    pumpQueue().catch(() => undefined)
   },
 
   async remove(id: string, deleteFile = false): Promise<void> {
@@ -415,6 +578,7 @@ export const mobileDownloads = {
     emit()
     schedulePersist()
     stopPollingIfIdle()
+    pumpQueue().catch(() => undefined)
   },
 
   async clearCompleted(): Promise<void> {
@@ -422,6 +586,7 @@ export const mobileDownloads = {
     tasks = tasks.filter((t) => t.status !== 'completed')
     emit()
     schedulePersist()
+    pumpQueue().catch(() => undefined)
   },
 
   async openFolder(id: string): Promise<void> {

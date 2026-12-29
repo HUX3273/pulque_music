@@ -15,6 +15,7 @@ import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
+import { shareText } from '@/lib/share'
 import {
   QqChevronDown,
   QqClose,
@@ -72,6 +73,8 @@ export function MobileFullPlayer() {
 
   const favorites = useLibraryStore((s) => s.favorites)
   const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)
+  const lyricsFontSize = useSettingsStore((s) => s.settings.lyricsFontSize || 21)
+  const lyricsAutoScroll = useSettingsStore((s) => s.settings.lyricsAutoScroll !== false)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
@@ -194,12 +197,10 @@ export function MobileFullPlayer() {
   const shareTrack = async () => {
     if (!currentTrack) return
     const text = `${currentTrack.name} - ${currentTrack.artist.join(' / ') || '未知歌手'}`
-    try {
-      await navigator.clipboard.writeText(text)
-      toast.success('已复制歌曲信息', text)
-    } catch {
-      toast.info('分享歌曲', text)
-    }
+    const result = await shareText(currentTrack.name, text)
+    if (result === 'shared') toast.success('已分享', text)
+    else if (result === 'copied') toast.success('已复制歌曲信息', text)
+    else toast.info('分享歌曲', text)
   }
 
   const onTouchStart = (e: React.TouchEvent) => {
@@ -223,6 +224,7 @@ export function MobileFullPlayer() {
 
   const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
   const sourceText = currentTrack ? sourceLabel(currentTrack.source) : ''
+  const tagList = Array.from(new Set([sourceText, qualityLabel, currentTrack?.lossless ? '无损' : ''].filter(Boolean)))
   const sleepActive = Boolean(sleepTimerEndAt || sleepTimerAfterTrack)
 
   return createPortal(
@@ -271,9 +273,9 @@ export function MobileFullPlayer() {
                 <div className="mobile-full-cover-wrap" ref={coverWrapRef}>
                   <Cover src={currentTrack.pic} seed={currentTrack.name} className="mobile-full-cover" radius={20} />
                   <div className="mobile-full-cover-tags">
-                    <span>{sourceText}</span>
-                    {qualityLabel && <span>{qualityLabel}</span>}
-                    {currentTrack.lossless && <span>无损</span>}
+                    {tagList.map((tag) => (
+                      <span key={tag}>{tag}</span>
+                    ))}
                   </div>
                 </div>
                 <div className="mobile-full-title-row">
@@ -286,9 +288,9 @@ export function MobileFullPlayer() {
                 </div>
                 <div className="mobile-full-artist-row">
                   <span className="mobile-full-artist-name">{currentTrack.artist.join(' / ') || '未知歌手'}</span>
-                  <span className="mobile-full-pill">{sourceText}</span>
-                  {qualityLabel && <span className="mobile-full-pill">{qualityLabel}</span>}
-                  {currentTrack.lossless && <span className="mobile-full-pill">无损</span>}
+                  {tagList.map((tag) => (
+                    <span key={tag} className="mobile-full-pill">{tag}</span>
+                  ))}
                 </div>
                 <button type="button" className="mobile-full-lyric-preview" onClick={() => setView('lyrics')}>
                   <span>{lyricWindow.current || (lyricLoading ? '歌词加载中…' : '暂无歌词')}</span>
@@ -392,6 +394,8 @@ export function MobileFullPlayer() {
                     emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
                     scrollRatio={0.17}
                     showTranslation={showLyricTranslation}
+                    fontSize={lyricsFontSize}
+                    autoScroll={lyricsAutoScroll}
                   />
                   {lyricError && (
                     <button type="button" className="mobile-full-lyric-retry" onClick={() => reloadLyrics(currentTrack).catch(() => undefined)}>

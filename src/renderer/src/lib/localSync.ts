@@ -65,7 +65,8 @@ export function toSyncLocalTrack(track: Track): Track {
     pic: track.online?.pic || null,
     url_id: undefined,
     lyric_id: undefined,
-    mtimeMs: undefined
+    mtimeMs: undefined,
+    metaVerified: undefined
   }
 }
 
@@ -284,6 +285,40 @@ function orientationChanged(localTrack: Track, cand: { name: string; artist: str
   return normalizeText(localTrack.name) !== normalizeText(cand.name) || artistKey(localTrack) !== artistKey({ artist: cand.artist } as Track)
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(fallback)
+    }, ms)
+    promise
+      .then((value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      })
+      .catch(() => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      })
+  })
+}
+
+async function searchLocalCandidate(keyword: string): Promise<Track[]> {
+  const api = window.pulque.api as any
+  if (typeof api.searchFast === 'function') {
+    const res = await withTimeout(api.searchFast(keyword, 8), 5500, { items: [] as Track[] })
+    return Array.isArray(res?.items) ? res.items : []
+  }
+  const res = await withTimeout(api.search(keyword, 'netease', 1, 8), 6500, { items: [] as Track[] })
+  return Array.isArray(res?.items) ? res.items : []
+}
+
 export async function matchOnlineTrackDetailed(localTrack: Track): Promise<OnlineMatchResult | null> {
   if (localTrack.source !== 'local') return null
   if (Date.now() < onlineMatchCooldownUntil) return null
@@ -296,12 +331,15 @@ export async function matchOnlineTrackDetailed(localTrack: Track): Promise<Onlin
       const probe: Track = { ...localTrack, name: cand.name, artist: cand.artist.length ? cand.artist : ['未知歌手'] }
       const keyword = [cand.name, ...cand.artist].filter(Boolean).join(' ').trim()
       if (!keyword) continue
-      let best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'netease', 1, 8))?.items || [])
-      if (!best) {
-        best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null))?.items || [])
+      const fastApi = typeof (window.pulque.api as any).searchFast === 'function'
+      let best = pickBestOnlineMatch(probe, await searchLocalCandidate(keyword))
+      if (!best && !fastApi) {
+        const joox = await withTimeout(window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null), 5000, null)
+        best = pickBestOnlineMatch(probe, joox?.items || [])
       }
-      if (!best) {
-        best = pickBestOnlineMatch(probe, (await window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null))?.items || [])
+      if (!best && !fastApi) {
+        const flac = await withTimeout(window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null), 5000, null)
+        best = pickBestOnlineMatch(probe, flac?.items || [])
       }
       if (best) {
         const result: OnlineMatchResult = { match: best }

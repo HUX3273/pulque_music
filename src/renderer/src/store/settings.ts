@@ -27,6 +27,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoResumeDownloads: true,
   avatar: '',
   displayName: '',
+  lyricsFontSize: 21,
+  lyricsAutoScroll: true,
   aiLabEnabled: true,
   aiBaseUrl: 'https://opencode.ai/zen/v1',
   aiApiKey: 'public',

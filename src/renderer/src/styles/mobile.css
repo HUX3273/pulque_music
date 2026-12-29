@@ -1225,7 +1225,7 @@
   text-align: left;
 }
 .mobile-full-lyrics-body .lyric-text {
-  font-size: 21px;
+  font-size: var(--lyric-font-size, 21px);
   font-weight: 500;
   line-height: 1.4;
   color: rgba(255, 255, 255, 0.72);
@@ -1234,7 +1234,7 @@
   color: rgba(255, 255, 255, 0.3);
 }
 .mobile-full-lyrics-body .lyric-line.active .lyric-text {
-  font-size: 27px;
+  font-size: calc(var(--lyric-font-size, 21px) * 1.28);
   font-weight: 700;
   color: #f6c7a8;
 }
@@ -4324,7 +4324,8 @@
 
 /* Mobile compact capsule toast */
 .mobile-shell .toast-stack {
-  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  top: auto;
+  bottom: calc(var(--u) * 330 + env(safe-area-inset-bottom));
   left: 0;
   right: 0;
   width: auto;
@@ -4332,6 +4333,12 @@
   gap: 6px;
   padding: 0 14px;
   pointer-events: none;
+}
+.mobile-shell.qq-subpage-shell .toast-stack {
+  bottom: calc(var(--u) * 200 + env(safe-area-inset-bottom));
+}
+.mobile-shell.qq-no-mini-shell .toast-stack {
+  bottom: calc(var(--u) * 90 + env(safe-area-inset-bottom));
 }
 .mobile-shell .toast {
   width: auto;
@@ -4400,7 +4407,7 @@
 @keyframes mobileToastIn {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.96);
+    transform: translateY(8px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -4415,6 +4422,9 @@
   padding-top: 0;
   padding-bottom: calc(var(--u) * 330 + env(safe-area-inset-bottom));
   background: #09090b;
+}
+.mobile-shell.qq-no-mini-shell .mobile-main {
+  padding-bottom: calc(var(--u) * 90 + env(safe-area-inset-bottom));
 }
 .mobile-shell.qq-subpage-shell .mobile-page-wrap.qq-subpage-wrap {
   padding: 0;
@@ -5218,6 +5228,27 @@
   color: #48484a;
   flex-shrink: 0;
 }
+.qq-plpage-row-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.qq-plpage-row-actions > * + * {
+  margin-left: calc(var(--u) * 6);
+}
+.qq-plpage-more {
+  width: calc(var(--u) * 62);
+  height: calc(var(--u) * 62);
+  display: grid;
+  place-items: center;
+  background: none;
+  border: none;
+  color: #8e8e93;
+  padding: 0;
+}
+.qq-plpage-row-actions > svg {
+  color: #48484a;
+}
 .qq-plpage-collected {
   padding-top: calc(var(--u) * 220);
 }
@@ -5737,4 +5768,132 @@
 }
 .mobile-shell .user-playlist-page .list-toolbar-right > * + * {
   margin-left: 8px;
+}
+
+.qq-mini-badge.done {
+  color: #1ed760;
+}
+.qq-dl-summary {
+  font-size: calc(var(--u) * 40);
+  font-weight: 800;
+  color: #f5f5f7;
+}
+.qq-toolbar-icons .qq-dl-filter {
+  width: auto;
+  min-width: calc(var(--u) * 176);
+  height: calc(var(--u) * 56);
+  padding: 0 calc(var(--u) * 22);
+  border-radius: 999px;
+  background: #1c1c1e;
+  color: #c7c7cc;
+  font-size: calc(var(--u) * 28);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.qq-toolbar-icons .qq-dl-filter.active {
+  color: #1ed760;
+}
+
+.mobile-shell .user-playlist-page {
+  padding-top: 0;
+}
+.mobile-shell .user-playlist-page .qq-sub-header {
+  margin: 0 -12px;
+}
+/* History page */
+.qq-history-list {
+  padding: calc(var(--u) * 8) calc(var(--u) * 48) 0;
+}
+.qq-history-row {
+  display: flex;
+  align-items: center;
+  padding: calc(var(--u) * 16) 0;
+}
+.qq-history-row:active {
+  opacity: 0.72;
+}
+.qq-history-cover {
+  position: relative;
+  width: calc(var(--u) * 104);
+  height: calc(var(--u) * 104);
+  border-radius: calc(var(--u) * 18);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #1c1c1e;
+}
+.qq-history-cover .cover {
+  width: 100%;
+  height: 100%;
+}
+.qq-history-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.qq-history-cover > span {
+  position: absolute;
+  right: calc(var(--u) * 6);
+  bottom: calc(var(--u) * 6);
+  width: calc(var(--u) * 38);
+  height: calc(var(--u) * 38);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  display: grid;
+  place-items: center;
+}
+.qq-history-info {
+  flex: 1;
+  min-width: 0;
+  margin-left: calc(var(--u) * 22);
+  display: flex;
+  flex-direction: column;
+}
+.qq-history-info strong {
+  font-size: calc(var(--u) * 42);
+  font-weight: 800;
+  color: #f5f5f7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qq-history-info span {
+  margin-top: calc(var(--u) * 8);
+  font-size: calc(var(--u) * 29);
+  color: #8e8e93;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qq-history-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: calc(var(--u) * 12);
+}
+.qq-history-actions > * + * {
+  margin-left: calc(var(--u) * 20);
+}
+.qq-history-actions button {
+  width: calc(var(--u) * 58);
+  height: calc(var(--u) * 58);
+  display: grid;
+  place-items: center;
+  background: none;
+  border: none;
+  color: #c7c7cc;
+  padding: 0;
+}
+.qq-history-actions button.active {
+  color: #ff3b5c;
+}
+
+.qq-recent-cover .qq-recent-play {
+  position: absolute;
+  left: calc(var(--u) * 18);
+  bottom: calc(var(--u) * 18);
+  width: calc(var(--u) * 58);
+  height: calc(var(--u) * 58);
+  border-radius: 50%;
+  overflow: visible;
 }

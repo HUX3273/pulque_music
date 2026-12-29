@@ -13,11 +13,11 @@ import {
   QqCheckList,
   QqDiamond,
   QqDownload,
-  QqEye,
   QqFilter,
   QqHeadphones,
   QqHeart,
   QqMore,
+  QqNote,
   QqPauseBars,
   QqPlay,
   QqRefresh,
@@ -40,6 +40,7 @@ export function MobileLocalPage() {
   const lastScanAt = useLibraryStore((s) => s.lastScanAt)
   const setLocalTracks = useLibraryStore((s) => s.setLocalTracks)
   const removeLocalTrack = useLibraryStore((s) => s.removeLocalTrack)
+  const enrichLocalTrack = useLibraryStore((s) => s.enrichLocalTrack)
   const favorites = useLibraryStore((s) => s.favorites)
   const history = useLibraryStore((s) => s.history)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
@@ -237,6 +238,17 @@ export function MobileLocalPage() {
           icon: <QqHeart size={16} />,
           onClick: () => toggleFavorite(track)
         },
+        {
+          id: 'swap',
+          label: '交换歌名 / 歌手',
+          icon: <QqRefresh size={16} />,
+          onClick: () => {
+            const nextName = track.artist?.[0] || '未知歌曲'
+            const nextArtist = [track.name || '未知歌手']
+            enrichLocalTrack(track, { name: nextName, artist: nextArtist })
+            toast.success('已交换歌名与歌手', `${nextName} - ${nextArtist[0]}`)
+          }
+        },
         { id: 'delete', label: '删除本地文件', icon: <QqDownload size={16} />, danger: true, onClick: () => deleteLocalFile(track).catch(() => undefined) }
       ]
     })
@@ -256,11 +268,7 @@ export function MobileLocalPage() {
     <div className="qq-subpage qq-local">
       <MobileQqHeader
         title={
-          <span className="qq-local-title">
-            本地歌曲
-            <em>视频</em>
-            <em>节目</em>
-          </span>
+          <span className="qq-local-title">本地歌曲</span>
         }
         right={
           <button type="button" className="qq-head-btn" onClick={() => navigate({ name: 'downloads' })} aria-label="下载管理">
@@ -275,8 +283,8 @@ export function MobileLocalPage() {
         </div>
       )}
 
-      <div className="qq-local-status" onClick={() => navigate({ name: 'downloads' })}>
-        <QqPauseBars size={20} />
+      <div className="qq-local-status" onClick={() => (pausedCount > 0 ? navigate({ name: 'downloads' }) : undefined)}>
+        {pausedCount > 0 ? <QqPauseBars size={20} /> : <QqNote size={20} />}
         <span>
           {pausedCount > 0
             ? `${pausedCount} 首歌曲暂停下载`
@@ -291,9 +299,9 @@ export function MobileLocalPage() {
       <div className="qq-local-tip">
         <div className="qq-local-tip-pill">
           <span className="qq-tip-ic"><QqDownload size={17} /></span>
-          <span>将本地歌曲按文件夹分类管理</span>
+          <span>扫描手机里的本地音乐</span>
           <button type="button" onClick={() => runScan().catch(() => undefined)} disabled={scanning}>
-            {scanning ? '扫描中' : '去扫描'}
+            {scanning ? '扫描中' : '扫描'}
           </button>
         </div>
         <button type="button" className="qq-local-search-btn" onClick={() => setFilterOpen((v) => !v)} aria-label="搜索本地歌曲">
@@ -319,9 +327,6 @@ export function MobileLocalPage() {
           <strong>{stats.count} 首本地歌曲</strong>
           <span>支持 FLAC / MP3 / M4A / OGG · 占用 {formatBytes(stats.size)}</span>
         </div>
-        <button type="button" onClick={() => runScan().catch(() => undefined)} disabled={scanning}>
-          {scanning ? '扫描中' : '刷新'}
-        </button>
       </div>
 
       <div className="qq-play-toolbar">
@@ -336,7 +341,6 @@ export function MobileLocalPage() {
         </button>
         <div className="qq-toolbar-icons">
           <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={24} /></button>
-          <button type="button" onClick={() => toast.info('本地曲库信息', `共 ${stats.count} 首 · ${formatDuration(stats.duration)} · ${formatBytes(stats.size)}`)} aria-label="曲库信息"><QqEye size={24} /></button>
           <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={cycleSort} aria-label="排序"><QqSort size={24} /></button>
           <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqCheckList size={24} /></button>
         </div>

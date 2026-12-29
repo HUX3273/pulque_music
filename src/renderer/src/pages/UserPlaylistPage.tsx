@@ -19,6 +19,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatDate } from '@/lib/utils'
+import { isMobileApp } from '@/lib/platform'
 import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
@@ -28,6 +29,8 @@ import { BatchBar } from '@/components/BatchBar'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
 import { EmptyState } from '@/components/EmptyState'
 import { Modal } from '@/components/Modal'
+import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { QqMore } from '@/components/QqIcons'
 
 export function UserPlaylistPage({ id }: { id: string }) {
   const playlist = useLibraryStore((s) => s.playlists.find((p) => p.id === id))
@@ -41,9 +44,11 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const navigate = useAppStore((s) => s.navigate)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
+  const openContextMenu = useAppStore((s) => s.openContextMenu)
   const playAll = usePlayerStore((s) => s.playAll)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
 
+  const mobile = isMobileApp()
   const [filter, setFilter] = useState('')
   const [editOpen, setEditOpen] = useState(false)
   const [editName, setEditName] = useState('')
@@ -133,7 +138,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
         if (isLocalPlaceholder(t)) {
           replaceLocalTrack(t, m)
         } else {
-          const patch: Partial<Track> = { pic: t.pic || m.pic || null, online: onlineRefFromTrack(m) }
+          const patch: Partial<Track> = { pic: t.pic || m.pic || null, online: onlineRefFromTrack(m), metaVerified: true }
           if (result.corrected) {
             patch.name = result.corrected.name
             patch.artist = result.corrected.artist
@@ -160,6 +165,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
   if (!playlist) {
     return (
       <div className="page user-playlist-page">
+        {mobile && <MobileQqHeader title="歌单" />}
         <EmptyState
           icon={<ListMusic size={30} />}
           title="歌单不存在或已被删除"
@@ -194,9 +200,38 @@ export function UserPlaylistPage({ id }: { id: string }) {
     toast.success('歌单已删除', playlist.name)
   }
 
+  const openHeaderMenu = (e: React.MouseEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openContextMenu({
+      x: Math.max(12, rect.right - 200),
+      y: rect.bottom + 6,
+      items: [
+        { id: 'edit', label: '编辑信息', icon: <Pencil size={16} />, onClick: openEdit },
+        {
+          id: 'download',
+          label: '下载全部',
+          icon: <Download size={16} />,
+          disabled: !downloadableAll.length,
+          onClick: () => openDownloadDialog(downloadableAll, playlist.name)
+        },
+        { id: 'delete', label: '删除歌单', icon: <Trash2 size={16} />, danger: true, onClick: removePlaylist }
+      ]
+    })
+  }
+
   const cover = playlist.cover || tracks.find((t) => t.pic)?.pic || null
   return (
     <div className="page user-playlist-page">
+      {mobile && (
+        <MobileQqHeader
+          title={playlist.name}
+          right={
+            <button type="button" className="qq-head-btn" onClick={openHeaderMenu} aria-label="歌单更多操作">
+              <QqMore size={24} />
+            </button>
+          }
+        />
+      )}
       <div className="playlist-hero">
         <div className="playlist-hero-cover">
           <Cover src={cover} seed={playlist.name} size={208} radius={22} />

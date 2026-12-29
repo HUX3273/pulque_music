@@ -33,6 +33,7 @@ const MobileLocalPage = lazy(() => import('@/pages/MobileLocalPage').then((m) =>
 const MobilePlaylistsPage = lazy(() => import('@/pages/MobilePlaylistsPage').then((m) => ({ default: m.MobilePlaylistsPage })))
 const MobileDownloadsPage = lazy(() => import('@/pages/MobileDownloadsPage').then((m) => ({ default: m.MobileDownloadsPage })))
 const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then((m) => ({ default: m.MobileSettingsPage })))
+const MobileHistoryPage = lazy(() => import('@/pages/MobileHistoryPage').then((m) => ({ default: m.MobileHistoryPage })))
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
 const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
 const PlaylistPage = lazy(() => import('@/pages/PlaylistPage').then((m) => ({ default: m.PlaylistPage })))
@@ -552,6 +553,8 @@ export default function App() {
         return <MobileDownloadsPage />
       case 'settings':
         return <MobileSettingsPage />
+      case 'history':
+        return <MobileHistoryPage />
       default:
         return renderPage()
     }
@@ -561,17 +564,18 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings'].includes(page.name)
+    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist'].includes(page.name)
+    const hideMini = page.name === 'settings'
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}`}>
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}`}>
         {!hideHeader && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
           <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}>
             <Suspense fallback={null}>{renderMobilePage()}</Suspense>
           </div>
         </main>
-        <MobileMiniPlayer />
+        {!hideMini && <MobileMiniPlayer />}
         {!isQqSubpage && <MobileNav />}
         {fullPlayerOpen && (
           <Suspense fallback={null}>

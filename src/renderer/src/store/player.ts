@@ -208,7 +208,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
     persistPlayer()
   }
 
-  if (track.source === 'local' && track.filePath && (!track.pic || !track.online)) {
+  if (track.source === 'local' && track.filePath && (!track.pic || !track.online || !track.metaVerified)) {
     const target = track
     matchOnlineTrackDetailed(target)
       .then((result) => {
@@ -216,7 +216,8 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
         const matched = result.match
         const patch: Partial<Track> = {
           pic: target.pic || matched.pic || null,
-          online: onlineRefFromTrack(matched)
+          online: onlineRefFromTrack(matched),
+          metaVerified: true
         }
         if (result.corrected) {
           patch.name = result.corrected.name

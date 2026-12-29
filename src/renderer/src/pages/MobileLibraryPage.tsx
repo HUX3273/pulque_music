@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Track } from '@shared/types'
 
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -11,7 +12,7 @@ import { Cover } from '@/components/Cover'
 import { safeError } from '@/lib/utils'
 import { Modal } from '@/components/Modal'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
-import { QqBag, QqCamera, QqChevronRight, QqDownloadCircle, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
+import { QqCamera, QqChevronRight, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 
 export function MobileLibraryPage() {
   const navigate = useAppStore((s) => s.navigate)
@@ -28,6 +29,7 @@ export function MobileLibraryPage() {
   const displayName = useSettingsStore((s) => (s.settings.displayName || '').trim())
   const updateSettings = useSettingsStore((s) => s.update)
   const playAll = usePlayerStore((s) => s.playAll)
+  const playTrack = usePlayerStore((s) => s.playTrack)
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
   const [tab, setTab] = useState<'created' | 'collected'>('created')
@@ -293,43 +295,49 @@ export function MobileLibraryPage() {
 
   const recentCards = useMemo(() => {
     const cards: { key: string; title: string; sub: string; cover?: string | null; seed: string; onClick: () => void; playable?: boolean }[] = []
-    cards.push({
-      key: 'history',
-      title: '已播歌曲',
-      sub: `${history.length}首`,
-      cover: history[0]?.track.pic || null,
-      seed: '已播歌曲',
-      onClick: () => navigate({ name: 'history' }),
-      playable: history.length > 0
-    })
-    cards.push({
-      key: 'downloads',
-      title: '下载',
-      sub: `${completed}个`,
-      cover: tasks.find((t) => t.status === 'completed' && t.track.pic)?.track.pic || null,
-      seed: '下载',
-      onClick: () => navigate({ name: 'downloads' }),
-      playable: completed > 0
-    })
-    for (const pl of playlists.slice(0, 3)) {
+    const seen = new Set<string>()
+    const recentTracks: Track[] = []
+    for (const entry of history) {
+      const track = entry.track
+      const key = `${track.source}:${track.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      recentTracks.push(track)
+      if (recentTracks.length >= 6) break
+    }
+    const queue = recentTracks.length ? recentTracks : []
+    for (const track of recentTracks) {
       cards.push({
-        key: pl.id,
-        title: pl.name,
-        sub: `${pl.tracks.length}首`,
-        cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || null,
-        seed: pl.name,
-        onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
-        playable: pl.tracks.length > 0
+        key: `${track.source}:${track.id}`,
+        title: track.name,
+        sub: track.artist.join(' / ') || '未知歌手',
+        cover: track.pic || null,
+        seed: track.name,
+        onClick: () => playTrack(track, queue).catch(() => undefined),
+        playable: true
       })
     }
+    if (!cards.length) {
+      for (const pl of playlists.slice(0, 4)) {
+        cards.push({
+          key: pl.id,
+          title: pl.name,
+          sub: `${pl.tracks.length} 首歌曲`,
+          cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || null,
+          seed: pl.name,
+          onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
+          playable: pl.tracks.length > 0
+        })
+      }
+    }
     return cards.slice(0, 6)
-  }, [history, completed, tasks, playlists, navigate])
+  }, [history, playlists, playTrack, navigate])
 
   const quickStats = [
     { key: 'fav', label: `收藏 ${favorites.length}`, render: () => <QqHeart size={25} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
-    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
+    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqFolder size={25} />, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
     { key: 'playlists', label: `歌单 ${playlists.length}`, render: () => <QqQueue size={25} />, onClick: () => navigate({ name: 'playlists' }), dot: false },
-    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqBag size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
+    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
   ]
 
   const openAvatarPicker = () => {

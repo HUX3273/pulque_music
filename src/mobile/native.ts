@@ -53,6 +53,7 @@ export interface PulqueNativePlugin {
   updatePlaybackProgress(options: { position: number; isPlaying: boolean }): Promise<void>
   stopPlaybackService(): Promise<void>
   addListener(eventName: string, listener: (data: any) => void): Promise<{ remove: () => void }>
+  embedTags(options: { path: string; title: string; artist: string; album?: string; coverUrl?: string; lyric?: string }): Promise<{ cover?: boolean; lyric?: boolean; warning?: string }>
   webdavRequest(options: {
     url: string
     method: string

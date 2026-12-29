@@ -162,15 +162,15 @@
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- Windows 已安装版为 1.7.0（含 QQ 音乐手机端风格页面、自动更新提醒、自定义用户名、头像上传/同步、无损音乐接口回退、谱雀品牌与双主题圆角图标）；Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
-- `Pulque-Music-1.7.0-setup.exe`：Windows 安装版；`Pulque-Music-1.7.0-portable.exe`：Windows 便携版（按需重新生成）。
+- Windows 已安装版为 1.7.1（含 QQ 音乐手机端风格页面、自动更新提醒、自定义用户名、头像上传/同步、无损音乐接口回退、谱雀品牌与双主题圆角图标）；Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
+- `Pulque-Music-1.7.1-setup.exe`：Windows 安装版；`Pulque-Music-1.7.1-portable.exe`：Windows 便携版（按需重新生成）。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.7.0-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.7.1-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。

@@ -15,7 +15,9 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
     let disposed = false
     const run = async () => {
       if (disposed) return
-      const targets = tracks.filter((t) => t.source === 'local' && (isLocalPlaceholder(t) || !t.pic || !t.online))
+      const targets = tracks
+        .filter((t) => t.source === 'local' && (isLocalPlaceholder(t) || !t.pic || !t.online || !t.metaVerified))
+        .slice(0, 12)
       for (const t of targets) {
         if (disposed) return
         const key = `${t.source}:${t.id}:${t.filePath || ''}`
@@ -40,7 +42,8 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
             } else {
               const patch: Partial<Track> = {
                 pic: t.pic || matched.pic || null,
-                online: onlineRefFromTrack(matched)
+                online: onlineRefFromTrack(matched),
+                metaVerified: true
               }
               if (result.corrected) {
                 patch.name = result.corrected.name

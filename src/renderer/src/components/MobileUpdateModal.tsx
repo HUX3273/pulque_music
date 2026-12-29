@@ -23,7 +23,7 @@ export function MobileUpdateModal({
   const [loading, setLoading] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [error, setError] = useState('')
-  const [currentVersion, setCurrentVersion] = useState('1.7.0')
+  const [currentVersion, setCurrentVersion] = useState('1.7.1')
   const [downloading, setDownloading] = useState(false)
   const [downloadedPath, setDownloadedPath] = useState('')
   const [installError, setInstallError] = useState('')

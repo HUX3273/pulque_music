@@ -102,8 +102,8 @@ export function installMobileShim(): void {
     },
     app: {
       info: async () => ({
-        version: '1.7.0',
-        versionCode: 15,
+        version: '1.7.1',
+        versionCode: 16,
         platform: 'android',
         paths: {
           userData: '应用私有存储',
@@ -112,6 +112,18 @@ export function installMobileShim(): void {
           cache: '应用缓存'
         }
       }),
+      share: async (options: { title?: string; text?: string; dialogTitle?: string }) => {
+        try {
+          await Share.share({
+            title: options?.title || '谱雀',
+            text: options?.text || '',
+            dialogTitle: options?.dialogTitle || options?.title || '分享'
+          })
+          return true
+        } catch {
+          return false
+        }
+      },
       openExternal: async (url: string) => {
         if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
           window.open(url, '_system')
@@ -168,6 +180,7 @@ export function installMobileShim(): void {
     },
     api: {
       search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
+      searchFast: (keyword: string, limit: number) => mobileApi.searchFast(keyword, limit),
       suggest: (keyword: string) => mobileApi.suggest(keyword),
       home: (force = false) => mobileApi.home(force),
       charts: () => mobileApi.charts(),
@@ -178,6 +191,7 @@ export function installMobileShim(): void {
       album: (id: string) => mobileApi.album(id),
       comments: (id: string, limit: number, offset: number) => mobileApi.comments(id, limit, offset),
       lyric: (track: any) => mobileApi.lyric(track),
+      lyricFast: (track: any) => mobileApi.lyricFast(track),
       pic: (track: any, size: number) => mobileApi.pic(track, size),
       playUrl: (track: any, br: number, forceRefresh = false) => mobileApi.playUrl(track, br, forceRefresh),
       prefetch: (track: any, br: number) => {
@@ -209,6 +223,15 @@ export function installMobileShim(): void {
       onProgress: (cb: any) => mobileLocal.onProgress(cb),
       addFolderDialog: () => mobileLocal.addFolderDialog(),
       addFilesDialog: () => mobileLocal.addFilesDialog(),
+      requestAllFilesAccess: async () => {
+        try {
+          const access = await PulqueNative.hasAllFilesAccess()
+          if (!access?.granted) await PulqueNative.requestAllFilesAccess()
+          return true
+        } catch {
+          return false
+        }
+      },
       getLyric: (filePath: string) => mobileLocal.getLyric(filePath),
       classifyPaths: (paths: string[]) => mobileLocal.classifyPaths(paths),
       reveal: (filePath: string) => mobileLocal.reveal(filePath),

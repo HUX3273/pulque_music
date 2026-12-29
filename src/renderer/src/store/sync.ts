@@ -34,6 +34,8 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'autoResumeDownloads',
   'avatar',
   'displayName',
+  'lyricsFontSize',
+  'lyricsAutoScroll',
   'aiLabEnabled',
   'aiBaseUrl',
   'aiModel'

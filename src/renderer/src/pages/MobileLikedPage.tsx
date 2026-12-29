@@ -5,6 +5,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { useSyncStore } from '@/store/sync'
 import { toast } from '@/store/toast'
+import { shareText } from '@/lib/share'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import {
@@ -164,15 +165,36 @@ export function MobileLikedPage() {
     })
   }
 
-  const cycleSort = () => {
-    setSort((s) => (s === 'default' ? 'title' : s === 'title' ? 'artist' : 'default'))
+  const openSortMenu = (e: React.MouseEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openContextMenu({
+      x: Math.max(12, rect.right - 190),
+      y: rect.bottom + 6,
+      items: [
+        { id: 'default', label: `${sort === 'default' ? '✓ ' : ''}默认排序`, icon: <QqSort size={16} />, onClick: () => setSort('default') },
+        { id: 'title', label: `${sort === 'title' ? '✓ ' : ''}按歌名排序`, icon: <QqSort size={16} />, onClick: () => setSort('title') },
+        { id: 'artist', label: `${sort === 'artist' ? '✓ ' : ''}按歌手排序`, icon: <QqSort size={16} />, onClick: () => setSort('artist') }
+      ]
+    })
+  }
+
+  const shareFavorites = async () => {
+    if (!favorites.length) return
+    const text = favorites
+      .slice(0, 20)
+      .map((t, i) => `${i + 1}. ${t.name} - ${t.artist.join(' / ') || '未知歌手'}`)
+      .join('\n')
+    const result = await shareText('我的收藏', text)
+    if (result === 'shared') toast.success('已分享我的收藏', `${favorites.length} 首歌曲`)
+    else if (result === 'copied') toast.success('已复制收藏列表', `${favorites.length} 首歌曲`)
+    else toast.info('分享我的收藏', `${favorites.length} 首歌曲`)
   }
 
   const tabs: { key: LikedTab; label: string; count: number }[] = [
     { key: 'songs', label: '歌曲', count: favorites.length },
     { key: 'albums', label: '专辑', count: albums.length },
     { key: 'artists', label: '歌手', count: artists.length },
-    { key: 'playlists', label: '歌单', count: playlists.length }
+    { key: 'playlists', label: '自建歌单', count: playlists.length }
   ]
 
   return (
@@ -184,7 +206,7 @@ export function MobileLikedPage() {
             <button type="button" className="qq-head-btn" onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="批量管理">
               <QqStack size={24} />
             </button>
-            <button type="button" className="qq-head-btn" onClick={() => openAddToPlaylist(favorites)} disabled={!favorites.length} aria-label="收藏到歌单">
+            <button type="button" className="qq-head-btn" onClick={() => shareFavorites().catch(() => undefined)} disabled={!favorites.length} aria-label="分享我的收藏">
               <QqShare size={24} />
             </button>
             <button type="button" className="qq-head-btn" onClick={openMore} aria-label="更多">
@@ -247,7 +269,7 @@ export function MobileLikedPage() {
             </button>
             <div className="qq-toolbar-icons">
               <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={24} /></button>
-              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={cycleSort} aria-label="排序"><QqSort size={24} /></button>
+              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={openSortMenu} aria-label="排序"><QqSort size={24} /></button>
               <button type="button" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length} aria-label="下载全部"><QqDownload size={24} /></button>
               <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqStack size={24} /></button>
             </div>

@@ -285,6 +285,30 @@ export function MobileHomePage() {
     }
   }
 
+  const playMood = async (pl: OnlinePlaylist) => {
+    if (busyId) return
+    setBusyId(pl.id)
+    try {
+      let tracks = tracksByPl[pl.id]
+      if (!tracks?.length) {
+        const full = await window.pulque.api.playlist(pl.id)
+        tracks = full.tracks || []
+        setTracksByPl((prev) => ({ ...prev, [pl.id]: tracks as Track[] }))
+      }
+      if (!tracks.length) {
+        toast.info('歌单暂无歌曲', pl.name)
+        return
+      }
+      const queue = seededShuffle(tracks, `mood:${todayKey()}`)
+      await playAll(queue, 0)
+      toast.success('心情电台', `已为你播放今日心情电台 · ${queue.length} 首`)
+    } catch (err) {
+      toast.error('播放心情电台失败', safeError(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const openPlaylist = (pl: OnlinePlaylist) => {
     navigate({ name: 'playlist', id: pl.id, kind: 'online', title: pl.name, cover: pl.cover })
   }
@@ -379,7 +403,7 @@ export function MobileHomePage() {
                   onClick={() => {
                     if (isForYou) playForYou().catch(() => undefined)
                     else if (isDaily) playDaily().catch(() => undefined)
-                    else openPlaylist(pl)
+                    else playMood(pl).catch(() => undefined)
                   }}
                 >
                   <Cover src={pl.cover} seed={pl.name} className="qq-hero-bg" />
@@ -397,7 +421,7 @@ export function MobileHomePage() {
                         e.stopPropagation()
                         if (isForYou) playForYou().catch(() => undefined)
                         else if (isDaily) playDaily().catch(() => undefined)
-                        else playPlaylist(pl).catch(() => undefined)
+                        else playMood(pl).catch(() => undefined)
                       }}
                       aria-label="播放"
                     >

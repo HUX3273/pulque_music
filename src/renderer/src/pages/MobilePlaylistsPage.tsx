@@ -18,7 +18,8 @@ import {
   QqMore,
   QqPlay,
   QqPlus,
-  QqSearch
+  QqSearch,
+  QqSort
 } from '@/components/QqIcons'
 
 type SortKey = 'default' | 'name' | 'count'
@@ -157,9 +158,9 @@ export function MobilePlaylistsPage() {
       x: rect.right - 8,
       y: rect.bottom + 6,
       items: [
-        { id: 'default', label: '默认排序', icon: <QqList size={16} />, onClick: () => setSort('default') },
-        { id: 'name', label: '按名称排序', icon: <QqFilter size={16} />, onClick: () => setSort('name') },
-        { id: 'count', label: '按歌曲数量排序', icon: <QqList size={16} />, onClick: () => setSort('count') }
+        { id: 'default', label: `${sort === 'default' ? '✓ ' : ''}默认排序`, icon: <QqList size={16} />, onClick: () => setSort('default') },
+        { id: 'name', label: `${sort === 'name' ? '✓ ' : ''}按名称排序`, icon: <QqSort size={16} />, onClick: () => setSort('name') },
+        { id: 'count', label: `${sort === 'count' ? '✓ ' : ''}按歌曲数量排序`, icon: <QqList size={16} />, onClick: () => setSort('count') }
       ]
     })
   }
@@ -187,8 +188,7 @@ export function MobilePlaylistsPage() {
             <strong>{visible.length}张歌单</strong>
             <div>
               <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><QqPlus size={26} /></button>
-              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={openSortMenu} aria-label="排序"><QqFilter size={25} /></button>
-              <button type="button" onClick={() => openSortMenu} aria-label="管理"><QqList size={25} /></button>
+              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={openSortMenu} aria-label="排序"><QqSort size={25} /></button>
             </div>
           </div>
 
@@ -260,7 +260,20 @@ export function MobilePlaylistsPage() {
                     <strong>{pl.name}</strong>
                     <span>{sub}</span>
                   </div>
-                  <QqChevronRight size={22} />
+                  <div className="qq-plpage-row-actions">
+                    <button
+                      type="button"
+                      className="qq-plpage-more"
+                      aria-label="歌单更多操作"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        openPlaylistMenu(pl, Math.max(12, e.clientX - 210), e.clientY + 8)
+                      }}
+                    >
+                      <QqMore size={22} />
+                    </button>
+                    <QqChevronRight size={22} />
+                  </div>
                 </button>
               )
             })}

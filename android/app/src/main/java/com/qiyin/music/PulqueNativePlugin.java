@@ -449,6 +449,36 @@ public class PulqueNativePlugin extends Plugin {
                     for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
                         if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
                     }
+                    boolean hasSeparator = cleanTitle.contains(" - ") || cleanTitle.contains(" – ") || cleanTitle.contains(" — ");
+                    if (unknownArtist || hasSeparator || cleanTitle.isEmpty()) {
+                        MediaMetadataRetriever tagReader = new MediaMetadataRetriever();
+                        try {
+                            tagReader.setDataSource(path);
+                            String metaTitle = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                            String metaArtist = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                            if (metaArtist != null) {
+                                String a = metaArtist.trim();
+                                if (!a.isEmpty() && !a.equalsIgnoreCase("<unknown>") && !a.equals("未知歌手")) {
+                                    artist = a;
+                                    unknownArtist = false;
+                                }
+                            }
+                            if (metaTitle != null) {
+                                String t = metaTitle.trim();
+                                String tl = t.toLowerCase();
+                                for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
+                                    if (tl.endsWith(ext)) { t = t.substring(0, t.length() - ext.length()); break; }
+                                }
+                                if (!t.isEmpty() && !t.equalsIgnoreCase("<unknown>")) cleanTitle = t;
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            try {
+                                tagReader.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
                     String[] titleParts = null;
                     for (String sep : new String[]{" - ", " – ", " — "}) {
                         int sepIndex = cleanTitle.indexOf(sep);
@@ -462,11 +492,14 @@ public class PulqueNativePlugin extends Plugin {
                             cleanTitle = right;
                         } else if (artist != null && artist.equalsIgnoreCase(left)) {
                             cleanTitle = right;
+                        } else if (artist != null && artist.equalsIgnoreCase(right)) {
+                            cleanTitle = left;
                         }
                     }
                     if (cleanTitle.isEmpty()) cleanTitle = new File(path).getName();
                     title = cleanTitle;
                     if (unknownArtist && (artist == null || artist.isEmpty())) artist = "未知歌手";
+                    if (artist == null || artist.trim().isEmpty()) artist = "未知歌手";
                     String coverPath = null;
                     File coverFile = new File(coverDir, id + ".jpg");
                     if (coverFile.exists() && coverFile.length() > 0) {
@@ -805,5 +838,164 @@ public class PulqueNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void embedTags(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            String title = call.getString("title", "");
+            String artist = call.getString("artist", "");
+            String album = call.getString("album", "");
+            String coverUrl = call.getString("coverUrl", "");
+            String lyric = call.getString("lyric", "");
+            if (path == null || path.isEmpty()) {
+                call.reject("路径为空");
+                return;
+            }
+            File file = new File(path);
+            if (!file.exists() || !file.isFile()) {
+                call.reject("音频文件不存在");
+                return;
+            }
+            if (!file.getName().toLowerCase().endsWith(".mp3")) {
+                call.reject("当前仅支持 MP3 写入封面与歌词标签");
+                return;
+            }
+            if (!file.canWrite()) {
+                call.reject("没有文件写入权限，请授予所有文件访问权限");
+                return;
+            }
+            byte[] cover = null;
+            if (coverUrl != null && !coverUrl.isEmpty()) {
+                cover = fetchBytes(coverUrl);
+            }
+            ByteArrayOutputStream frames = new ByteArrayOutputStream();
+            if (title != null && !title.isEmpty()) writeTextFrame(frames, "TIT2", title);
+            if (artist != null && !artist.isEmpty()) writeTextFrame(frames, "TPE1", artist);
+            if (album != null && !album.isEmpty()) writeTextFrame(frames, "TALB", album);
+            boolean hasCover = cover != null && cover.length > 0;
+            if (hasCover) writeApicFrame(frames, cover);
+            boolean hasLyric = lyric != null && !lyric.isEmpty();
+            if (hasLyric) writeUsltFrame(frames, lyric);
+            byte[] frameBytes = frames.toByteArray();
+            byte[] original = readAllBytes(file);
+            int audioStart = 0;
+            if (original.length > 10 && original[0] == 'I' && original[1] == 'D' && original[2] == '3') {
+                int size = ((original[6] & 0x7f) << 21) | ((original[7] & 0x7f) << 14) | ((original[8] & 0x7f) << 7) | (original[9] & 0x7f);
+                audioStart = 10 + size;
+                if ((original[5] & 0x10) != 0) audioStart += 10;
+                if (audioStart > original.length) audioStart = original.length;
+            }
+            File tmp = new File(file.getParentFile(), file.getName() + ".pulque-tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(new byte[]{'I', 'D', '3', 3, 0, 0});
+            int len = frameBytes.length;
+            fos.write(new byte[]{(byte) ((len >> 21) & 0x7f), (byte) ((len >> 14) & 0x7f), (byte) ((len >> 7) & 0x7f), (byte) (len & 0x7f)});
+            fos.write(frameBytes);
+            fos.write(original, audioStart, original.length - audioStart);
+            fos.flush();
+            fos.close();
+            File backup = new File(file.getParentFile(), file.getName() + ".pulque-bak");
+            if (backup.exists()) backup.delete();
+            if (!file.renameTo(backup)) {
+                tmp.delete();
+                call.reject("无法替换原文件");
+                return;
+            }
+            if (!tmp.renameTo(file)) {
+                backup.renameTo(file);
+                tmp.delete();
+                call.reject("无法写入新文件");
+                return;
+            }
+            backup.delete();
+            JSObject ret = new JSObject();
+            ret.put("cover", hasCover);
+            ret.put("lyric", hasLyric);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("写入标签失败：" + e.getMessage());
+        }
+    }
+
+    private byte[] fetchBytes(String url) {
+        try {
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
+                    .build();
+            Request request = new Request.Builder().url(url).header("User-Agent", UA).build();
+            Response response = client.newCall(request).execute();
+            if (!response.isSuccessful() || response.body() == null) {
+                response.close();
+                return null;
+            }
+            byte[] data = response.body().bytes();
+            response.close();
+            return data;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private byte[] readAllBytes(File file) throws Exception {
+        FileInputStream fis = new FileInputStream(file);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+        fis.close();
+        return bos.toByteArray();
+    }
+
+    private void writeFrame(ByteArrayOutputStream out, String id, byte[] payload) throws Exception {
+        out.write(id.getBytes(StandardCharsets.ISO_8859_1));
+        int size = payload.length;
+        out.write((size >> 24) & 0xff);
+        out.write((size >> 16) & 0xff);
+        out.write((size >> 8) & 0xff);
+        out.write(size & 0xff);
+        out.write(0);
+        out.write(0);
+        out.write(payload);
+    }
+
+    private byte[] utf16Payload(String text) throws Exception {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(0x01);
+        b.write(0xFF);
+        b.write(0xFE);
+        b.write(text.getBytes(StandardCharsets.UTF_16LE));
+        return b.toByteArray();
+    }
+
+    private void writeTextFrame(ByteArrayOutputStream out, String id, String text) throws Exception {
+        writeFrame(out, id, utf16Payload(text));
+    }
+
+    private void writeApicFrame(ByteArrayOutputStream out, byte[] image) throws Exception {
+        boolean png = image.length > 4 && (image[0] & 0xff) == 0x89 && image[1] == 'P' && image[2] == 'N' && image[3] == 'G';
+        String mime = png ? "image/png" : "image/jpeg";
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(0x00);
+        b.write(mime.getBytes(StandardCharsets.ISO_8859_1));
+        b.write(0x00);
+        b.write(0x03);
+        b.write(0x00);
+        b.write(image);
+        writeFrame(out, "APIC", b.toByteArray());
+    }
+
+    private void writeUsltFrame(ByteArrayOutputStream out, String lyric) throws Exception {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(0x01);
+        b.write("eng".getBytes(StandardCharsets.ISO_8859_1));
+        b.write(0x00);
+        b.write(0x00);
+        b.write(0xFF);
+        b.write(0xFE);
+        b.write(lyric.getBytes(StandardCharsets.UTF_16LE));
+        writeFrame(out, "USLT", b.toByteArray());
     }
 }

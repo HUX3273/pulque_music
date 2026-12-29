@@ -12,7 +12,6 @@ import { formatBytes, formatDateTime, formatEta, formatSpeed, safeError } from '
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import {
   QqCheckList,
-  QqDiamond,
   QqDownload,
   QqDownloadCircle,
   QqMore,
@@ -140,6 +139,19 @@ export function MobileDownloadsPage() {
     }
   }
 
+  const pauseAll = async () => {
+    if (starting || !activeTasks.length) return
+    setStarting(true)
+    try {
+      for (const task of activeTasks) {
+        await useDownloadsStore.getState().pause(task.id).catch(() => undefined)
+      }
+      toast.success(`已暂停 ${activeTasks.length} 个下载任务`)
+    } finally {
+      setStarting(false)
+    }
+  }
+
   const openHeaderMenu = (e: React.MouseEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
     openContextMenu({
@@ -183,42 +195,34 @@ export function MobileDownloadsPage() {
       <MobileQqHeader
         title="正在下载"
         right={
-          <button type="button" className="qq-dl-head-ring" onClick={openHeaderMenu} aria-label="下载选项">
-            <span>{tasks.length}</span>
+          <button type="button" className="qq-head-btn" onClick={openHeaderMenu} aria-label="下载管理">
+            <QqMore size={24} />
           </button>
         }
       />
 
-      <div className="qq-dl-banner">
-        <span className="qq-dl-banner-ic"><QqDiamond size={26} /></span>
-        <div className="qq-dl-banner-text">
-          <strong>下载完成自动保存到 Music/谱雀音乐</strong>
-          <span>支持后台下载与通知栏进度 · 已启用无损回退校验</span>
-        </div>
-        <button type="button" onClick={() => window.pulque.app.openPath(settings.downloadDir).catch(() => undefined)}>
-          打开目录
-        </button>
-      </div>
-
       <div className="qq-play-toolbar qq-dl-toolbar">
-        <button
-          type="button"
-          className="qq-play-all qq-dl-start"
-          disabled={!startCount || starting}
-          onClick={() => startAll().catch(() => undefined)}
-        >
-          <span><QqDownload size={20} /></span>
-          全部开始({startCount})
-        </button>
+        {startCount > 0 ? (
+          <button
+            type="button"
+            className="qq-play-all qq-dl-start"
+            disabled={starting}
+            onClick={() => (pausedTasks.length ? startAll() : pauseAll()).catch(() => undefined)}
+          >
+            <span>{pausedTasks.length ? <QqDownload size={20} /> : <QqPause size={20} />}</span>
+            {pausedTasks.length ? `全部开始(${pausedTasks.length})` : `全部暂停(${activeTasks.length})`}
+          </button>
+        ) : (
+          <div className="qq-dl-summary">已完成 {completedCount} 首</div>
+        )}
         <div className="qq-toolbar-icons">
           <button
             type="button"
-            className={showCompleted ? 'active' : ''}
+            className={`qq-dl-filter${showCompleted ? ' active' : ''}`}
             onClick={() => setShowCompleted((v) => !v)}
-            aria-label="显示已完成"
-            title={showCompleted ? '隐藏已完成任务' : '显示已完成任务'}
+            aria-label="显示或隐藏已完成任务"
           >
-            <QqCheckList size={24} />
+            {showCompleted ? '隐藏已完成' : '显示已完成'}
           </button>
         </div>
       </div>
@@ -248,10 +252,11 @@ export function MobileDownloadsPage() {
                     <span>{task.track.name}</span>
                     {hq && <em className="qq-mini-badge hq">HQ</em>}
                     {vip && <em className="qq-mini-badge vip">VIP</em>}
+                    {task.status === 'completed' && <em className="qq-mini-badge done">已完成</em>}
                   </div>
                   <div className="qq-dl-sub">
                     {isActive && task.status === 'downloading' && <QqPause size={13} />}
-                    {task.status === 'paused' && <QqPlay size={13} />}
+                    {(task.status === 'paused' || task.status === 'completed') && <QqPlay size={13} />}
                     <span>{statusText(task)}</span>
                   </div>
                   {(task.status === 'downloading' || task.status === 'processing') && (
