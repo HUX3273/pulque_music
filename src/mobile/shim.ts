@@ -18,7 +18,7 @@ async function readStore(ns: string): Promise<any> {
     const { value } = await Preferences.get({ key: `qiyin_${ns}` })
     const parsed = value ? JSON.parse(value) : null
     if (ns === 'settings') {
-      const merged = { downloadDir: 'Music/谱雀音乐', ...(parsed || {}) }
+      const merged = { downloadDir: 'Music/PQ音乐', ...(parsed || {}) }
       mobileApi.setEnabledSources(merged.enabledSources)
       mobileApi.setMusicFreeUrl(merged.musicFreeUrl)
       return merged
@@ -113,15 +113,15 @@ export function installMobileShim(): void {
         } catch {
           nativeInfo = null
         }
-        const version = String(nativeInfo?.version || '1.7.4')
-        const versionCode = Number(nativeInfo?.build || 0) || 19
+        const version = String(nativeInfo?.version || '1.7.5')
+        const versionCode = Number(nativeInfo?.build || 0) || 20
         return {
           version,
           versionCode,
           platform: 'android',
           paths: {
             userData: '应用私有存储',
-            downloads: 'Music/谱雀音乐',
+            downloads: 'Music/PQ音乐',
             music: 'Music',
             cache: '应用缓存'
           }
@@ -133,7 +133,7 @@ export function installMobileShim(): void {
       share: async (options: { title?: string; text?: string; dialogTitle?: string }) => {
         try {
           await Share.share({
-            title: options?.title || '谱雀音乐',
+            title: options?.title || 'PQ音乐',
             text: options?.text || '',
             dialogTitle: options?.dialogTitle || options?.title || '分享'
           })
@@ -151,7 +151,7 @@ export function installMobileShim(): void {
         if (path) PulqueNative.openFileByPath({ path }).catch(() => undefined)
       },
       openPath: async (path: string) => {
-        PulqueNative.openFolder({ path: path || 'Music/谱雀音乐' }).catch(() => undefined)
+        PulqueNative.openFolder({ path: path || 'Music/PQ音乐' }).catch(() => undefined)
         return ''
       },
       openDataDir: async () => undefined,
@@ -222,6 +222,7 @@ export function installMobileShim(): void {
         mobileApi.warmupMusicFree()
         return true
       },
+      musicFreeDiagnostics: () => mobileApi.musicFreeDiagnostics(),
       fetchJson: (url: string, init?: any, timeoutMs?: number) => mobileApi.fetchJson(url, init, timeoutMs),
       clearCache: () => {
         mobileApi.clearCache()
@@ -246,6 +247,13 @@ export function installMobileShim(): void {
       scan: (folders: string[], files: string[]) => mobileLocal.scan(folders, files),
       onProgress: (cb: any) => mobileLocal.onProgress(cb),
       addFolderDialog: () => mobileLocal.addFolderDialog(),
+      scanMediaFiles: async (paths: string[]) => {
+        try {
+          return await PulqueNative.scanMediaFiles({ paths: paths || [] })
+        } catch {
+          return { ok: false }
+        }
+      },
       addFilesDialog: () => mobileLocal.addFilesDialog(),
       requestAllFilesAccess: async () => {
         try {
@@ -325,7 +333,7 @@ export function installMobileShim(): void {
     },
     settings: {
       chooseDownloadDir: async () => null,
-      defaultDownloadDir: async () => 'Music/谱雀音乐'
+      defaultDownloadDir: async () => 'Music/PQ音乐'
     },
     sync: {
       status: () => mobileSync.status(),
@@ -348,7 +356,7 @@ export function installMobileShim(): void {
             encoding: Encoding.UTF8
           })
           const { uri } = await Filesystem.getUri({ path: fileName, directory: Directory.Cache })
-          await Share.share({ title: '谱雀音乐备份', text: '谱雀音乐数据备份', files: [uri], dialogTitle: '导出谱雀音乐备份' })
+          await Share.share({ title: 'PQ音乐备份', text: 'PQ音乐数据备份', files: [uri], dialogTitle: '导出PQ音乐备份' })
           return { ok: true, path: uri }
         } catch (err: any) {
           return { ok: false, error: String(err?.message || err) }

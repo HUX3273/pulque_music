@@ -217,6 +217,33 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    let localRefreshTimer: ReturnType<typeof setTimeout> | null = null
+    const completedHandled = new Set<string>()
+    const refreshLocalLibrary = (paths: string[] = []) => {
+      if (localRefreshTimer) clearTimeout(localRefreshTimer)
+      localRefreshTimer = setTimeout(async () => {
+        localRefreshTimer = null
+        try {
+          const mobile = isMobileApp()
+          if (mobile && paths.length) {
+            const scanMedia = (window.pulque.local as any).scanMediaFiles
+            if (typeof scanMedia === 'function') await scanMedia(paths).catch(() => undefined)
+          }
+          const lib = useLibraryStore.getState()
+          const folders = mobile
+            ? lib.localFolders
+            : Array.from(
+                new Set(
+                  [useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]
+                )
+              )
+          const res = await window.pulque.local.scan(folders, mobile ? [] : lib.localFiles)
+          useLibraryStore.getState().setLocalTracks(res.tracks, Date.now())
+        } catch {
+          // 下载完成后刷新本地曲库失败不打断播放
+        }
+      }, 1200)
+    }
     const offChanged = window.pulque.downloads.onChanged((tasks) => {
       useDownloadsStore.getState().setTasks(tasks)
       const lib = useLibraryStore.getState()
@@ -225,12 +252,21 @@ export default function App() {
         if (resolved && (resolved.source !== task.track.source || resolved.id !== task.track.id)) {
           lib.replaceTrack(task.track, resolved)
         }
+        if (task.status === 'completed' && !completedHandled.has(task.id)) {
+          completedHandled.add(task.id)
+          refreshLocalLibrary(task.filePath ? [task.filePath] : [])
+        }
       }
     })
     const offCompleted = window.pulque.downloads.onCompleted((task) => {
       toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
+      if (!completedHandled.has(task.id)) {
+        completedHandled.add(task.id)
+        refreshLocalLibrary(task.filePath ? [task.filePath] : [])
+      }
     })
     return () => {
+      if (localRefreshTimer) clearTimeout(localRefreshTimer)
       offChanged()
       offCompleted()
     }
@@ -273,8 +309,8 @@ export default function App() {
       })
       .catch(() => undefined)
     document.title = currentTrack
-      ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · 谱雀音乐`
-      : '谱雀音乐'
+      ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · PQ音乐`
+      : 'PQ音乐'
     if ('mediaSession' in navigator) {
       try {
         if (currentTrack) {
@@ -341,7 +377,7 @@ export default function App() {
       } else if (action === 'next') {
         p.next().catch(() => undefined)
       } else if (action === 'prev') {
-        p.prev().catch(() => undefined)
+        p.prev(true).catch(() => undefined)
       } else if (action === 'stop') {
         p.stop()
       } else if (action === 'seek') {
@@ -408,7 +444,7 @@ export default function App() {
       visible: desktopLyricVisible,
       locked: desktopLyricLocked,
       playing: isPlaying,
-      current: currentTrack ? lyricWindow.current || currentTrack.name : '谱雀音乐 · 让每一首歌都有归处',
+      current: currentTrack ? lyricWindow.current || currentTrack.name : 'PQ音乐 · 让每一首歌都有归处',
       next: currentTrack ? lyricWindow.next || '' : '在搜索页找到喜欢的歌，点击播放',
       translation: lyricWindow.translation || '',
       fontSize: settings.desktopLyricFontSize,

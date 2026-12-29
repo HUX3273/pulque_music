@@ -51,7 +51,7 @@ public class PlaybackService extends Service {
     }
 
     private MediaSession mediaSession;
-    private String title = "谱雀";
+    private String title = "PQ音乐";
     private String artist = "";
     private String album = "";
     private String coverUrl = "";
@@ -131,7 +131,7 @@ public class PlaybackService extends Service {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
                 NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "播放控制", NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("谱雀后台播放与通知栏控制");
+                channel.setDescription("PQ音乐后台播放与通知栏控制");
                 channel.setShowBadge(false);
                 nm.createNotificationChannel(channel);
             }
@@ -291,7 +291,7 @@ public class PlaybackService extends Service {
             return START_STICKY;
         }
         if (ACTION_UPDATE.equals(action) && intent != null) {
-            title = intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "谱雀";
+            title = intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "PQ音乐";
             artist = intent.getStringExtra("artist") != null ? intent.getStringExtra("artist") : "";
             album = intent.getStringExtra("album") != null ? intent.getStringExtra("album") : "";
             String newCover = intent.getStringExtra("cover");

@@ -44,4 +44,17 @@ describe('曲库收藏与歌单查重', () => {
     expect(added).toBe(0)
     expect(store.getState().playlists[0].tracks).toHaveLength(1)
   })
+
+  it('同一首歌的网易云与无损源收藏会去重，取消时跨源一起移除', () => {
+    const ne = track({ id: '1001', source: 'netease', name: '晴天', artist: ['周杰伦'], duration: 269000, album: '叶惠美' })
+    const flac = track({ id: 'flac-1001', source: 'flac', name: '晴天', artist: ['周杰伦'], duration: 270000, album: '叶惠美' })
+    store.getState().hydrate({ favorites: [ne, flac], playlists: [], history: [] })
+    expect(store.getState().favorites).toHaveLength(1)
+    const removed = store.getState().toggleFavorite(flac)
+    expect(removed).toBe(false)
+    expect(store.getState().favorites).toHaveLength(0)
+    const meta = store.getState().syncMeta?.favoriteMeta || {}
+    const tomb = Object.values(meta).find((m) => m.removedAt && m.track)
+    expect(tomb?.track?.name).toBe('晴天')
+  })
 })

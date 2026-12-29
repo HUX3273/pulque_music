@@ -336,7 +336,7 @@ export function MobileLibraryPage() {
 
   const quickStats = [
     { key: 'fav', label: `收藏 ${favorites.length}`, render: () => <QqHeart size={25} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
-    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqFolder size={25} />, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
+    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqFolder size={25} />, onClick: () => navigate({ name: 'local' }), dot: false },
     { key: 'playlists', label: `歌单 ${playlists.length}`, render: () => <QqQueue size={25} />, onClick: () => navigate({ name: 'playlists' }), dot: false },
     { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
   ]
@@ -396,7 +396,7 @@ export function MobileLibraryPage() {
           </div>
           <div className="qq-member-row">
             <div className="qq-member-left">
-              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录谱雀音乐云账号 ›'}</div>
+              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录PQ音乐云账号 ›'}</div>
               <div className="qq-member-sub">
                 {status?.configured ? `歌单、收藏与设置跨设备同步 · ${lastSyncText}` : '跨设备同步歌单、收藏与设置'}
                 <button

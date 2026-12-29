@@ -111,7 +111,7 @@ export function PlayerBar() {
             </>
           ) : (
             <>
-              <div className="player-title placeholder">谱雀音乐 · 让每一首歌都有归处</div>
+              <div className="player-title placeholder">PQ音乐 · 让每一首歌都有归处</div>
               <div className="player-artist">
                 <span>选择一首歌开始播放</span>
               </div>

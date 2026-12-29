@@ -10,6 +10,7 @@ import {
   ListPlus,
   ListX,
   MessageCircle,
+  MicVocal,
   Play,
   Search,
   Trash2,
@@ -88,6 +89,12 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
     label: '添加到歌单',
     icon: <FolderPlus size={16} />,
     onClick: () => app.openAddToPlaylist([track])
+  })
+  items.push({
+    id: 'lyric-match',
+    label: '换歌词 / 匹配歌词',
+    icon: <MicVocal size={16} />,
+    onClick: () => app.openLyricMatch(track)
   })
   items.push({ separator: true })
 

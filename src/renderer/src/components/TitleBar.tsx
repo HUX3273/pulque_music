@@ -31,7 +31,7 @@ export function TitleBar() {
     <header className="titlebar">
       <div className="titlebar-brand">
         <Logo size={24} />
-        <span className="brand-name">谱雀音乐</span>
+        <span className="brand-name">PQ音乐</span>
         <span className="brand-sub">QIYIN MUSIC</span>
       </div>
       <div className="titlebar-nav no-drag">

@@ -406,28 +406,20 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
 export function isSameTrack(a: Track, b: Track): boolean {
   if (!a || !b) return false
   if (a.source === b.source && a.id === b.id) return true
-  if (a.source === 'local' && b.source === 'local') return localSyncId(a) === localSyncId(b)
-  if (a.source === 'local' || b.source === 'local') {
-    const local = a.source === 'local' ? a : b
-    const online = a.source === 'local' ? b : a
-    if (local.online && local.online.source === online.source && String(local.online.id) === String(online.id)) return true
-    if (online.online && online.online.source === local.source && String(online.online.id) === String(local.id)) return true
-    const ln = normalizeText(local.name)
-    const on = normalizeText(online.name)
-    if (!ln || !on) return false
-    if (ln !== on) return false
-    const la = (local.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手')
-    const oa = (online.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手')
-    const artistMatch =
-      !la.length || !oa.length || la.some((x) => oa.some((y) => x === y || x.includes(y) || y.includes(x)))
-    if (!artistMatch) return false
-    if (local.duration && online.duration) {
-      const diff = Math.abs(local.duration - online.duration)
-      if (diff > 10000) return false
-    }
-    return true
+  if (a.online && a.online.source === b.source && String(a.online.id) === String(b.id)) return true
+  if (b.online && b.online.source === a.source && String(b.online.id) === String(a.id)) return true
+  if (a.source === 'local' && b.source === 'local' && a.fileName && b.fileName) {
+    if (a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
   }
-  return false
+  const an = normalizeText(a.name)
+  const bn = normalizeText(b.name)
+  if (!an || !bn || an !== bn) return false
+  const la = (a.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手' && x !== 'unknown' && x !== '<unknown>')
+  const lb = (b.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手' && x !== 'unknown' && x !== '<unknown>')
+  const artistMatch = !la.length || !lb.length || la.some((x) => lb.some((y) => x === y || x.includes(y) || y.includes(x)))
+  if (!artistMatch) return false
+  if (a.duration && b.duration && Math.abs(a.duration - b.duration) > 10000) return false
+  return true
 }
 
 export function findFavoriteMatch(favorites: Track[], track: Track | null | undefined): Track | null {
@@ -496,4 +488,22 @@ export function isFavoriteInLookup(lookup: FavoriteLookup, track: Track | null |
   const candidates = lookup.byName.get(nameKey)
   if (!candidates || !candidates.length) return false
   return candidates.some((fav) => isSameTrack(fav, track))
+}
+
+export function favoriteTrackSnapshot(track: Track): Track {
+  return {
+    id: track.id,
+    name: track.name,
+    artist: [...(track.artist || [])],
+    album: track.album || '',
+    duration: track.duration || 0,
+    source: track.source,
+    fileName: track.fileName,
+    online: track.online ? { ...track.online } : undefined
+  }
+}
+
+export function isSameFavoriteLoose(a: Track | null | undefined, b: Track | null | undefined): boolean {
+  if (!a || !b) return false
+  return isSameTrack(a, b)
 }

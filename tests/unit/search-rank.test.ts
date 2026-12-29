@@ -51,4 +51,15 @@ describe('搜索意图与智能排序', () => {
     ]
     expect(rankTracks(tracks, '晴天 钢琴版')[0].id).toBe('piano')
   })
+
+  it('繁体歌手名可按简体查询命中，且 Joox 原唱在网易云翻唱缺原唱时靠前', () => {
+    const tracks = [
+      track({ id: 'ne-cover', name: '晴天', artist: ['Lucky小爱'], album: '晴天', source: 'netease', popularity: 1 }),
+      track({ id: 'joox-orig', name: '晴天', artist: ['周杰倫'], album: '葉惠美', source: 'joox', popularity: 1 })
+    ]
+    const ranked = rankTracks(tracks, '晴天 周杰伦', { sourceBonus: { musicfree: 8, joox: 6 } })
+    expect(ranked[0].id).toBe('joox-orig')
+    const rankedSimple = rankTracks(tracks, '晴天', { sourceBonus: { musicfree: 8, joox: 6 } })
+    expect(rankedSimple[0].id).toBe('joox-orig')
+  })
 })

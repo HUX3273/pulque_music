@@ -91,7 +91,7 @@ export function MobilePlaylistPage({ id, title, cover }: { id: string; kind?: 'o
             <div className="qq-mpl-info">
               <h1>{data.name}</h1>
               <div className="qq-mpl-meta">
-                <span>{data.creator || '谱雀音乐精选'}</span>
+                <span>{data.creator || 'PQ音乐精选'}</span>
                 <span>{formatCount(data.playCount)} 次播放</span>
                 <span>{tracks.length} 首</span>
               </div>

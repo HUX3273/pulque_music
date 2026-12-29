@@ -94,7 +94,7 @@ let lyricState: DesktopLyricPayload = {
   visible: false,
   locked: false,
   playing: false,
-  current: '谱雀音乐 · 让每一首歌都有归处',
+  current: 'PQ音乐 · 让每一首歌都有归处',
   next: '在搜索页找到喜欢的歌，点击播放',
   translation: '',
   fontSize: 34,
@@ -105,7 +105,7 @@ let lyricState: DesktopLyricPayload = {
 
 function defaultSettings(): Settings {
   return {
-    downloadDir: path.join(app.getPath('music'), '谱雀音乐'),
+    downloadDir: path.join(app.getPath('music'), 'PQ音乐'),
     defaultQuality: 320,
     playQuality: 320,
     downloadConcurrency: 2,
@@ -239,7 +239,7 @@ function createMainWindow(): void {
     frame: false,
     show: false,
     backgroundColor: '#0a0d12',
-    title: '谱雀音乐',
+    title: 'PQ音乐',
     icon: appIconPath(),
     webPreferences: {
       preload: preloadPath(),
@@ -501,14 +501,14 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '退出谱雀音乐',
+      label: '退出PQ音乐',
       click: () => quitApp()
     }
   ])
   tray.setContextMenu(menu)
   const tip = playerSync.trackName
-    ? `谱雀音乐 · ${playerSync.trackName}${playerSync.artist ? ` - ${playerSync.artist}` : ''}`
-    : '谱雀音乐 · 让每一首歌都有归处'
+    ? `PQ音乐 · ${playerSync.trackName}${playerSync.artist ? ` - ${playerSync.artist}` : ''}`
+    : 'PQ音乐 · 让每一首歌都有归处'
   tray.setToolTip(tip)
 }
 
@@ -926,7 +926,7 @@ function registerIpc(): void {
   ipcMain.handle('backup:export', async (_event, data: BackupData) => {
     const stamp = new Date().toISOString().slice(0, 10)
     const res = await saveDialog({
-      title: '导出谱雀音乐备份',
+      title: '导出PQ音乐备份',
       defaultPath: path.join(app.getPath('documents'), `pulque-backup-${stamp}.json`),
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
     })
@@ -936,7 +936,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('backup:import', async () => {
     const res = await openDialog({
-      title: '导入谱雀音乐备份',
+      title: '导入PQ音乐备份',
       properties: ['openFile'],
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
     })

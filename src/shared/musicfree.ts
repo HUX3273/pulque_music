@@ -416,6 +416,20 @@ export class MusicFreeService {
   }
 
   private storage?: MusicFreeStorage
+  private searchCache = new Map<string, { expiresAt: number; tracks: Track[] }>()
+  private searchInflight = new Map<string, Promise<Track[]>>()
+  private lastSearchErrors: Record<string, string> = {}
+  private pluginDebug: Record<string, string> = {}
+
+  getDiagnostics(): Record<string, any> {
+    return {
+      errors: { ...this.lastSearchErrors },
+      pluginDebug: { ...this.pluginDebug },
+      loadingPlugins: [...this.loadingPlugins.keys()],
+      platforms: (this.index || []).map((p) => p.platform),
+      plugins: [...this.plugins.keys()]
+    }
+  }
 
   setIndexUrl(url: string): void {
     const next = (url || MUSICFREE_INDEX_URL).trim()
@@ -424,7 +438,16 @@ export class MusicFreeService {
       this.index = null
       this.plugins.clear()
       this.mediaCache.clear()
+      this.searchCache.clear()
+      this.searchInflight.clear()
     }
+  }
+
+  private mergeWithBuiltin(list: MusicFreePluginInfo[]): MusicFreePluginInfo[] {
+    const builtin = MUSICFREE_BUILTIN_INDEX as MusicFreePluginInfo[]
+    const seen = new Set(builtin.map((p) => p.platform))
+    const extra = (Array.isArray(list) ? list : []).filter((p) => p && p.platform && !seen.has(p.platform))
+    return [...builtin, ...extra]
   }
 
   async loadIndex(force = false): Promise<MusicFreePluginInfo[]> {
@@ -440,7 +463,7 @@ export class MusicFreeService {
       } catch {
         cached = null
       }
-      this.index = cached || (MUSICFREE_BUILTIN_INDEX as MusicFreePluginInfo[])
+      this.index = this.mergeWithBuiltin(cached || [])
       this.refreshIndex().catch(() => undefined)
       return this.index
     }
@@ -502,8 +525,9 @@ export class MusicFreeService {
             if (Array.isArray(list) && list.length) {
               if (!settled) {
                 settled = true
-                this.index = list
-                resolve(list)
+                const merged = this.mergeWithBuiltin(list)
+                this.index = merged
+                resolve(merged)
               }
               return
             }
@@ -513,7 +537,7 @@ export class MusicFreeService {
         }
         if (!settled) {
           settled = true
-          this.index = MUSICFREE_BUILTIN_INDEX as MusicFreePluginInfo[]
+          this.index = this.mergeWithBuiltin([])
           resolve(this.index)
         }
       }
@@ -523,13 +547,14 @@ export class MusicFreeService {
             if (settled) return
             if (filtered.length) {
               settled = true
-              this.index = filtered
+              const merged = this.mergeWithBuiltin(filtered)
+              this.index = merged
               try {
-                await this.storage?.set('mf:index', JSON.stringify(filtered))
+                await this.storage?.set('mf:index', JSON.stringify(merged))
               } catch {
                 // ignore storage errors
               }
-              resolve(filtered)
+              resolve(merged)
               return
             }
             pendingCount -= 1
@@ -585,9 +610,13 @@ export class MusicFreeService {
         { env: {}, version: '', platform: 'browser', nextTick: (cb: () => void) => setTimeout(cb, 0) }
       )
       const api = module.exports?.default || module.exports
-      if (!api || typeof api.search !== 'function') return null
+      if (!api || typeof api.search !== 'function') {
+        this.pluginDebug[info.platform] = 'no-api'
+        return null
+      }
       return { ...info, api }
-    } catch {
+    } catch (err: any) {
+      this.pluginDebug[info.platform] = `build:${String(err?.message || err)}`
       return null
     }
   }
@@ -635,8 +664,16 @@ export class MusicFreeService {
       const info = list.find((p) => p.platform === platform) || MUSICFREE_BUILTIN_INDEX.find((p) => p.platform === platform)
       if (info) {
         const built = this.buildPlugin(info as MusicFreePluginInfo, builtinCode)
-        if (built) return built
+        if (built) {
+          this.pluginDebug[platform] = 'builtin-ok'
+          return built
+        }
+        this.pluginDebug[platform] = this.pluginDebug[platform] || 'builtin-null'
+      } else {
+        this.pluginDebug[platform] = 'no-info'
       }
+    } else {
+      this.pluginDebug[platform] = 'no-builtin-code'
     }
     const list = await this.loadIndex().catch(() => [] as MusicFreePluginInfo[])
     const info = list.find((p) => p.platform === platform)
@@ -678,26 +715,94 @@ export class MusicFreeService {
   async search(keyword: string, limit = 24, platforms?: string[]): Promise<Track[]> {
     const q = (keyword || '').trim()
     if (!q) return []
+    const key = `${normalize(q)}|${platforms && platforms.length ? [...platforms].sort().join(',') : '*'}`
+    const cached = this.searchCache.get(key)
+    if (cached && cached.expiresAt > Date.now()) return cached.tracks.slice(0, limit)
+    const running = this.searchInflight.get(key)
+    if (running) return (await running).slice(0, limit)
+    const task = this.runSearch(q, platforms)
+    this.searchInflight.set(key, task)
+    try {
+      const tracks = await task
+      if (tracks.length) {
+        this.searchCache.set(key, { expiresAt: Date.now() + 30_000, tracks })
+        if (this.searchCache.size > 40) {
+          const first = this.searchCache.keys().next().value
+          if (first) this.searchCache.delete(first)
+        }
+      }
+      return tracks.slice(0, limit)
+    } finally {
+      if (this.searchInflight.get(key) === task) this.searchInflight.delete(key)
+    }
+  }
+
+  private async runSearch(q: string, platforms?: string[]): Promise<Track[]> {
+    this.lastSearchErrors = {}
     const list = await this.loadIndex()
     const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
-    const runPlatforms = async (): Promise<{ results: Track[][]; timedOut: boolean }> => {
-      let timedOut = false
-      const results = await Promise.all(
-        targets.map(async (info) => {
-          const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 9000, null)
-          if (!plugin) {
-            timedOut = true
-            return [] as Track[]
-          }
-          const res: any = await withTimeout(
-            Promise.resolve()
-              .then(() => plugin.api.search(q, 1, 'music'))
-              .catch(() => null),
-            6500,
+    if (!targets.length) return []
+    const collected: Track[][] = targets.map(() => [])
+    const mergedResults = await new Promise<Track[][]>((resolve) => {
+      let settled = false
+      let pending = targets.length
+      let extended = false
+      let graceTimer: ReturnType<typeof setTimeout> | null = null
+      const finish = () => {
+        if (settled) return
+        settled = true
+        if (graceTimer) clearTimeout(graceTimer)
+        resolve(collected)
+      }
+      const check = () => {
+        if (settled) return
+        if (pending <= 0) {
+          finish()
+          return
+        }
+        if (extended && collected.some((list) => list.length > 0) && !graceTimer) {
+          graceTimer = setTimeout(finish, 250)
+        }
+      }
+      setTimeout(() => {
+        if (settled) return
+        if (collected.some((list) => list.length > 0)) {
+          finish()
+          return
+        }
+        extended = true
+        setTimeout(finish, 6500)
+      }, 6500)
+      targets.forEach((info, index) => {
+        const run = async (): Promise<Track[]> => {
+          const plugin = await withTimeout(
+            this.getPlugin(info.platform).catch((err) => {
+              this.lastSearchErrors[info.platform] = `load:${String(err?.message || err)}`
+              return null
+            }),
+            4000,
             null
           )
-          if (res === null) timedOut = true
-          const items: any[] = Array.isArray(res?.data) ? res.data : []
+          if (!plugin) {
+            if (!this.lastSearchErrors[info.platform]) this.lastSearchErrors[info.platform] = 'plugin-null'
+            return []
+          }
+          let res: any = null
+          try {
+            res = await withTimeout(Promise.resolve().then(() => plugin.api.search(q, 1, 'music')), 11000, null)
+          } catch (err: any) {
+            this.lastSearchErrors[info.platform] = `search:${String(err?.message || err)}`
+            return []
+          }
+          if (res === null) {
+            this.lastSearchErrors[info.platform] = 'search-timeout'
+            return []
+          }
+          if (!Array.isArray(res?.data)) {
+            this.lastSearchErrors[info.platform] = `no-data:${JSON.stringify(res).slice(0, 100)}`
+            return []
+          }
+          const items: any[] = res.data
           const out: Track[] = []
           for (const item of items) {
             if (!item || item.id === undefined || item.id === null) continue
@@ -722,15 +827,21 @@ export class MusicFreeService {
             })
           }
           return out
-        })
-      )
-      return { results, timedOut }
-    }
-    let { results, timedOut } = await runPlatforms()
-    if (timedOut && results.every((r) => r.length === 0)) {
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      ;({ results } = await runPlatforms())
-    }
+        }
+        run()
+          .then((out) => {
+            collected[index] = out
+            pending--
+            check()
+          })
+          .catch(() => {
+            pending--
+            check()
+          })
+      })
+      setTimeout(finish, 13000)
+    })
+    const results = mergedResults
     const hitCounts = new Map<string, number>()
     for (const listTracks of results) {
       const platformKeys = new Set<string>()
@@ -755,7 +866,7 @@ export class MusicFreeService {
       const key = `${track.source}:${track.id}`
       if (!sourceOrder.has(key)) sourceOrder.set(key, index)
     })
-    return rankTracks(merged, q, { sourceOrder }).slice(0, limit)
+    return rankTracks(merged, q, { sourceOrder })
   }
 
   private rawItem(track: Track): any {

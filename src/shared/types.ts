@@ -266,10 +266,16 @@ export interface HistoryEntry {
   playCount: number;
 }
 
+export interface FavoriteMetaEntry {
+  addedAt: number;
+  removedAt?: number;
+  track?: Track;
+}
+
 export interface SyncMeta {
   settingsUpdatedAt?: number;
   deletedPlaylists?: Record<string, number>;
-  favoriteMeta?: Record<string, { addedAt: number; removedAt?: number }>;
+  favoriteMeta?: Record<string, FavoriteMetaEntry>;
   historyClearedAt?: number;
 }
 
@@ -388,7 +394,7 @@ export interface SyncStatus {
 
 export interface SyncTombstones {
   deletedPlaylists: Record<string, number>;
-  favoriteMeta: Record<string, { addedAt: number; removedAt?: number }>;
+  favoriteMeta: Record<string, FavoriteMetaEntry>;
   historyClearedAt?: number;
 }
 

@@ -1,3 +1,4 @@
+import { toSimplified } from '@shared/tradSimp'
 import type { MusicSource, Track } from '@shared/types'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
@@ -104,7 +105,7 @@ export function sourceLabel(source: MusicSource): string {
 }
 
 export function normalizeText(input: string): string {
-  return (input || '')
+  return toSimplified(input || '')
     .toLowerCase()
     .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
 }

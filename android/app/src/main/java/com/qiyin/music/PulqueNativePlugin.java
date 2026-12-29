@@ -1,5 +1,6 @@
 package com.qiyin.music;
 
+import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
@@ -16,6 +17,8 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.util.Base64;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -24,6 +27,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
@@ -31,6 +35,7 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONObject;
@@ -42,7 +47,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -56,7 +63,7 @@ public class PulqueNativePlugin extends Plugin {
 
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-    private static final String MUSIC_SUBDIR = "谱雀音乐";
+    private static final String MUSIC_SUBDIR = "PQ音乐";
     private BroadcastReceiver playbackReceiver;
 
     @Override
@@ -132,7 +139,7 @@ public class PulqueNativePlugin extends Plugin {
             DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
-            request.setDescription("谱雀音乐下载");
+            request.setDescription("PQ音乐下载");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, MUSIC_SUBDIR + "/" + fileName);
             request.setAllowedOverMetered(true);
@@ -410,6 +417,127 @@ public class PulqueNativePlugin extends Plugin {
         }
     }
 
+    private String folderDocId(String uriStr) {
+        try {
+            Uri uri = Uri.parse(uriStr);
+            String seg = uri.getLastPathSegment();
+            return seg == null ? "" : seg;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String folderPrefix(String uriStr) {
+        String docId = folderDocId(uriStr);
+        if (docId.isEmpty()) return "";
+        int colon = docId.indexOf(':');
+        String volume = colon >= 0 ? docId.substring(0, colon) : "";
+        String rel = colon >= 0 ? docId.substring(colon + 1) : docId;
+        String base;
+        if (volume.isEmpty() || volume.equalsIgnoreCase("primary")) base = "/storage/emulated/0/";
+        else base = "/storage/" + volume + "/";
+        rel = rel.replaceAll("^/+", "");
+        String prefix = base + rel;
+        if (!prefix.endsWith("/")) prefix += "/";
+        return prefix.toLowerCase();
+    }
+
+    private String folderDisplayName(String uriStr) {
+        String docId = folderDocId(uriStr);
+        if (docId.isEmpty()) return "已选文件夹";
+        int colon = docId.indexOf(':');
+        String rel = colon >= 0 ? docId.substring(colon + 1) : docId;
+        rel = rel.replaceAll("^/+", "").replaceAll("/+$", "");
+        if (rel.isEmpty()) return "存储根目录";
+        String[] parts = rel.split("/");
+        return parts[parts.length - 1];
+    }
+
+    @PluginMethod
+    public void pickFolder(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(call, intent, "pickFolderResult");
+        } catch (Exception e) {
+            call.reject("无法打开文件夹选择器：" + e.getMessage());
+        }
+    }
+
+    @ActivityCallback
+    private void pickFolderResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        try {
+            if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                JSObject ret = new JSObject();
+                ret.put("cancelled", true);
+                call.resolve(ret);
+                return;
+            }
+            Uri uri = result.getData().getData();
+            try {
+                getContext().getContentResolver().takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+            } catch (Exception ignored) {
+            }
+            JSObject ret = new JSObject();
+            ret.put("uri", uri.toString());
+            ret.put("name", folderDisplayName(uri.toString()));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("选择文件夹失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void scanMediaFiles(PluginCall call) {
+        try {
+            JSArray arr = call.getArray("paths");
+            List<String> list = new ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String path = arr.optString(i, "");
+                    if (path != null && !path.isEmpty()) list.add(path);
+                }
+            }
+            if (list.isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+                return;
+            }
+            final int[] remaining = new int[]{list.size()};
+            final boolean[] done = new boolean[]{false};
+            final JSObject ret = new JSObject();
+            ret.put("ok", true);
+            Runnable finish = () -> {
+                synchronized (done) {
+                    if (done[0]) return;
+                    done[0] = true;
+                }
+                call.resolve(ret);
+            };
+            MediaScannerConnection.scanFile(
+                    getContext(),
+                    list.toArray(new String[0]),
+                    null,
+                    (path, uri) -> {
+                        synchronized (done) {
+                            remaining[0]--;
+                            if (remaining[0] <= 0) finish.run();
+                        }
+                    }
+            );
+            new Handler(Looper.getMainLooper()).postDelayed(finish, 2500);
+        } catch (Exception e) {
+            call.reject("刷新媒体库失败：" + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void scanAudio(PluginCall call) {
         JSArray items = new JSArray();
@@ -428,6 +556,20 @@ public class PulqueNativePlugin extends Plugin {
                     MediaStore.Audio.Media.DATE_ADDED,
                     MediaStore.Audio.Media.MIME_TYPE
             };
+            List<String> folderPrefixes = new ArrayList<>();
+            try {
+                JSArray folders = call.getArray("folders");
+                if (folders != null) {
+                    for (int i = 0; i < folders.length(); i++) {
+                        String uriStr = folders.optString(i, "");
+                        if (uriStr != null && !uriStr.isEmpty()) {
+                            String prefix = folderPrefix(uriStr);
+                            if (!prefix.isEmpty()) folderPrefixes.add(prefix);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
             String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " > 3000";
             cursor = getContext().getContentResolver().query(collection, projection, selection, null, MediaStore.Audio.Media.DATE_ADDED + " DESC");
             File coverDir = new File(getContext().getCacheDir(), "local-covers");
@@ -446,6 +588,17 @@ public class PulqueNativePlugin extends Plugin {
                     long dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED));
                     String mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE));
                     if (path == null || path.isEmpty()) continue;
+                    if (!folderPrefixes.isEmpty()) {
+                        String lowerPath = path.toLowerCase();
+                        boolean inSelectedFolder = false;
+                        for (String prefix : folderPrefixes) {
+                            if (lowerPath.startsWith(prefix)) {
+                                inSelectedFolder = true;
+                                break;
+                            }
+                        }
+                        if (!inSelectedFolder) continue;
+                    }
                     boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>");
                     if (album == null || album.equals("<unknown>")) album = "未知专辑";
                     String cleanTitle = title == null ? "" : title.trim();
@@ -676,7 +829,7 @@ public class PulqueNativePlugin extends Plugin {
                 Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
                 settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(settings);
-                call.reject("请先允许谱雀安装未知应用，然后返回重试");
+                call.reject("请先允许PQ音乐安装未知应用，然后返回重试");
                 return;
             }
             Uri uri = uriForFile(path);
@@ -721,7 +874,7 @@ public class PulqueNativePlugin extends Plugin {
         try {
             Intent intent = new Intent(getContext(), PlaybackService.class);
             intent.setAction(PlaybackService.ACTION_UPDATE);
-            intent.putExtra("title", call.getString("title", "谱雀"));
+            intent.putExtra("title", call.getString("title", "PQ音乐"));
             intent.putExtra("artist", call.getString("artist", ""));
             intent.putExtra("album", call.getString("album", ""));
             intent.putExtra("cover", call.getString("cover", ""));
@@ -988,7 +1141,7 @@ public class PulqueNativePlugin extends Plugin {
             ContentValues values = new ContentValues();
             values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
             values.put(MediaStore.Images.Media.MIME_TYPE, mime);
-            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/谱雀音乐");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PQ音乐");
             values.put(MediaStore.Images.Media.IS_PENDING, 1);
             Uri uri = getContext().getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
             if (uri == null) throw new Exception("无法创建相册文件");
@@ -1000,9 +1153,9 @@ public class PulqueNativePlugin extends Plugin {
             values.clear();
             values.put(MediaStore.Images.Media.IS_PENDING, 0);
             getContext().getContentResolver().update(uri, values, null, null);
-            return Environment.DIRECTORY_PICTURES + "/谱雀/" + fileName;
+            return Environment.DIRECTORY_PICTURES + "/PQ音乐/" + fileName;
         }
-        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "谱雀");
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "PQ音乐");
         if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建相册目录");
         File out = new File(dir, fileName);
         FileOutputStream fos = new FileOutputStream(out);

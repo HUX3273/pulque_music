@@ -1,9 +1,11 @@
 import type { Track } from './types'
+import { toSimplified } from './tradSimp'
 
 export type SearchIntent = 'song' | 'artist' | 'album' | 'mixed'
 
 export interface RankOptions {
   sourceOrder?: Map<string, number>
+  sourceBonus?: Record<string, number>
 }
 
 const VERSION_WORDS =
@@ -14,7 +16,7 @@ const BRACKET_RE = /[\(（\[【][^\)）\]】]*[\)）\]】]/g
 const PUNCT_RE = /[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～&+]/g
 
 export function normalizeSearchText(input: unknown): string {
-  return String(input || '')
+  return toSimplified(String(input || ''))
     .toLowerCase()
     .replace(PUNCT_RE, '')
 }
@@ -233,7 +235,9 @@ export function scoreTrack(
   if (combinedMatch > 0) {
     score += combinedMatch + coverage * 8
   } else {
-    score += titleScore * weights.title + artistScore * weights.artist + albumScore * weights.album + coverage * 26
+    const exactTitle = titleScore >= 100
+    const albumPart = exactTitle && intent !== 'album' ? 0 : albumScore * weights.album
+    score += titleScore * weights.title + artistScore * weights.artist + albumPart + coverage * 26
   }
 
   const titleRaw = String(track.name || '')
@@ -250,6 +254,8 @@ export function scoreTrack(
   if (track.popularity && track.popularity > 1) score += Math.min(24, (track.popularity - 1) * 10)
   const sourceRank = options.sourceOrder?.get(`${track.source}:${track.id}`)
   if (sourceRank !== undefined) score += Math.max(0, 9 - sourceRank * 0.45)
+  const sourceBonus = options.sourceBonus?.[track.source]
+  if (sourceBonus) score += sourceBonus
 
   return score
 }

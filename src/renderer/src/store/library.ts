@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { uid } from '@/lib/utils'
-import { dedupeSameTracks, favoriteKey, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
+import { dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
 
 interface LibraryState extends LibraryData {
   hydrated: boolean
@@ -122,11 +122,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (exists) {
       for (const matched of matchedList) {
         const key = favoriteKey(matched)
-        favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+        favoriteMeta[key] = {
+          addedAt: favoriteMeta[key]?.addedAt || 0,
+          removedAt: now,
+          track: favoriteTrackSnapshot(matched)
+        }
       }
     } else {
       const key = favoriteKey(track)
-      favoriteMeta[key] = { addedAt: now }
+      favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
     }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
@@ -142,7 +146,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     for (const item of removed) {
       const key = favoriteKey(item)
-      favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+      favoriteMeta[key] = {
+        addedAt: favoriteMeta[key]?.addedAt || 0,
+        removedAt: now,
+        track: favoriteTrackSnapshot(item)
+      }
     }
     const favorites = current.filter((fav) => !tracks.some((track) => isSameTrack(fav, track)))
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
@@ -384,7 +392,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     for (const fav of removedFavorites) {
       const key = favoriteKey(fav)
-      favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+      favoriteMeta[key] = {
+        addedAt: favoriteMeta[key]?.addedAt || 0,
+        removedAt: now,
+        track: favoriteTrackSnapshot(fav)
+      }
     }
     const playlists = state.playlists.map((p) => {
       const removed = p.tracks.filter(matches)

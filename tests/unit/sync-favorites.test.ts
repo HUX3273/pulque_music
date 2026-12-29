@@ -132,4 +132,50 @@ describe('收藏取消的云同步合并', () => {
     expect(overrides['netease:1'].candidateId).toBe('lrclib:10')
     expect(overrides['local:sync:abc'].lyric).toContain('本地歌词')
   })
+
+  it('本地歌曲元数据变化导致同步键不同，取消收藏仍能删除云端旧收藏', () => {
+    const oldTrack = localTrack({ album: '旧专辑', duration: 238_000 })
+    const newTrack = localTrack({ album: '叶惠美（修正）', duration: 240_000 })
+    const oldSynced: Track = { ...oldTrack, id: localSyncId(oldTrack), filePath: undefined }
+    const newSyncId = localSyncId(newTrack)
+    expect(localSyncId(oldTrack)).not.toBe(newSyncId)
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [newSyncId]: { addedAt: 1000, removedAt: 5000, track: newTrack }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [oldSynced], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [localSyncId(oldTrack)]: { addedAt: 1000 } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
+
+  it('网易云收藏被播放替换为无损源后取消，云端旧网易云收藏不会被加回', () => {
+    const ne: Track = { source: 'netease', id: '1001', name: '晴天', artist: ['周杰伦'], album: '叶惠美', duration: 269000 }
+    const flac: Track = { source: 'flac', id: 'flac-1001', name: '晴天', artist: ['周杰伦'], album: '叶惠美', duration: 270000 }
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { 'flac:flac-1001': { addedAt: 1000, removedAt: 5000, track: flac } }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [ne], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: { deletedPlaylists: {}, favoriteMeta: { 'netease:1001': { addedAt: 1000 } } }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
 })

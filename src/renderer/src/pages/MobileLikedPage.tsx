@@ -9,7 +9,8 @@ import { shareText } from '@/lib/share'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
-import { isSameTrack } from '@/lib/localSync'
+import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
+import { favoriteKey, isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
   QqBell,
@@ -26,7 +27,17 @@ import {
 } from '@/components/QqIcons'
 
 type LikedTab = 'songs' | 'albums' | 'artists' | 'playlists'
-type SortKey = 'default' | 'title' | 'artist'
+type SortKey = 'default' | 'title' | 'artist' | 'album' | 'plays' | 'recent' | 'mtime'
+
+const LIKED_SORT_OPTIONS: MobileSortOption[] = [
+  { key: 'default', label: '默认排序', hint: '按收藏列表当前顺序显示' },
+  { key: 'recent', label: '最近收藏', hint: '最新收藏的歌曲排在前面' },
+  { key: 'mtime', label: '下载 / 编辑时间', hint: '按本地文件修改时间（下载完成时间）排序' },
+  { key: 'title', label: '按歌名排序', hint: 'A → Z / 拼音顺序' },
+  { key: 'artist', label: '按歌手排序', hint: '同一歌手的歌曲排在一起' },
+  { key: 'album', label: '按专辑排序', hint: '按专辑名称归类排序' },
+  { key: 'plays', label: '按播放次数', hint: '播放次数最多的歌曲排在前面' }
+]
 
 function trackKey(t: Track): string {
   return `${t.source}:${t.id}`
@@ -44,6 +55,7 @@ export function MobileLikedPage() {
   const favorites = useLibraryStore((s) => s.favorites)
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
+  const syncMeta = useLibraryStore((s) => s.syncMeta)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const removeFavorites = useLibraryStore((s) => s.removeFavorites)
   const playAll = usePlayerStore((s) => s.playAll)
@@ -54,6 +66,7 @@ export function MobileLikedPage() {
 
   const [tab, setTab] = useState<LikedTab>('songs')
   const [sort, setSort] = useState<SortKey>('default')
+  const [sortOpen, setSortOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
@@ -94,16 +107,33 @@ export function MobileLikedPage() {
       .sort((a, b) => b.tracks.length - a.tracks.length)
   }, [favorites])
 
+  const favoriteAddedAt = useMemo(() => {
+    const map = new Map<string, number>()
+    const meta = syncMeta?.favoriteMeta || {}
+    for (const t of favorites) {
+      const key = favoriteKey(t)
+      map.set(key, meta[key]?.addedAt || 0)
+    }
+    return map
+  }, [favorites, syncMeta])
+
   const visibleTracks = useMemo(() => {
     const q = norm(filter.trim())
     let list = favorites.filter((t) => {
       if (!q) return true
       return norm(t.name).includes(q) || norm(t.artist.join(' ')).includes(q) || norm(t.album).includes(q)
     })
-    if (sort === 'title') list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-    else if (sort === 'artist') list = [...list].sort((a, b) => a.artist.join('/').localeCompare(b.artist.join('/'), 'zh-CN'))
+    const addedAt = (t: Track) => favoriteAddedAt.get(favoriteKey(t)) || 0
+    const editTime = (t: Track) => t.mtimeMs || addedAt(t)
+    list = [...list]
+    if (sort === 'title') list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    else if (sort === 'artist') list.sort((a, b) => a.artist.join('/').localeCompare(b.artist.join('/'), 'zh-CN'))
+    else if (sort === 'album') list.sort((a, b) => (a.album || '').localeCompare(b.album || '', 'zh-CN'))
+    else if (sort === 'plays') list.sort((a, b) => (playCounts.get(trackKey(b)) || 0) - (playCounts.get(trackKey(a)) || 0))
+    else if (sort === 'recent') list.sort((a, b) => addedAt(b) - addedAt(a))
+    else if (sort === 'mtime') list.sort((a, b) => editTime(b) - editTime(a))
     return list
-  }, [favorites, filter, sort])
+  }, [favorites, filter, sort, favoriteAddedAt, playCounts])
 
   const downloadable = useMemo(() => favorites.filter((t) => t.source !== 'local'), [favorites])
   const selectedTracks = useMemo(() => favorites.filter((t) => selected.has(trackKey(t))), [favorites, selected])
@@ -164,19 +194,6 @@ export function MobileLikedPage() {
             toast.success('已取消喜欢', track.name)
           }
         }
-      ]
-    })
-  }
-
-  const openSortMenu = (e: React.MouseEvent) => {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    openContextMenu({
-      x: Math.max(12, rect.right - 190),
-      y: rect.bottom + 6,
-      items: [
-        { id: 'default', label: `${sort === 'default' ? '✓ ' : ''}默认排序`, icon: <QqSort size={16} />, onClick: () => setSort('default') },
-        { id: 'title', label: `${sort === 'title' ? '✓ ' : ''}按歌名排序`, icon: <QqSort size={16} />, onClick: () => setSort('title') },
-        { id: 'artist', label: `${sort === 'artist' ? '✓ ' : ''}按歌手排序`, icon: <QqSort size={16} />, onClick: () => setSort('artist') }
       ]
     })
   }
@@ -290,15 +307,27 @@ export function MobileLikedPage() {
               disabled={!favorites.length}
               onClick={() => playAll(visibleTracks, 0).catch(() => undefined)}
             >
-              <span><QqPlay size={18} /></span>
+              <span><QqPlay size={22} /></span>
               全部播放({visibleTracks.length})
             </button>
-            <div className="qq-toolbar-icons">
-              <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={24} /></button>
-              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={openSortMenu} aria-label="排序"><QqSort size={24} /></button>
-              <button type="button" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length} aria-label="下载全部"><QqDownload size={24} /></button>
-              <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqStack size={24} /></button>
-            </div>
+          </div>
+          <div className="qq-control-row">
+            <button type="button" className={`qq-control-pill${sort !== 'default' ? ' active' : ''}`} onClick={() => setSortOpen(true)}>
+              <QqSort size={30} />
+              <span>排序：{LIKED_SORT_OPTIONS.find((o) => o.key === sort)?.label || '默认排序'}</span>
+            </button>
+            <button type="button" className={`qq-control-pill${filterOpen ? ' active' : ''}`} onClick={() => setFilterOpen((v) => !v)}>
+              <QqFilter size={30} />
+              <span>筛选</span>
+            </button>
+            <button type="button" className={`qq-control-pill${selectionMode ? ' active' : ''}`} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))}>
+              <QqStack size={30} />
+              <span>{selectionMode ? '完成' : '多选'}</span>
+            </button>
+            <button type="button" className="qq-control-pill" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length}>
+              <QqDownload size={30} />
+              <span>下载</span>
+            </button>
           </div>
           <div className="qq-info-strip">
             {favorites.length
@@ -353,7 +382,7 @@ export function MobileLikedPage() {
                     </div>
                     {!selectionMode && (
                       <div className="qq-row-actions">
-                        {playing && <span className="qq-row-bell"><QqBell size={20} /></span>}
+                        {playing && <span className="qq-row-bell"><QqBell size={24} /></span>}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -362,10 +391,10 @@ export function MobileLikedPage() {
                           }}
                           aria-label="添加到歌单"
                         >
-                          <QqAddPlaylist size={22} />
+                          <QqAddPlaylist size={27} />
                         </button>
                         <button type="button" onClick={(e) => openTrackMenu(e, track)} aria-label="更多">
-                          <QqMore size={22} />
+                          <QqMore size={27} />
                         </button>
                       </div>
                     )}
@@ -447,6 +476,14 @@ export function MobileLikedPage() {
       )}
 
       {currentTrack && <LocatePlayingButton onClick={locatePlaying} />}
+      <MobileSortSheet
+        open={sortOpen}
+        title="收藏排序方式"
+        options={LIKED_SORT_OPTIONS}
+        value={sort}
+        onSelect={(key) => setSort(key as SortKey)}
+        onClose={() => setSortOpen(false)}
+      />
     </div>
   )
 }

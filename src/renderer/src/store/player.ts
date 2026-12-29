@@ -39,7 +39,7 @@ interface PlayerState {
   shufflePlay: (list?: Track[]) => Promise<void>
   togglePlay: () => Promise<void>
   next: (auto?: boolean) => Promise<void>
-  prev: () => Promise<void>
+  prev: (force?: boolean) => Promise<void>
   handleEnded: () => void
   seek: (seconds: number) => void
   setVolume: (v: number) => void
@@ -484,10 +484,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     await startTrack(idx)
   },
 
-  prev: async () => {
+  prev: async (force = false) => {
     const s = get()
     if (!s.queue.length) return
-    if (s.currentTime > 3000) {
+    if (!force && s.currentTime > 3000) {
       get().seek(0)
       return
     }

@@ -30,6 +30,7 @@ import {
   validateFlacUrlData,
   type FlacUrlData
 } from '@shared/flac'
+import { toSimplified } from '@shared/tradSimp'
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -122,7 +123,7 @@ function neImage(url?: string | null, size = 500): string | null {
 }
 
 function normalizeText(input: string): string {
-  return (input || '')
+  return toSimplified(input || '')
     .toLowerCase()
     .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
 }
@@ -305,6 +306,10 @@ export class MobileMusicApi {
     const next = (url || 'https://moro.cn.mt/plugins/index.json').trim()
     this.musicFreeUrl = next
     this.musicFree.setIndexUrl(next)
+  }
+
+  musicFreeDiagnostics(): any {
+    return (this.musicFree as any).getDiagnostics?.() || null
   }
 
   warmupMusicFree(): void {
@@ -804,7 +809,7 @@ export class MobileMusicApi {
   async search(keyword: string, source: ApiSource = 'all', page = 1, limit = 20): Promise<SearchResult> {
     const q = keyword.trim()
     if (!q) return { items: [], hasMore: false, source }
-    return this.cached(`search:v5:${source}:${normalizeText(q)}:${page}:${limit}`, source === 'all' ? 45_000 : 3 * 60_000, async () => {
+    const loader = async (): Promise<SearchResult> => {
       if (source === 'musicfree') {
         if (!this.isSourceEnabled('musicfree')) return { items: [], hasMore: false, source: 'musicfree' }
         if (page > 1) return { items: [], hasMore: false, source: 'musicfree' }
@@ -829,22 +834,72 @@ export class MobileMusicApi {
       const useFlac = this.isSourceEnabled('flac')
       const useMf = this.isSourceEnabled('musicfree')
       if (!useNe && !useJoox && !useFlac && !useMf) return { items: [], hasMore: false, source: 'all' }
-      const otherEnabled = useNe || useFlac || useMf
-      const empty = { items: [] as Track[], hasMore: false, total: 0 }
-      const [ne, flac, mf, joox] = await Promise.all([
-        useNe ? withTimeout(this.searchNetease(q, page, limit).catch(() => empty), 6000, { ...empty, source: 'netease' as const }) : Promise.resolve({ ...empty, source: 'netease' as const }),
-        useFlac ? withTimeout(this.searchFlac(q, page, limit).catch(() => empty), 3200, { ...empty, source: 'flac' as const }) : Promise.resolve({ ...empty, source: 'flac' as const }),
+      const emptyNe = { items: [] as Track[], hasMore: false, total: 0, source: 'netease' as const }
+      const emptyFlac = { items: [] as Track[], hasMore: false, total: 0, source: 'flac' as const }
+      const emptyJoox = { items: [] as Track[], hasMore: false, total: 0, source: 'joox' as const }
+      const nePromise = useNe
+        ? withTimeout(this.searchNetease(q, page, limit).catch(() => emptyNe), 5000, emptyNe)
+        : Promise.resolve(emptyNe)
+      const flacPromise = useFlac
+        ? withTimeout(this.searchFlac(q, page, limit).catch(() => emptyFlac), 3200, emptyFlac)
+        : Promise.resolve(emptyFlac)
+      const mfPromise =
         useMf && page === 1
-          ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 6500, [] as Track[])
-          : Promise.resolve([] as Track[]),
-        useJoox
-          ? withTimeout(
-              this.searchJoox(q, page, limit).catch(() => empty),
-              otherEnabled ? 1600 : 8000,
-              { ...empty, source: 'joox' as const }
-            )
-          : Promise.resolve({ ...empty, source: 'joox' as const })
-      ])
+          ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 14000, [] as Track[])
+          : Promise.resolve([] as Track[])
+      const jooxPromise = useJoox
+        ? withTimeout(this.searchJoox(q, page, limit).catch(() => emptyJoox), 11000, emptyJoox)
+        : Promise.resolve(emptyJoox)
+      const [ne, flac] = await Promise.all([nePromise, flacPromise])
+      const [mf, joox] = await new Promise<[Track[], SearchResult]>((resolve) => {
+        let settled = false
+        let pending = 0
+        let mfSettled = !(useMf && page === 1)
+        let jooxSettled = !useJoox
+        let mfResult: Track[] = []
+        let jooxResult: SearchResult = emptyJoox
+        const finish = () => {
+          if (settled) return
+          settled = true
+          resolve([mfResult, jooxResult])
+        }
+        const check = () => {
+          if (settled) return
+          const strongMf = mfSettled && mfResult.some((t) => (t.popularity || 1) >= 2)
+          if (strongMf || (mfSettled && jooxSettled) || pending <= 0) finish()
+        }
+        if (useMf && page === 1) {
+          pending += 1
+          mfPromise.then((items) => {
+            mfResult = items
+            mfSettled = true
+            pending -= 1
+            check()
+          }).catch(() => {
+            mfSettled = true
+            pending -= 1
+            check()
+          })
+        }
+        if (useJoox) {
+          pending += 1
+          jooxPromise.then((res) => {
+            jooxResult = res
+            jooxSettled = true
+            pending -= 1
+            check()
+          }).catch(() => {
+            jooxSettled = true
+            pending -= 1
+            check()
+          })
+        }
+        if (pending === 0) {
+          finish()
+          return
+        }
+        setTimeout(finish, 12000)
+      })
       const seen = new Set(ne.items.map((t) => trackKey(t)))
       const merged: Track[] = [...ne.items]
       for (const item of [...flac.items, ...mf, ...joox.items]) {
@@ -863,12 +918,30 @@ export class MobileMusicApi {
       }
       const total = (ne.total || 0) + flac.items.length + mf.length + joox.items.length
       return {
-        items: rankTracks(merged, q, { sourceOrder }),
+        items: rankTracks(merged, q, { sourceOrder, sourceBonus: { joox: 4 } }),
         hasMore: Boolean(ne.hasMore || flac.hasMore || joox.hasMore),
         total: total || undefined,
         source: 'all'
       }
-    })
+    }
+    const ttl = source === 'all' ? 15_000 : 3 * 60_000
+    const cacheKey = `search:v6:${source}:${normalizeText(q)}:${page}:${limit}`
+    let result = await this.cached(cacheKey, ttl, loader)
+    const shouldRetry = (res: SearchResult): boolean => {
+      const items = res.items || []
+      if (source === 'musicfree') return items.length === 0
+      if (source === 'all' && page === 1 && this.enabledSources.musicfree) {
+        return !items.some((t) => t.source === 'musicfree')
+      }
+      return false
+    }
+    const maxRetries = source === 'musicfree' ? 2 : 1
+    for (let attempt = 0; attempt < maxRetries && shouldRetry(result); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      this.cache.delete(cacheKey)
+      result = await this.cached(cacheKey, ttl, loader)
+    }
+    return result
   }
 
   async suggest(keyword: string): Promise<{ text: string; type: string }[]> {

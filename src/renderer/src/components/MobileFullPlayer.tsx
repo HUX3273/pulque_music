@@ -476,7 +476,7 @@ export function MobileFullPlayer() {
           payload.url = pic
         }
         const res = await nativeSave(payload)
-        toast.success('封面已保存到相册', res?.path || 'Pictures/谱雀音乐')
+        toast.success('封面已保存到相册', res?.path || 'Pictures/PQ音乐')
         return
       }
       const link = document.createElement('a')
@@ -662,10 +662,6 @@ export function MobileFullPlayer() {
                     <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
                   </div>
                 </div>
-                <button type="button" className="mobile-full-lyric-switch" onClick={() => openLyricMatch(currentTrack)} aria-label="匹配其他歌词">
-                  <RefreshCw size={13} />
-                  换歌词
-                </button>
                 <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
                   <QqHeart size={28} filled={isFav} />
                 </button>

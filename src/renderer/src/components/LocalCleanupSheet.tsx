@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle, Check, FileAudio, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
 import { analyzeLocalTracks, type LocalCleanupItem } from '@shared/localCleanup'
 import { useLibraryStore } from '@/store/library'
@@ -6,6 +7,7 @@ import { usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
+import { isMobileApp } from '@/lib/platform'
 
 interface LocalCleanupSheetProps {
   open: boolean
@@ -107,9 +109,9 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
 
   const { summary } = report
 
-  return (
+  return createPortal(
     <div
-      className="local-cleanup-backdrop"
+      className={`local-cleanup-backdrop${isMobileApp() ? ' mobile' : ''}`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !deleting) onClose()
       }}
@@ -231,6 +233,7 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

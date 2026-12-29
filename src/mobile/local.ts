@@ -41,10 +41,11 @@ function extOf(path: string): string {
 }
 
 export const mobileLocal = {
-  async scan(_folders: string[], _files: string[]): Promise<LocalScanResult> {
+  async scan(folders: string[], _files: string[]): Promise<LocalScanResult> {
     const started = Date.now()
-    emitProgress({ current: 0, total: 0, file: '正在扫描手机中的音乐…' })
-    const res = await PulqueNative.scanAudio()
+    const selected = (folders || []).filter(Boolean)
+    emitProgress({ current: 0, total: 0, file: selected.length ? '正在扫描所选文件夹…' : '正在扫描手机中的音乐…' })
+    const res = await PulqueNative.scanAudio({ folders: selected })
     const items = res.items || []
     const tracks: Track[] = []
     let skipped = 0
@@ -91,6 +92,12 @@ export const mobileLocal = {
   },
 
   async addFolderDialog(): Promise<string[]> {
+    try {
+      const res = await PulqueNative.pickFolder()
+      if (res?.uri) return [res.uri]
+    } catch {
+      // ignore
+    }
     return []
   },
 

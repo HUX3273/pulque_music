@@ -252,7 +252,7 @@ export function DownloadsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">下载管理</h1>
-          <p className="page-subtitle">{isMobileApp() ? '系统下载管理 · 保存到 Music/谱雀音乐 · 支持通知栏进度' : '支持断点续传、多任务并发，MP3 / FLAC 自动内嵌封面与歌词'}</p>
+          <p className="page-subtitle">{isMobileApp() ? '系统下载管理 · 保存到 Music/PQ音乐 · 支持通知栏进度' : '支持断点续传、多任务并发，MP3 / FLAC 自动内嵌封面与歌词'}</p>
         </div>
         <div className="page-head-actions">
           {tasks.length > 0 && !selectionMode && (

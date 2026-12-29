@@ -134,7 +134,7 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const syncNow = useSyncStore((s) => s.syncNow)
 
-  const [version, setVersion] = useState('1.7.4')
+  const [version, setVersion] = useState('1.7.5')
   const [profileOpen, setProfileOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
   const [confirmSheet, setConfirmSheet] = useState<ConfirmSheetState | null>(null)
@@ -156,14 +156,14 @@ export function MobileSettingsPage() {
 
   const displayName = (settings.displayName || '').trim()
   const accountName = syncStatus?.config.username || ''
-  const shownName = displayName || accountName || '谱雀音乐用户'
+  const shownName = displayName || accountName || 'PQ音乐用户'
   const initial = shownName.slice(0, 1).toUpperCase()
 
   useEffect(() => {
     loadSyncStatus().catch(() => undefined)
     window.pulque.app
       .info()
-      .then((info) => setVersion(String(info.version || '1.7.4')))
+      .then((info) => setVersion(String(info.version || '1.7.5')))
       .catch(() => undefined)
   }, [loadSyncStatus])
 
@@ -482,13 +482,13 @@ export function MobileSettingsPage() {
           onClick={checkUpdate}
         />
         <SetRow
-          title="谱雀音乐 Pulque Music"
+          title="PQ音乐 Pulque Music"
           sub="Android 移动端 · 为音乐而生的播放器与下载器"
           right={<span className="qq-set-value">v{version}</span>}
         />
       </div>
 
-      <div className="qq-set-footer">谱雀音乐 Pulque Music · v{version}</div>
+      <div className="qq-set-footer">PQ音乐 Pulque Music · v{version}</div>
 
       <BottomSheet
         open={profileOpen}

@@ -597,7 +597,7 @@ export const mobileDownloads = {
     if (task && (task.localUri || task.filePath)) {
       await PulqueNative.openDownloadedFile({ uri: task.localUri, path: task.filePath, mime: mimeFromName(task.fileName || '') }).catch(() => undefined)
     } else {
-      await PulqueNative.openFolder({ path: 'Music/谱雀音乐' }).catch(() => undefined)
+      await PulqueNative.openFolder({ path: 'Music/PQ音乐' }).catch(() => undefined)
     }
   },
 

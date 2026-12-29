@@ -10,6 +10,8 @@ import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
+import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
+import { FolderOpen, Plus, X } from 'lucide-react'
 import {
   QqAddPlaylist,
   QqCheckList,
@@ -29,7 +31,29 @@ import {
 } from '@/components/QqIcons'
 import { isFavoriteTrack, findLocalTrackForOnline, buildFavoriteLookup, isFavoriteInLookup } from '@/lib/localSync'
 
-type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'recent'
+type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'mtime' | 'size' | 'plays'
+
+const LOCAL_SORT_OPTIONS: MobileSortOption[] = [
+  { key: 'default', label: '默认排序', hint: '按扫描结果当前顺序显示' },
+  { key: 'mtime', label: '下载 / 编辑时间', hint: '最新下载或修改的文件排在前面' },
+  { key: 'title', label: '按歌名排序', hint: 'A → Z / 拼音顺序' },
+  { key: 'artist', label: '按歌手排序', hint: '同一歌手的歌曲排在一起' },
+  { key: 'duration', label: '按时长排序', hint: '时长从短到长' },
+  { key: 'size', label: '按文件大小', hint: '文件从大到小' },
+  { key: 'plays', label: '按播放次数', hint: '播放次数最多的歌曲排在前面' }
+]
+
+function folderLabel(uri: string): string {
+  try {
+    const seg = decodeURIComponent((uri || '').split('/').pop() || '')
+    const idx = seg.indexOf(':')
+    const rel = idx >= 0 ? seg.slice(idx + 1) : seg
+    const parts = rel.split('/').filter(Boolean)
+    return parts[parts.length - 1] || '存储根目录'
+  } catch {
+    return '已选文件夹'
+  }
+}
 
 function trackKey(t: Track): string {
   return `${t.source}:${t.id}`
@@ -40,6 +64,9 @@ export function MobileLocalPage() {
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openContextMenu = useAppStore((s) => s.openContextMenu)
   const localTracks = useLibraryStore((s) => s.localTracks)
+  const localFolders = useLibraryStore((s) => s.localFolders)
+  const addLocalFolder = useLibraryStore((s) => s.addLocalFolder)
+  const removeLocalFolder = useLibraryStore((s) => s.removeLocalFolder)
   const lastScanAt = useLibraryStore((s) => s.lastScanAt)
   const setLocalTracks = useLibraryStore((s) => s.setLocalTracks)
   const removeLocalTrack = useLibraryStore((s) => s.removeLocalTrack)
@@ -56,6 +83,7 @@ export function MobileLocalPage() {
   const [scanning, setScanning] = useState(false)
   const [progress, setProgress] = useState<LocalScanProgress | null>(null)
   const [sort, setSort] = useState<SortKey>('default')
+  const [sortOpen, setSortOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
@@ -66,16 +94,20 @@ export function MobileLocalPage() {
   const scanningRef = useRef(false)
   const autoScannedRef = useRef(false)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const foldersRef = useRef<string[]>(localFolders)
+  foldersRef.current = localFolders
 
-  const runScan = async () => {
+  const runScan = async (foldersOverride?: string[]) => {
     if (scanningRef.current) return
     scanningRef.current = true
     setScanning(true)
     setProgress({ current: 0, total: 0, file: '' })
     try {
-      const res = await window.pulque.local.scan([], [])
+      const folders = foldersOverride ?? foldersRef.current
+      const res = await window.pulque.local.scan(folders, [])
       setLocalTracks(res.tracks, Date.now())
-      toast.success('扫描完成', `共找到 ${res.tracks.length} 首歌曲${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
+      const scope = folders.length ? `所选 ${folders.length} 个文件夹中` : ''
+      toast.success('扫描完成', `${scope}共找到 ${res.tracks.length} 首歌曲${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
     } catch (err) {
       toast.error('扫描本地音乐失败', safeError(err))
     } finally {
@@ -83,6 +115,32 @@ export function MobileLocalPage() {
       setScanning(false)
       setProgress(null)
     }
+  }
+
+  const pickFolder = async () => {
+    try {
+      const dirs = await window.pulque.local.addFolderDialog()
+      if (!dirs.length) return
+      const next = Array.from(new Set([...foldersRef.current, ...dirs]))
+      dirs.forEach((d) => addLocalFolder(d))
+      foldersRef.current = next
+      await runScan(next)
+    } catch (err) {
+      toast.error('选择文件夹失败', safeError(err))
+    }
+  }
+
+  const removeFolder = async (folder: string) => {
+    removeLocalFolder(folder)
+    const next = foldersRef.current.filter((f) => f !== folder)
+    foldersRef.current = next
+    await runScan(next)
+  }
+
+  const scanAllFolders = async () => {
+    foldersRef.current.forEach((f) => removeLocalFolder(f))
+    foldersRef.current = []
+    await runScan([])
   }
   const runScanRef = useRef(runScan)
   runScanRef.current = runScan
@@ -137,10 +195,12 @@ export function MobileLocalPage() {
     const sorted = [...list]
     if (sort === 'title') sorted.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     else if (sort === 'artist') sorted.sort((a, b) => a.artist.join('/').localeCompare(b.artist.join('/'), 'zh-CN'))
-    else if (sort === 'duration') sorted.sort((a, b) => (b.duration || 0) - (a.duration || 0))
-    else if (sort === 'recent') sorted.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+    else if (sort === 'duration') sorted.sort((a, b) => (a.duration || 0) - (b.duration || 0))
+    else if (sort === 'mtime') sorted.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+    else if (sort === 'size') sorted.sort((a, b) => (b.size || 0) - (a.size || 0))
+    else if (sort === 'plays') sorted.sort((a, b) => (playCounts.get(trackKey(b)) || 0) - (playCounts.get(trackKey(a)) || 0))
     return sorted
-  }, [localTracks, filter, sort])
+  }, [localTracks, filter, sort, playCounts])
 
   const shownTracks = useMemo(() => visibleTracks.slice(0, renderLimit), [visibleTracks, renderLimit])
   useEffect(() => {
@@ -179,10 +239,6 @@ export function MobileLocalPage() {
       else next.add(key)
       return next
     })
-  }
-
-  const cycleSort = () => {
-    setSort((s) => (s === 'default' ? 'title' : s === 'title' ? 'artist' : s === 'artist' ? 'duration' : s === 'duration' ? 'recent' : 'default'))
   }
 
   const batchLike = () => {
@@ -353,14 +409,34 @@ export function MobileLocalPage() {
 
       <div className="qq-local-tip">
         <div className="qq-local-tip-pill">
-          <span className="qq-tip-ic"><QqDownload size={17} /></span>
-          <span>扫描手机里的本地音乐</span>
+          <span className="qq-tip-ic"><QqDownload size={20} /></span>
+          <span>{localFolders.length ? `仅扫描所选 ${localFolders.length} 个文件夹` : '扫描手机里的本地音乐'}</span>
           <button type="button" onClick={() => runScan().catch(() => undefined)} disabled={scanning}>
             {scanning ? '扫描中' : '扫描'}
           </button>
         </div>
         <button type="button" className="qq-local-search-btn" onClick={() => setFilterOpen((v) => !v)} aria-label="搜索本地歌曲">
-          <QqSearch size={24} />
+          <QqSearch size={30} />
+        </button>
+      </div>
+
+      <div className="qq-folder-bar">
+        <button type="button" className={`qq-folder-chip${localFolders.length === 0 ? ' active' : ''}`} onClick={() => scanAllFolders().catch(() => undefined)} disabled={scanning}>
+          <FolderOpen size={26} />
+          <span>全部音乐</span>
+        </button>
+        {localFolders.map((folder) => (
+          <div key={folder} className="qq-folder-chip active selected">
+            <FolderOpen size={26} />
+            <span>{folderLabel(folder)}</span>
+            <button type="button" onClick={() => removeFolder(folder).catch(() => undefined)} disabled={scanning} aria-label="移除文件夹">
+              <X size={22} />
+            </button>
+          </div>
+        ))}
+        <button type="button" className="qq-folder-chip add" onClick={() => pickFolder().catch(() => undefined)} disabled={scanning}>
+          <Plus size={26} />
+          <span>选择文件夹</span>
         </button>
       </div>
 
@@ -377,15 +453,11 @@ export function MobileLocalPage() {
       )}
 
       <div className="qq-local-banner">
-        <span className="qq-local-banner-ic"><QqDiamond size={24} /></span>
+        <span className="qq-local-banner-ic"><QqDiamond size={28} /></span>
         <div className="qq-local-banner-text">
           <strong>{stats.count} 首本地歌曲</strong>
           <span>支持 FLAC / MP3 / M4A / OGG · 占用 {formatBytes(stats.size)}</span>
         </div>
-        <button type="button" className="qq-local-health-btn" onClick={() => setCleanupOpen(true)}>
-          <QqRefresh size={16} />
-          体检清理
-        </button>
       </div>
 
       <div className="qq-play-toolbar">
@@ -395,14 +467,28 @@ export function MobileLocalPage() {
           disabled={!visibleTracks.length}
           onClick={() => playAll(visibleTracks, 0).catch(() => undefined)}
         >
-          <span><QqPlay size={18} /></span>
+          <span><QqPlay size={22} /></span>
           全部播放({visibleTracks.length})
         </button>
-        <div className="qq-toolbar-icons">
-          <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={24} /></button>
-          <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={cycleSort} aria-label="排序"><QqSort size={24} /></button>
-          <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqCheckList size={24} /></button>
-        </div>
+      </div>
+
+      <div className="qq-control-row">
+        <button type="button" className={`qq-control-pill${sort !== 'default' ? ' active' : ''}`} onClick={() => setSortOpen(true)}>
+          <QqSort size={30} />
+          <span>排序：{LOCAL_SORT_OPTIONS.find((o) => o.key === sort)?.label || '默认排序'}</span>
+        </button>
+        <button type="button" className={`qq-control-pill${filterOpen ? ' active' : ''}`} onClick={() => setFilterOpen((v) => !v)}>
+          <QqFilter size={30} />
+          <span>筛选</span>
+        </button>
+        <button type="button" className={`qq-control-pill${selectionMode ? ' active' : ''}`} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))}>
+          <QqCheckList size={30} />
+          <span>{selectionMode ? '完成' : '多选'}</span>
+        </button>
+        <button type="button" className="qq-control-pill" onClick={() => setCleanupOpen(true)}>
+          <QqRefresh size={30} />
+          <span>体检清理</span>
+        </button>
       </div>
 
       {selectionMode && (
@@ -456,7 +542,7 @@ export function MobileLocalPage() {
                     {track.duration ? <em className="qq-row-dur">{formatDuration(track.duration)}</em> : null}
                     {plays > 0 && (
                       <span className="qq-row-plays">
-                        <QqHeadphones size={13} /> {plays}
+                        <QqHeadphones size={16} /> {plays}
                       </span>
                     )}
                   </div>
@@ -472,7 +558,7 @@ export function MobileLocalPage() {
                       }}
                       aria-label={fav ? '取消喜欢' : '喜欢'}
                     >
-                      <QqHeart size={22} filled={fav} />
+                      <QqHeart size={27} filled={fav} />
                     </button>
                     <button
                       type="button"
@@ -482,10 +568,10 @@ export function MobileLocalPage() {
                       }}
                       aria-label="添加到歌单"
                     >
-                      <QqAddPlaylist size={22} />
+                      <QqAddPlaylist size={27} />
                     </button>
                     <button type="button" onClick={(e) => openTrackMenu(e, track)} aria-label="更多">
-                      <QqMore size={22} />
+                      <QqMore size={27} />
                     </button>
                   </div>
                 )}
@@ -501,6 +587,14 @@ export function MobileLocalPage() {
       )}
 
       {locateTarget && <LocatePlayingButton onClick={locatePlaying} />}
+      <MobileSortSheet
+        open={sortOpen}
+        title="本地排序方式"
+        options={LOCAL_SORT_OPTIONS}
+        value={sort}
+        onSelect={(key) => setSort(key as SortKey)}
+        onClose={() => setSortOpen(false)}
+      />
       <LocalCleanupSheet open={cleanupOpen} onClose={() => setCleanupOpen(false)} />
     </div>
   )

@@ -172,7 +172,7 @@ export function MobileAiLabPage() {
           {
             role: 'system',
             content:
-              '你是谱雀音乐 App 的 AI 音乐策划。根据用户的心情、场景或文字描述，生成一个真实可播放的歌单。只返回严格 JSON，不要 Markdown，不要解释：{"title":"歌单标题","description":"一句简介","tags":["标签1","标签2"],"songs":[{"name":"真实歌名","artist":"真实歌手"}]}。songs 返回 10 首真实存在的歌曲，优先华语流行/经典/独立，可包含英文歌；不要编造不存在的歌名。'
+              '你是PQ音乐 App 的 AI 音乐策划。根据用户的心情、场景或文字描述，生成一个真实可播放的歌单。只返回严格 JSON，不要 Markdown，不要解释：{"title":"歌单标题","description":"一句简介","tags":["标签1","标签2"],"songs":[{"name":"真实歌名","artist":"真实歌手"}]}。songs 返回 10 首真实存在的歌曲，优先华语流行/经典/独立，可包含英文歌；不要编造不存在的歌名。'
           },
           { role: 'user', content: `${context}需求：${text}` }
         ]

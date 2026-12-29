@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type {
+  FavoriteMetaEntry,
   HistoryEntry,
   LyricOverride,
   Settings,
@@ -13,7 +14,7 @@ import type {
 } from '@shared/types'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
-import { localSyncId, toSyncHistory, toSyncLocalTrack, toSyncPlaylist } from '@/lib/localSync'
+import { isSameFavoriteLoose, localSyncId, toSyncHistory, toSyncLocalTrack, toSyncPlaylist } from '@/lib/localSync'
 
 const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'theme',
@@ -99,7 +100,7 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
   const settings = useSettingsStore.getState().settings
   const meta = lib.syncMeta || {}
   const favorites = lib.favorites.map(toSyncLocalTrack)
-  const favoriteMeta: Record<string, { addedAt: number; removedAt?: number }> = {}
+  const favoriteMeta: Record<string, FavoriteMetaEntry> = {}
   for (const [key, value] of Object.entries(meta.favoriteMeta || {})) {
     if (key.startsWith('local:') && !key.startsWith('local:sync:')) continue
     favoriteMeta[key] = value
@@ -133,10 +134,10 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
 }
 
 function mergeFavoriteMeta(
-  local: Record<string, { addedAt: number; removedAt?: number }>,
-  remote: Record<string, { addedAt: number; removedAt?: number }>
-): Record<string, { addedAt: number; removedAt?: number }> {
-  const out: Record<string, { addedAt: number; removedAt?: number }> = { ...local }
+  local: Record<string, FavoriteMetaEntry>,
+  remote: Record<string, FavoriteMetaEntry>
+): Record<string, FavoriteMetaEntry> {
+  const out: Record<string, FavoriteMetaEntry> = { ...local }
   for (const [key, r] of Object.entries(remote)) {
     const l = out[key]
     if (!l) {
@@ -199,7 +200,13 @@ export function mergePayloads(
     if (!favMap.has(key)) favMap.set(key, t)
   }
   for (const [key, meta] of Object.entries(favoriteMeta)) {
-    if (meta.removedAt && meta.removedAt > meta.addedAt) favMap.delete(key)
+    if (!meta.removedAt || meta.removedAt <= meta.addedAt) continue
+    favMap.delete(key)
+    if (meta.track) {
+      for (const [favKey, fav] of [...favMap.entries()]) {
+        if (isSameFavoriteLoose(fav, meta.track)) favMap.delete(favKey)
+      }
+    }
   }
   const favorites = [...favMap.values()].map(toSyncLocalTrack)
 

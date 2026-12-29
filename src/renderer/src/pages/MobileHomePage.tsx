@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2 } from 'lucide-react'
 import type { HomeData, OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
@@ -11,6 +12,7 @@ import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
 import { isFavoriteTrack } from '@/lib/localSync'
+import { ShuageFeed } from '@/components/ShuageFeed'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -95,10 +97,6 @@ export function MobileHomePage() {
   const history = useLibraryStore((s) => s.history)
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const [swipeLoading, setSwipeLoading] = useState(false)
-  const [feedDragY, setFeedDragY] = useState(0)
-  const [feedDragging, setFeedDragging] = useState(false)
-  const [feedDir, setFeedDir] = useState<1 | -1>(1)
-  const swipeTouchRef = useRef<{ y: number; t: number } | null>(null)
 
   const load = async (force = false) => {
     if (!force && mobileHomeCache) return
@@ -422,54 +420,14 @@ export function MobileHomePage() {
     }
     const shuffled = seededShuffle(pool, `swipe:${Date.now()}`).slice(0, 50)
     await playAll(shuffled, 0)
-    setFeedDragY(0)
   }
 
   const switchSwipe = async (dir: 1 | -1) => {
     const state = usePlayerStore.getState()
     const len = state.queue.length
     if (!len) return
-    setFeedDir(dir)
     const nextIdx = (state.currentIndex + dir + len) % len
     await state.jumpTo(nextIdx)
-    setFeedDragY(dir > 0 ? 70 : -70)
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => setFeedDragY(0))
-    })
-  }
-
-  const onFeedTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return
-    swipeTouchRef.current = { y: e.touches[0].clientY, t: Date.now() }
-    setFeedDragging(true)
-  }
-
-  const onFeedTouchMove = (e: React.TouchEvent) => {
-    const start = swipeTouchRef.current
-    if (!start) return
-    const dy = e.touches[0].clientY - start.y
-    const limit = window.innerHeight * 0.42
-    setFeedDragY(Math.max(-limit, Math.min(limit, dy)))
-  }
-
-  const onFeedTouchEnd = () => {
-    const start = swipeTouchRef.current
-    swipeTouchRef.current = null
-    setFeedDragging(false)
-    if (!start) return
-    const dy = feedDragY
-    const dt = Date.now() - start.t
-    const threshold = Math.abs(dy) > 80 || (Math.abs(dy) > 36 && dt < 260)
-    if (!threshold) {
-      setFeedDragY(0)
-      return
-    }
-    const dir: 1 | -1 = dy < 0 ? 1 : -1
-    setFeedDir(dir)
-    setFeedDragY(dir > 0 ? -320 : 320)
-    window.setTimeout(() => {
-      switchSwipe(dir).catch(() => undefined)
-    }, 130)
   }
 
   const openPlaylist = (pl: OnlinePlaylist) => {
@@ -525,12 +483,6 @@ export function MobileHomePage() {
             ))
       )
     : false
-  const feedCardStyle = {
-    transform: `translate3d(0, ${feedDragY}px, 0) rotate(${feedDragY * 0.015}deg) scale(${Math.max(0.94, 1 - Math.abs(feedDragY) / 2600)})`,
-    opacity: Math.max(0.4, 1 - Math.abs(feedDragY) / 900),
-    transition: feedDragging ? 'none' : 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease'
-  }
-
   return (
     <div className="mobile-page qq-home">
       <div className="qq-home-tabs">
@@ -547,99 +499,7 @@ export function MobileHomePage() {
       </div>
 
       {activeTab === '刷歌' ? (
-        <div className="qq-swipe-feed">
-          {swipeLoading ? (
-            <div className="qq-swipe-state">
-              <Loader2 size={24} className="spin" />
-              <span>正在准备刷歌队列…</span>
-            </div>
-          ) : !feedTrack ? (
-            <div className="qq-swipe-state">
-              <QqHeadphones size={28} />
-              <span>还没有可刷的歌曲</span>
-              <button type="button" className="qq-swipe-refresh-btn" onClick={() => startSwipe().catch(() => undefined)}>
-                <QqRefresh size={15} />重新加载
-              </button>
-            </div>
-          ) : (
-            <>
-              <div
-                className="qq-swipe-stage"
-                onTouchStart={onFeedTouchStart}
-                onTouchMove={onFeedTouchMove}
-                onTouchEnd={onFeedTouchEnd}
-                onTouchCancel={() => {
-                  swipeTouchRef.current = null
-                  setFeedDragging(false)
-                  setFeedDragY(0)
-                }}
-              >
-                <div className="qq-swipe-card" style={feedCardStyle}>
-                  <div className="qq-swipe-bg">
-                    <Cover src={feedTrack.pic} seed={feedTrack.name} />
-                  </div>
-                  <div className="qq-swipe-shade" />
-                  <div className="qq-swipe-head">
-                    <span className="qq-swipe-badge">沉浸刷歌</span>
-                    <span className="qq-swipe-count">{queue.length ? `${currentIndex + 1} / ${queue.length}` : ''}</span>
-                  </div>
-                  <div className="qq-swipe-cover-wrap">
-                    <Cover src={feedTrack.pic} seed={feedTrack.name} className="qq-swipe-cover" radius={28} />
-                  </div>
-                  <div className="qq-swipe-meta">
-                    <h2><MarqueeText text={feedTrack.name} speed={30} hold={1600} holdStart={700} /></h2>
-                    <p><MarqueeText text={feedTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={700} /></p>
-                    <div className="qq-swipe-tags">
-                      <span>{sourceLabel(feedTrack.source)}</span>
-                      {feedTrack.album ? <span>{feedTrack.album}</span> : null}
-                      {feedTrack.lossless ? <span>无损</span> : null}
-                    </div>
-                  </div>
-                  <div className="qq-swipe-actions">
-                    <button
-                      type="button"
-                      className={feedFav ? 'active' : ''}
-                      onClick={() => toggleFavorite(feedTrack)}
-                      aria-label={feedFav ? '取消喜欢' : '喜欢'}
-                    >
-                      <QqHeart size={25} filled={feedFav} />
-                    </button>
-                    {feedDownloaded ? (
-                      <button type="button" className="downloaded" onClick={() => toast.info('已下载到本地', feedTrack.name)} aria-label="已下载">
-                        <QqDownload size={24} />
-                      </button>
-                    ) : (
-                      <button type="button" onClick={() => openDownloadDialog([feedTrack], feedTrack.name)} aria-label="下载">
-                        <QqDownload size={24} />
-                      </button>
-                    )}
-                    <button type="button" onClick={() => openComments(feedTrack)} aria-label="评论">
-                      <QqComment size={24} />
-                    </button>
-                    <button type="button" onClick={() => openAddToPlaylist([feedTrack])} aria-label="添加到歌单">
-                      <QqPlus size={24} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <div className="qq-swipe-controls">
-                <button type="button" onClick={() => switchSwipe(-1).catch(() => undefined)} aria-label="上一首">
-                  <QqPrev size={26} />
-                </button>
-                <button type="button" className="qq-swipe-play" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
-                  {isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}
-                </button>
-                <button type="button" onClick={() => switchSwipe(1).catch(() => undefined)} aria-label="下一首">
-                  <QqNext size={26} />
-                </button>
-                <button type="button" onClick={() => startSwipe().catch(() => undefined)} aria-label="换一批">
-                  <QqRefresh size={22} />
-                </button>
-              </div>
-              <div className="qq-swipe-hint">上滑切换下一首 · 下滑返回上一首</div>
-            </>
-          )}
-        </div>
+        <div className="qq-swipe-feed-legacy" />
       ) : loading && !data ? (
         <div className="qq-home-skeleton">
           <div className="qq-skel-cards">
@@ -803,6 +663,23 @@ export function MobileHomePage() {
           )}
         </>
       )}
+      {activeTab === '刷歌' && typeof document !== 'undefined'
+        ? createPortal(
+            <ShuageFeed
+              tabs={HOME_TABS}
+              activeTab={activeTab}
+              loading={swipeLoading}
+              onTab={onTab}
+              onExit={() => setActiveTab('推荐')}
+              onSwipe={switchSwipe}
+              onRefresh={() => {
+                startSwipe().catch(() => undefined)
+              }}
+            />,
+            document.body
+          )
+        : null}
+
     </div>
   )
 }

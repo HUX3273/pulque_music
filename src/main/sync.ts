@@ -78,7 +78,7 @@ function decryptPayload(text: string, passphrase: string): SyncPayload {
     throw new Error('云端文件格式不正确，无法解析')
   }
   if (!envelope || envelope.format !== ENVELOPE_FORMAT || !envelope.salt || !envelope.iv || !envelope.tag || !envelope.data) {
-    throw new Error('云端文件不是谱雀同步数据，或版本不受支持')
+    throw new Error('云端文件不是PQ音乐同步数据，或版本不受支持')
   }
   try {
     const salt = Buffer.from(envelope.salt, 'base64')

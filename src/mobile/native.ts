@@ -42,7 +42,9 @@ export interface PulqueNativePlugin {
   deleteFile(options: { path?: string; uri?: string }): Promise<{ deleted?: boolean }>
   hasAllFilesAccess(): Promise<{ granted: boolean }>
   requestAllFilesAccess(): Promise<void>
-  scanAudio(): Promise<{ items: NativeAudioItem[] }>
+  scanAudio(options?: { folders?: string[] }): Promise<{ items: NativeAudioItem[] }>
+  pickFolder(): Promise<{ uri?: string; name?: string; cancelled?: boolean }>
+  scanMediaFiles(options: { paths: string[] }): Promise<{ ok: boolean }>
   readTextFile(options: { path: string }): Promise<{ text: string }>
   getDeviceName(): Promise<{ name: string }>
   openFileByPath(options: { path: string }): Promise<void>
