@@ -1,0 +1,298 @@
+import { Capacitor } from '@capacitor/core'
+import { Preferences } from '@capacitor/preferences'
+import { StatusBar, Style } from '@capacitor/status-bar'
+import { App } from '@capacitor/app'
+import { Share } from '@capacitor/share'
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem'
+import type { BackupData } from '@shared/types'
+import { mobileApi } from './api'
+import { mobileSync } from './sync'
+import { mobileDownloads } from './downloads'
+import { mobileLocal } from './local'
+import { PuqueNative } from './native'
+
+const noop = () => () => undefined
+
+async function readStore(ns: string): Promise<any> {
+  try {
+    const { value } = await Preferences.get({ key: `qiyin_${ns}` })
+    const parsed = value ? JSON.parse(value) : null
+    if (ns === 'settings') {
+      return { downloadDir: 'Music/谱雀音乐', ...(parsed || {}) }
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function writeStore(ns: string, value: unknown): Promise<boolean> {
+  await Preferences.set({ key: `qiyin_${ns}`, value: JSON.stringify(value) })
+  if (ns === 'settings' && value && typeof value === 'object') {
+    const base = (value as any).apiBase
+    if (base) mobileApi.setApiBase(base)
+  }
+  return true
+}
+
+async function applyStatusBar(theme: string): Promise<void> {
+  try {
+    await PuqueNative.setStatusBarTheme({ theme })
+  } catch {
+    // ignore
+  }
+  try {
+    if (theme === 'light') {
+      await StatusBar.setStyle({ style: Style.Light })
+      await StatusBar.setBackgroundColor({ color: '#f2f5f8' })
+    } else {
+      await StatusBar.setStyle({ style: Style.Dark })
+      await StatusBar.setBackgroundColor({ color: '#080b10' })
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function pickBackupFile(): Promise<{ ok: boolean; data?: BackupData; canceled?: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,application/json'
+    input.style.display = 'none'
+    document.body.appendChild(input)
+    let settled = false
+    const finish = (result: { ok: boolean; data?: BackupData; canceled?: boolean; error?: string }) => {
+      if (settled) return
+      settled = true
+      input.remove()
+      resolve(result)
+    }
+    input.onchange = async () => {
+      const file = input.files?.[0]
+      if (!file) {
+        finish({ ok: false, canceled: true })
+        return
+      }
+      try {
+        const text = await file.text()
+        const data = JSON.parse(text) as BackupData
+        if (!data || typeof data !== 'object') finish({ ok: false, error: '备份文件格式不正确' })
+        else finish({ ok: true, data })
+      } catch (err: any) {
+        finish({ ok: false, error: String(err?.message || err) })
+      }
+    }
+    input.oncancel = () => finish({ ok: false, canceled: true })
+    input.click()
+    window.setTimeout(() => finish({ ok: false, canceled: true }), 120_000)
+  })
+}
+
+export function installMobileShim(): void {
+  const api: any = {
+    platform: 'android',
+    isNative: true,
+    window: {
+      minimize: async () => undefined,
+      toggleMaximize: async () => undefined,
+      close: async () => undefined,
+      isMaximized: async () => false,
+      onMaximized: noop
+    },
+    app: {
+      info: async () => ({
+        version: '1.3.0',
+        versionCode: 5,
+        platform: 'android',
+        paths: {
+          userData: '应用私有存储',
+          downloads: 'Music/谱雀音乐',
+          music: 'Music',
+          cache: '应用缓存'
+        }
+      }),
+      openExternal: async (url: string) => {
+        if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+          window.open(url, '_system')
+        }
+      },
+      showItemInFolder: async (path: string) => {
+        if (path) PuqueNative.openFileByPath({ path }).catch(() => undefined)
+      },
+      openPath: async (path: string) => {
+        PuqueNative.openFolder({ path: path || 'Music/谱雀音乐' }).catch(() => undefined)
+        return ''
+      },
+      openDataDir: async () => undefined,
+      quit: async () => {
+        await App.exitApp()
+      },
+      setStatusBarTheme: applyStatusBar
+    },
+    store: {
+      get: readStore,
+      set: writeStore
+    },
+    api: {
+      search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
+      suggest: (keyword: string) => mobileApi.suggest(keyword),
+      home: (force = false) => mobileApi.home(force),
+      charts: () => mobileApi.charts(),
+      playlist: (id: string) => mobileApi.playlist(id),
+      playlistSquare: (cat: string, order: string, limit: number, offset: number) =>
+        mobileApi.playlistSquare(cat, order, limit, offset),
+      artist: (id: string) => mobileApi.artist(id),
+      album: (id: string) => mobileApi.album(id),
+      comments: (id: string, limit: number, offset: number) => mobileApi.comments(id, limit, offset),
+      lyric: (track: any) => mobileApi.lyric(track),
+      pic: (track: any, size: number) => mobileApi.pic(track, size),
+      playUrl: (track: any, br: number, forceRefresh = false) => mobileApi.playUrl(track, br, forceRefresh),
+      prefetch: (track: any, br: number) => {
+        mobileApi.prefetch(track, br).catch(() => undefined)
+        return true
+      },
+      test: () => mobileApi.test(),
+      clearCache: () => {
+        mobileApi.clearCache()
+        return true
+      }
+    },
+    downloads: {
+      list: () => mobileDownloads.list(),
+      add: (track: any, quality: any) => mobileDownloads.add(track, quality),
+      addMany: (tracks: any[], quality: any) => mobileDownloads.addMany(tracks, quality),
+      pause: (id: string) => mobileDownloads.pause(id),
+      resume: (id: string) => mobileDownloads.resume(id),
+      cancel: (id: string) => mobileDownloads.cancel(id),
+      remove: (id: string, deleteFile: boolean) => mobileDownloads.remove(id, deleteFile),
+      clearCompleted: () => mobileDownloads.clearCompleted(),
+      openFolder: (id: string) => mobileDownloads.openFolder(id),
+      openFile: (id: string) => mobileDownloads.openFile(id),
+      onChanged: (cb: any) => mobileDownloads.onChanged(cb),
+      onCompleted: (cb: any) => mobileDownloads.onCompleted(cb)
+    },
+    local: {
+      scan: (folders: string[], files: string[]) => mobileLocal.scan(folders, files),
+      onProgress: (cb: any) => mobileLocal.onProgress(cb),
+      addFolderDialog: () => mobileLocal.addFolderDialog(),
+      addFilesDialog: () => mobileLocal.addFilesDialog(),
+      getLyric: (filePath: string) => mobileLocal.getLyric(filePath),
+      classifyPaths: (paths: string[]) => mobileLocal.classifyPaths(paths),
+      reveal: (filePath: string) => mobileLocal.reveal(filePath),
+      deleteFiles: async (paths: string[]) => {
+        const list = paths || []
+        if (list.length) {
+          try {
+            const access = await PuqueNative.hasAllFilesAccess()
+            if (!access?.granted) {
+              await PuqueNative.requestAllFilesAccess()
+              return { deleted: 0, failed: list, needPermission: true }
+            }
+          } catch {
+            // 旧版原生层没有权限接口时继续尝试直接删除
+          }
+        }
+        let deleted = 0
+        const failed: string[] = []
+        for (const p of list) {
+          try {
+            await PuqueNative.deleteFile({ path: p })
+            deleted++
+          } catch {
+            failed.push(p)
+          }
+        }
+        return { deleted, failed }
+      }
+    },
+    lyrics: {
+      setVisible: async () => true,
+      update: async () => true,
+      setLocked: async () => true,
+      close: async () => true,
+      getState: async () => null,
+      onState: noop,
+      onLockChange: noop,
+      onVisibleChange: noop
+    },
+    player: {
+      sync: async () => true,
+      onCommand: noop
+    },
+    update: {
+      check: (currentVersionCode: number) => mobileSync.checkUpdate(currentVersionCode),
+      download: (info: any) => mobileSync.downloadUpdate(info),
+      install: (path: string) => mobileSync.installUpdate(path)
+    },
+    playback: {
+      updateState: (state: any) => PuqueNative.updatePlaybackState(state).catch(() => undefined),
+      updateProgress: (state: any) => PuqueNative.updatePlaybackProgress(state).catch(() => undefined),
+      stop: () => PuqueNative.stopPlaybackService().catch(() => undefined),
+      onAction: (cb: (action: string, data?: any) => void) => {
+        let handle: any = null
+        let disposed = false
+        PuqueNative.addListener('playbackAction', (data: any) => cb(String(data?.action || ''), data))
+          .then((h: any) => {
+            if (disposed) h.remove?.()
+            else handle = h
+          })
+          .catch(() => undefined)
+        return () => {
+          disposed = true
+          handle?.remove?.()
+        }
+      }
+    },
+    settings: {
+      chooseDownloadDir: async () => null,
+      defaultDownloadDir: async () => 'Music/谱雀音乐'
+    },
+    sync: {
+      status: () => mobileSync.status(),
+      saveConfig: (input: any) => mobileSync.saveConfig(input),
+      test: (input?: any) => mobileSync.test(input),
+      pull: () => mobileSync.pull(),
+      push: (payload: any) => mobileSync.push(payload),
+      setLastSync: (ts: number) => mobileSync.setLastSync(ts),
+      logout: () => mobileSync.logout()
+    },
+    backup: {
+      export: async (data: BackupData) => {
+        try {
+          const stamp = new Date().toISOString().slice(0, 10)
+          const fileName = `puque-backup-${stamp}.json`
+          await Filesystem.writeFile({
+            path: fileName,
+            data: JSON.stringify(data, null, 2),
+            directory: Directory.Cache,
+            encoding: Encoding.UTF8
+          })
+          const { uri } = await Filesystem.getUri({ path: fileName, directory: Directory.Cache })
+          await Share.share({ title: '谱雀备份', text: '谱雀数据备份', files: [uri], dialogTitle: '导出谱雀备份' })
+          return { ok: true, path: uri }
+        } catch (err: any) {
+          return { ok: false, error: String(err?.message || err) }
+        }
+      },
+      import: () => pickBackupFile()
+    },
+    getPathForFile: () => ''
+  }
+
+  ;(window as any).puque = api
+
+  App.addListener('backButton', () => {
+    window.dispatchEvent(new CustomEvent('puque:back'))
+  }).catch(() => undefined)
+
+  StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined)
+  applyStatusBar('dark').catch(() => undefined)
+
+  readStore('settings')
+    .then((settings) => {
+      if (settings?.apiBase) mobileApi.setApiBase(settings.apiBase)
+      if (settings?.theme) applyStatusBar(settings.theme).catch(() => undefined)
+    })
+    .catch(() => undefined)
+}

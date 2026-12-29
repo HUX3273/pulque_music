@@ -1,0 +1,375 @@
+export type MusicSource = 'netease' | 'joox' | 'local';
+export type ApiSource = 'all' | 'netease' | 'joox';
+export type PlayMode = 'order' | 'repeat-all' | 'repeat-one' | 'shuffle';
+export type DownloadQuality = 128 | 192 | 320 | 740 | 999;
+export type DownloadStatus =
+  | 'queued'
+  | 'resolving'
+  | 'downloading'
+  | 'paused'
+  | 'processing'
+  | 'completed'
+  | 'error';
+
+export interface Track {
+  id: string;
+  name: string;
+  artist: string[];
+  album: string;
+  pic?: string | null;
+  source: MusicSource;
+  url_id?: string;
+  pic_id?: string;
+  lyric_id?: string;
+  duration?: number;
+  albumId?: string;
+  artistIds?: string[];
+  fee?: number;
+  filePath?: string;
+  fileName?: string;
+  format?: string;
+  bitrate?: number;
+  sampleRate?: number;
+  lossless?: boolean;
+  size?: number;
+  mtimeMs?: number;
+  online?: {
+    source: MusicSource;
+    id: string;
+    lyric_id?: string;
+    url_id?: string;
+    pic?: string | null;
+  };
+}
+
+export interface OnlinePlaylist {
+  id: string;
+  name: string;
+  cover?: string | null;
+  description?: string;
+  creator?: string;
+  creatorAvatar?: string | null;
+  trackCount?: number;
+  playCount?: number;
+  updateFrequency?: string;
+  tags?: string[];
+  tracks?: Track[];
+  isChart?: boolean;
+  topTracks?: { name: string; artist: string }[];
+}
+
+export interface UserPlaylist {
+  id: string;
+  name: string;
+  description?: string;
+  cover?: string | null;
+  tracks: Track[];
+  createdAt: number;
+  updatedAt: number;
+  order?: number;
+  orderUpdatedAt?: number;
+}
+
+export interface LyricResult {
+  lyric: string;
+  tlyric: string;
+}
+
+export interface HomeData {
+  recommended: OnlinePlaylist[];
+  hotPlaylists: OnlinePlaylist[];
+  charts: OnlinePlaylist[];
+  fetchedAt: number;
+}
+
+export interface AlbumSummary {
+  id: string;
+  name: string;
+  cover?: string | null;
+  publishTime?: number;
+  trackCount?: number;
+}
+
+export interface ArtistDetail {
+  id: string;
+  name: string;
+  pic?: string | null;
+  alias: string[];
+  briefDesc: string;
+  musicSize: number;
+  albumSize: number;
+  hotSongs: Track[];
+  albums: AlbumSummary[];
+}
+
+export interface AlbumDetail {
+  id: string;
+  name: string;
+  pic?: string | null;
+  artist: string;
+  artistId?: string;
+  publishTime?: number;
+  description?: string;
+  tracks: Track[];
+}
+
+export interface CommentItem {
+  id: string;
+  user: string;
+  avatar?: string | null;
+  content: string;
+  time: number;
+  timeStr?: string;
+  likedCount: number;
+  location?: string;
+  repliedUser?: string;
+  repliedContent?: string;
+}
+
+export interface CommentsResult {
+  hot: CommentItem[];
+  comments: CommentItem[];
+  total: number;
+  more: boolean;
+}
+
+export interface SearchResult {
+  items: Track[];
+  hasMore: boolean;
+  total?: number;
+  source: ApiSource;
+}
+
+export interface PlaylistPageResult {
+  playlists: OnlinePlaylist[];
+  hasMore: boolean;
+}
+
+export interface PlayUrlResult {
+  url: string;
+  streamUrl: string;
+  br: number;
+  size?: number;
+  type?: string;
+  source: MusicSource;
+  quality: string;
+  trial?: boolean;
+  fallback?: boolean;
+  fallbackFrom?: string;
+  expiresAt: number;
+}
+
+export interface DownloadTask {
+  id: string;
+  track: Track;
+  quality: DownloadQuality;
+  actualBr?: number;
+  status: DownloadStatus;
+  progress: number;
+  receivedBytes: number;
+  totalBytes: number;
+  speed: number;
+  eta?: number;
+  filePath?: string;
+  fileName?: string;
+  error?: string;
+  fallback?: boolean;
+  trial?: boolean;
+  createdAt: number;
+  completedAt?: number;
+  tagError?: string;
+  coverEmbedded?: boolean;
+  lyricsEmbedded?: boolean;
+}
+
+export interface Settings {
+  downloadDir: string;
+  defaultQuality: DownloadQuality;
+  playQuality: DownloadQuality;
+  downloadConcurrency: number;
+  embedCover: boolean;
+  embedLyrics: boolean;
+  saveLrcFile: boolean;
+  closeToTray: boolean;
+  autoPlayNext: boolean;
+  preferLocal: boolean;
+  theme: 'dark' | 'light';
+  accent: 'jade' | 'amber' | 'coral' | 'violet';
+  desktopLyricVisible: boolean;
+  desktopLyricLocked: boolean;
+  desktopLyricFontSize: number;
+  desktopLyricColor: string;
+  desktopLyricOpacity: number;
+  desktopLyricShowTranslation: boolean;
+  apiBase: string;
+  showRightPanel: boolean;
+  reduceMotion: boolean;
+  autoResumeDownloads: boolean;
+}
+
+export interface HistoryEntry {
+  id: string;
+  track: Track;
+  playedAt: number;
+  playCount: number;
+}
+
+export interface SyncMeta {
+  settingsUpdatedAt?: number;
+  deletedPlaylists?: Record<string, number>;
+  favoriteMeta?: Record<string, { addedAt: number; removedAt?: number }>;
+  historyClearedAt?: number;
+}
+
+export interface LibraryData {
+  favorites: Track[];
+  playlists: UserPlaylist[];
+  history: HistoryEntry[];
+  searchHistory: string[];
+  localTracks: Track[];
+  localFolders: string[];
+  localFiles: string[];
+  lastScanAt?: number;
+  syncMeta?: SyncMeta;
+}
+
+export interface PlayerPersist {
+  queue: Track[];
+  index: number;
+  mode: PlayMode;
+  volume: number;
+  muted: boolean;
+  rate: number;
+  position: number;
+  currentTrack?: Track | null;
+}
+
+export interface DesktopLyricPayload {
+  visible: boolean;
+  locked: boolean;
+  playing: boolean;
+  current: string;
+  next: string;
+  translation: string;
+  fontSize: number;
+  color: string;
+  opacity: number;
+  showTranslation: boolean;
+}
+
+export interface AppPaths {
+  userData: string;
+  downloads: string;
+  music: string;
+  cache: string;
+}
+
+export interface PlayerSyncPayload {
+  isPlaying: boolean;
+  trackName?: string;
+  artist?: string;
+  canNext?: boolean;
+  canPrev?: boolean;
+}
+
+export interface LocalScanResult {
+  tracks: Track[];
+  scanned: number;
+  skipped: number;
+  durationMs: number;
+}
+
+export interface LocalScanProgress {
+  current: number;
+  total: number;
+  file: string;
+}
+
+export interface ApiTestResult {
+  ok: boolean;
+  netease: boolean;
+  joox: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface BackupData {
+  version: number;
+  exportedAt: number;
+  settings?: Partial<Settings>;
+  library?: LibraryData;
+  player?: PlayerPersist;
+}
+
+
+export type SyncProvider = 'jianguoyun' | 'infini' | 'custom'
+
+export interface SyncConfig {
+  provider: SyncProvider;
+  url: string;
+  username: string;
+  remotePath: string;
+  autoSync: boolean;
+  lastSyncAt?: number;
+  deviceId: string;
+  deviceName?: string;
+}
+
+export interface SyncConfigInput {
+  provider: SyncProvider;
+  url: string;
+  username: string;
+  remotePath: string;
+  autoSync: boolean;
+  password?: string;
+  passphrase?: string;
+}
+
+export interface SyncStatus {
+  configured: boolean;
+  hasPassword: boolean;
+  hasPassphrase: boolean;
+  config: SyncConfig;
+}
+
+export interface SyncTombstones {
+  deletedPlaylists: Record<string, number>;
+  favoriteMeta: Record<string, { addedAt: number; removedAt?: number }>;
+  historyClearedAt?: number;
+}
+
+export interface SyncData {
+  favorites: Track[];
+  playlists: UserPlaylist[];
+  history: HistoryEntry[];
+  searchHistory: string[];
+  settings: Partial<Settings>;
+}
+
+export interface SyncPayload {
+  version: number;
+  updatedAt: number;
+  deviceId: string;
+  deviceName?: string;
+  settingsUpdatedAt: number;
+  data: SyncData;
+  tombstones: SyncTombstones;
+}
+
+export interface SyncPullResult {
+  exists: boolean;
+  payload?: SyncPayload;
+  updatedAt?: number;
+}
+
+export interface SyncPushResult {
+  ok: boolean;
+  updatedAt: number;
+  bytes: number;
+}
+
+export interface SyncTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+}

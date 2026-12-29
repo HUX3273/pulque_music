@@ -1,0 +1,42 @@
+appId: com.puque.music
+productName: 谱雀
+copyright: Copyright © 2026 Puque Music
+directories:
+  output: release
+  buildResources: resources
+files:
+  - out/**/*
+  - resources/**/*
+  - package.json
+asar: true
+npmRebuild: false
+electronDist: node_modules/electron/dist
+compression: normal
+win:
+  icon: resources/icon.ico
+  executableName: PuqueMusic
+  requestedExecutionLevel: asInvoker
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 谱雀
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  artifactName: Puque-Music-${version}-setup.${ext}
+portable:
+  artifactName: Puque-Music-${version}-portable.${ext}
+  unpackDirName: PuqueMusic

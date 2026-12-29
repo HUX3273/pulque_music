@@ -1,0 +1,35 @@
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './App'
+import { useSettingsStore } from './store/settings'
+import { useLibraryStore } from './store/library'
+import { usePlayerStore } from './store/player'
+import { useDownloadsStore } from './store/downloads'
+import { applyAppearance } from './lib/appearance'
+import './styles/index.css'
+
+async function boot(): Promise<void> {
+  try {
+    const [settingsData, libraryData, playerData] = await Promise.all([
+      window.puque.store.get('settings'),
+      window.puque.store.get('library'),
+      window.puque.store.get('player')
+    ])
+    useSettingsStore.getState().hydrate(settingsData)
+    applyAppearance(useSettingsStore.getState().settings)
+    useLibraryStore.getState().hydrate(libraryData)
+    usePlayerStore.getState().hydrate(playerData, settingsData || {})
+    await useDownloadsStore.getState().hydrate()
+  } catch (err) {
+    console.error('Boot hydration failed', err)
+  }
+  const container = document.getElementById('root')
+  if (!container) return
+  createRoot(container).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  )
+}
+
+boot()

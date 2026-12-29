@@ -1,0 +1,887 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Notification,
+  protocol,
+  screen,
+  shell,
+  Tray
+} from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  BackupData,
+  DesktopLyricPayload,
+  DownloadQuality,
+  PlayerSyncPayload,
+  Settings,
+  Track
+} from '@shared/types'
+import { JsonStore } from './store'
+import { MusicApi } from './api'
+import { DownloadManager } from './downloader'
+import { LocalLibrary } from './local'
+import { registerPuqueProtocol } from './media'
+import { SyncService } from './sync'
+
+if (process.env.QIYIN_USER_DATA) {
+  try {
+    app.setPath('userData', path.resolve(process.env.QIYIN_USER_DATA))
+  } catch {
+    // ignore
+  }
+} else {
+  try {
+    const newDir = app.getPath('userData')
+    const oldDir = path.join(app.getPath('appData'), 'qiyin-music')
+    if (!fs.existsSync(newDir) && fs.existsSync(oldDir)) {
+      fs.cpSync(oldDir, newDir, { recursive: true })
+    }
+  } catch {
+    // ignore
+  }
+}
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling')
+
+const protocolPrivileges = {
+  standard: true,
+  secure: true,
+  supportFetchAPI: true,
+  corsEnabled: true,
+  stream: true,
+  bypassCSP: true
+}
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'puque', privileges: protocolPrivileges },
+  { scheme: 'qiyin', privileges: protocolPrivileges }
+])
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+}
+
+let mainWindow: BrowserWindow | null = null
+let lyricWindow: BrowserWindow | null = null
+let tray: Tray | null = null
+let store: JsonStore
+let api: MusicApi
+let downloads: DownloadManager
+let localLib: LocalLibrary
+let syncService: SyncService
+let settings: Settings
+let isQuitting = false
+let windowSaveTimer: NodeJS.Timeout | null = null
+let lyricSaveTimer: NodeJS.Timeout | null = null
+
+let playerSync: PlayerSyncPayload = { isPlaying: false, canNext: false, canPrev: false }
+let lyricState: DesktopLyricPayload = {
+  visible: false,
+  locked: false,
+  playing: false,
+  current: '谱雀 · 让每一首歌都有归处',
+  next: '在搜索页找到喜欢的歌，点击播放',
+  translation: '',
+  fontSize: 34,
+  color: '#ffffff',
+  opacity: 0.92,
+  showTranslation: true
+}
+
+function defaultSettings(): Settings {
+  return {
+    downloadDir: path.join(app.getPath('music'), '谱雀音乐'),
+    defaultQuality: 320,
+    playQuality: 320,
+    downloadConcurrency: 2,
+    embedCover: true,
+    embedLyrics: true,
+    saveLrcFile: false,
+    closeToTray: true,
+    autoPlayNext: true,
+    preferLocal: true,
+    theme: 'dark',
+    accent: 'jade',
+    desktopLyricVisible: false,
+    desktopLyricLocked: false,
+    desktopLyricFontSize: 34,
+    desktopLyricColor: '#ffffff',
+    desktopLyricOpacity: 0.92,
+    desktopLyricShowTranslation: true,
+    apiBase: 'https://otter-music.pages.dev',
+    showRightPanel: true,
+    reduceMotion: false,
+    autoResumeDownloads: true
+  }
+}
+
+function loadSettings(): Settings {
+  const defaults = defaultSettings()
+  const saved = store.get<Partial<Settings>>('settings', {})
+  const merged: Settings = { ...defaults, ...(saved || {}) }
+  if (!merged.downloadDir) merged.downloadDir = defaults.downloadDir
+  try {
+    fs.mkdirSync(merged.downloadDir, { recursive: true })
+  } catch {
+    merged.downloadDir = defaults.downloadDir
+    try {
+      fs.mkdirSync(merged.downloadDir, { recursive: true })
+    } catch {
+      // ignore
+    }
+  }
+  return merged
+}
+
+function resourcePath(...parts: string[]): string {
+  return path.join(app.getAppPath(), 'resources', ...parts)
+}
+
+function preloadPath(): string {
+  return path.join(__dirname, '../preload/index.js')
+}
+
+function rendererUrl(page: 'index' | 'desktop-lyric'): string {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    return page === 'index' ? devUrl : `${devUrl}/desktop-lyric.html`
+  }
+  return path.join(__dirname, `../renderer/${page}.html`)
+}
+
+function loadPage(win: BrowserWindow, page: 'index' | 'desktop-lyric'): void {
+  const target = rendererUrl(page)
+  if (target.startsWith('http')) {
+    win.loadURL(target)
+  } else {
+    win.loadFile(target)
+  }
+}
+
+function loadWindowState(): { x?: number; y?: number; width: number; height: number; maximized?: boolean } {
+  const fallback = { width: 1440, height: 900 }
+  try {
+    const saved = store.get<any>('window', null)
+    if (!saved || typeof saved.width !== 'number' || typeof saved.height !== 'number') return fallback
+    const width = Math.max(1120, Math.min(3200, saved.width))
+    const height = Math.max(720, Math.min(2000, saved.height))
+    const displays = screen.getAllDisplays()
+    const visible = displays.some((d) => {
+      const a = d.workArea
+      return (
+        typeof saved.x === 'number' &&
+        typeof saved.y === 'number' &&
+        saved.x + width > a.x + 80 &&
+        saved.x < a.x + a.width - 80 &&
+        saved.y + height > a.y + 40 &&
+        saved.y < a.y + a.height - 40
+      )
+    })
+    return visible
+      ? { x: saved.x, y: saved.y, width, height, maximized: Boolean(saved.maximized) }
+      : { width, height, maximized: Boolean(saved.maximized) }
+  } catch {
+    return fallback
+  }
+}
+
+function saveWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    const maximized = mainWindow.isMaximized()
+    const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds()
+    store.set('window', { ...bounds, maximized })
+  } catch {
+    // ignore
+  }
+}
+
+function scheduleWindowSave(): void {
+  if (windowSaveTimer) clearTimeout(windowSaveTimer)
+  windowSaveTimer = setTimeout(() => {
+    windowSaveTimer = null
+    saveWindowState()
+  }, 400)
+}
+
+function appIconPath(): string {
+  if (nativeTheme.shouldUseDarkColors) {
+    const dark = resourcePath('icon-dark.png')
+    if (fs.existsSync(dark)) return dark
+  }
+  return resourcePath('icon.png')
+}
+
+function createMainWindow(): void {
+  const state = loadWindowState()
+  mainWindow = new BrowserWindow({
+    x: state.x,
+    y: state.y,
+    width: state.width,
+    height: state.height,
+    minWidth: 1120,
+    minHeight: 720,
+    frame: false,
+    show: false,
+    backgroundColor: '#0a0d12',
+    title: '谱雀',
+    icon: appIconPath(),
+    webPreferences: {
+      preload: preloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+      webSecurity: true
+    }
+  })
+  mainWindow.setMenuBarVisibility(false)
+  if (state.maximized) mainWindow.maximize()
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show()
+    updateThumbar()
+  })
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:maximized', true)
+    scheduleWindowSave()
+  })
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:maximized', false)
+    scheduleWindowSave()
+  })
+  mainWindow.on('resize', scheduleWindowSave)
+  mainWindow.on('move', scheduleWindowSave)
+  mainWindow.on('close', (event) => {
+    saveWindowState()
+    if (!isQuitting && settings.closeToTray) {
+      event.preventDefault()
+      mainWindow?.hide()
+      return
+    }
+    if (!isQuitting) {
+      isQuitting = true
+      app.quit()
+    }
+  })
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => undefined)
+    return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    if (devUrl && url.startsWith(devUrl)) return
+    if (url.startsWith('file://')) return
+    event.preventDefault()
+  })
+  loadPage(mainWindow, 'index')
+}
+
+function defaultLyricBounds(): { x: number; y: number; width: number; height: number } {
+  const display = screen.getPrimaryDisplay()
+  const area = display.workArea
+  const width = 920
+  const height = 170
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + area.height - height - 110),
+    width,
+    height
+  }
+}
+
+function createLyricWindow(): BrowserWindow {
+  if (lyricWindow && !lyricWindow.isDestroyed()) return lyricWindow
+  let bounds = defaultLyricBounds()
+  try {
+    const saved = store.get<any>('lyricWindow', null)
+    if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
+      bounds = { ...bounds, x: saved.x, y: saved.y }
+    }
+  } catch {
+    // ignore
+  }
+  lyricWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    show: false,
+    focusable: true,
+    webPreferences: {
+      preload: preloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false
+    }
+  })
+  lyricWindow.setAlwaysOnTop(true, 'screen-saver')
+  try {
+    lyricWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  } catch {
+    // ignore
+  }
+  lyricWindow.on('move', () => {
+    if (lyricSaveTimer) clearTimeout(lyricSaveTimer)
+    lyricSaveTimer = setTimeout(() => {
+      lyricSaveTimer = null
+      if (lyricWindow && !lyricWindow.isDestroyed()) {
+        const b = lyricWindow.getBounds()
+        store.set('lyricWindow', { x: b.x, y: b.y, width: b.width, height: b.height })
+      }
+    }, 400)
+  })
+  lyricWindow.on('closed', () => {
+    lyricWindow = null
+    if (lyricState.visible) {
+      lyricState.visible = false
+      mainWindow?.webContents.send('lyrics:visible-changed', false)
+      rebuildTrayMenu()
+    }
+  })
+  lyricWindow.webContents.on('did-finish-load', () => {
+    sendLyricState()
+    applyLyricLock(lyricState.locked, false)
+  })
+  lyricWindow.once('ready-to-show', () => {
+    if (lyricState.visible) lyricWindow?.showInactive()
+  })
+  loadPage(lyricWindow, 'desktop-lyric')
+  return lyricWindow
+}
+
+function sendLyricState(): void {
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.webContents.send('desktop-lyric:state', lyricState)
+  }
+}
+
+function applyLyricVisibility(visible: boolean): void {
+  lyricState.visible = visible
+  if (visible) {
+    const win = createLyricWindow()
+    win.showInactive()
+    win.setAlwaysOnTop(true, 'screen-saver')
+    sendLyricState()
+  } else {
+    lyricWindow?.hide()
+  }
+  mainWindow?.webContents.send('lyrics:visible-changed', visible)
+  rebuildTrayMenu()
+}
+
+function applyLyricLock(locked: boolean, notifyMain = true): void {
+  lyricState.locked = locked
+  if (lyricWindow && !lyricWindow.isDestroyed()) {
+    try {
+      lyricWindow.setIgnoreMouseEvents(locked, { forward: true })
+    } catch {
+      // ignore
+    }
+  }
+  sendLyricState()
+  if (notifyMain) mainWindow?.webContents.send('lyrics:lock-changed', locked)
+  rebuildTrayMenu()
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function toggleMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide()
+  } else {
+    showMainWindow()
+  }
+}
+
+function sendPlayerCommand(command: string): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('player:command', command)
+  }
+}
+
+function thumbIcon(name: string): Electron.NativeImage {
+  const file = resourcePath(name)
+  try {
+    if (fs.existsSync(file)) {
+      return nativeImage.createFromPath(file).resize({ width: 16, height: 16 })
+    }
+  } catch {
+    // ignore
+  }
+  return nativeImage.createEmpty()
+}
+
+function updateThumbar(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || process.platform !== 'win32') return
+  try {
+    const playIcon = thumbIcon(playerSync.isPlaying ? 'thumb-pause.png' : 'thumb-play.png')
+    const prevIcon = thumbIcon('thumb-prev.png')
+    const nextIcon = thumbIcon('thumb-next.png')
+    if (playIcon.isEmpty() || prevIcon.isEmpty() || nextIcon.isEmpty()) return
+    mainWindow.setThumbarButtons([
+      { tooltip: '上一首', icon: prevIcon, click: () => sendPlayerCommand('prev') },
+      {
+        tooltip: playerSync.isPlaying ? '暂停' : '播放',
+        icon: playIcon,
+        click: () => sendPlayerCommand('play-pause')
+      },
+      { tooltip: '下一首', icon: nextIcon, click: () => sendPlayerCommand('next') }
+    ])
+  } catch {
+    // ignore
+  }
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return
+  const menu = Menu.buildFromTemplate([
+    {
+      label: mainWindow?.isVisible() ? '隐藏主窗口' : '显示主窗口',
+      click: () => toggleMainWindow()
+    },
+    { type: 'separator' },
+    {
+      label: playerSync.isPlaying ? '暂停' : '播放',
+      click: () => sendPlayerCommand('play-pause')
+    },
+    { label: '上一首', click: () => sendPlayerCommand('prev') },
+    { label: '下一首', click: () => sendPlayerCommand('next') },
+    { type: 'separator' },
+    {
+      label: '桌面歌词',
+      type: 'checkbox',
+      checked: lyricState.visible,
+      click: (item) => applyLyricVisibility(item.checked)
+    },
+    {
+      label: '锁定桌面歌词',
+      type: 'checkbox',
+      checked: lyricState.locked,
+      enabled: lyricState.visible,
+      click: (item) => applyLyricLock(item.checked)
+    },
+    { type: 'separator' },
+    {
+      label: '退出谱雀',
+      click: () => quitApp()
+    }
+  ])
+  tray.setContextMenu(menu)
+  const tip = playerSync.trackName
+    ? `谱雀 · ${playerSync.trackName}${playerSync.artist ? ` - ${playerSync.artist}` : ''}`
+    : '谱雀 · 让每一首歌都有归处'
+  tray.setToolTip(tip)
+}
+
+function createTray(): void {
+  try {
+    const iconFile = fs.existsSync(resourcePath('tray.png')) ? resourcePath('tray.png') : resourcePath('icon.png')
+    const image = nativeImage.createFromPath(iconFile).resize({ width: 16, height: 16 })
+    tray = new Tray(image)
+    tray.on('click', () => toggleMainWindow())
+    tray.on('double-click', () => showMainWindow())
+    rebuildTrayMenu()
+  } catch (err) {
+    console.error('Tray creation failed', err)
+  }
+}
+
+function registerShortcuts(): void {
+  const bind = (accelerator: string, handler: () => void) => {
+    try {
+      globalShortcut.register(accelerator, handler)
+    } catch {
+      // ignore
+    }
+  }
+  bind('MediaPlayPause', () => sendPlayerCommand('play-pause'))
+  bind('MediaNextTrack', () => sendPlayerCommand('next'))
+  bind('MediaPreviousTrack', () => sendPlayerCommand('prev'))
+  bind('MediaStop', () => sendPlayerCommand('stop'))
+  bind('CommandOrControl+Alt+L', () => applyLyricVisibility(!lyricState.visible))
+}
+
+function quitApp(): void {
+  isQuitting = true
+  try {
+    downloads?.shutdown()
+  } catch {
+    // ignore
+  }
+  saveWindowState()
+  app.quit()
+}
+
+function openDialog(options: Electron.OpenDialogOptions) {
+  return mainWindow ? dialog.showOpenDialog(mainWindow, options) : dialog.showOpenDialog(options)
+}
+
+function saveDialog(options: Electron.SaveDialogOptions) {
+  return mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
+}
+
+function registerIpc(): void {
+  ipcMain.handle('window:minimize', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.minimize()
+  })
+  ipcMain.handle('window:toggleMaximize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+  })
+  ipcMain.handle('window:close', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close()
+  })
+  ipcMain.handle('window:isMaximized', (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false
+  })
+
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    paths: {
+      userData: app.getPath('userData'),
+      downloads: settings.downloadDir,
+      music: app.getPath('music'),
+      cache: path.join(app.getPath('userData'), 'cache')
+    }
+  }))
+  ipcMain.handle('app:openExternal', async (_event, url: string) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url)
+    }
+  })
+  ipcMain.handle('app:showItemInFolder', (_event, filePath: string) => {
+    if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)
+  })
+  ipcMain.handle('app:openPath', async (_event, target: string) => {
+    if (typeof target === 'string' && target) return shell.openPath(target)
+    return ''
+  })
+  ipcMain.handle('app:openDataDir', async () => {
+    await shell.openPath(app.getPath('userData'))
+  })
+  ipcMain.handle('app:quit', () => quitApp())
+
+  ipcMain.handle('store:get', (_event, ns: string) => {
+    if (!['settings', 'library', 'player', 'window', 'lyricWindow'].includes(ns)) return null
+    if (ns === 'settings') return settings
+    return store.get(ns, null)
+  })
+  ipcMain.handle('store:set', (_event, ns: string, value: unknown) => {
+    if (ns === 'settings') {
+      const next: Settings = { ...defaultSettings(), ...(value as Partial<Settings>) }
+      if (!next.downloadDir) next.downloadDir = defaultSettings().downloadDir
+      try {
+        fs.mkdirSync(next.downloadDir, { recursive: true })
+      } catch {
+        // ignore
+      }
+      settings = next
+      store.set('settings', settings)
+      downloads?.notifySettingsChanged()
+      return true
+    }
+    if (ns === 'library' || ns === 'player') {
+      store.set(ns, value)
+      return true
+    }
+    return false
+  })
+
+  ipcMain.handle('api:search', (_event, keyword: string, source: any, page: number, limit: number) =>
+    api.search(String(keyword || ''), source, Number(page) || 1, Number(limit) || 20)
+  )
+  ipcMain.handle('api:suggest', (_event, keyword: string) => api.suggest(String(keyword || '')))
+  ipcMain.handle('api:home', (_event, force: boolean) => api.getHome(Boolean(force)))
+  ipcMain.handle('api:charts', () => api.getCharts())
+  ipcMain.handle('api:playlist', (_event, id: string) => api.getPlaylist(String(id)))
+  ipcMain.handle(
+    'api:playlistSquare',
+    (_event, cat: string, order: string, limit: number, offset: number) =>
+      api.getPlaylistSquare(String(cat || '全部'), String(order || 'hot'), Number(limit) || 24, Number(offset) || 0)
+  )
+  ipcMain.handle('api:artist', (_event, id: string) => api.getArtist(String(id)))
+  ipcMain.handle('api:album', (_event, id: string) => api.getAlbum(String(id)))
+  ipcMain.handle('api:comments', (_event, id: string, limit: number, offset: number) =>
+    api.getComments(String(id), Number(limit) || 20, Number(offset) || 0)
+  )
+  ipcMain.handle('api:lyric', (_event, track: Track) => api.getLyric(track))
+  ipcMain.handle('api:pic', (_event, track: Track, size: number) => api.getPic(track, Number(size) || 500))
+  ipcMain.handle('api:playUrl', (_event, track: Track, br: number, forceRefresh: boolean) =>
+    api.getPlayUrl(track, Number(br) || 320, { forceRefresh: Boolean(forceRefresh) })
+  )
+  ipcMain.handle('api:prefetch', (_event, track: Track, br: number) => {
+    api.prefetchUrl(track, Number(br) || 320).catch(() => undefined)
+    return true
+  })
+  ipcMain.handle('api:test', () => api.testConnection())
+  ipcMain.handle('api:clearCache', () => {
+    api.clearCache()
+    return true
+  })
+
+  ipcMain.handle('downloads:list', () => downloads.getTasks())
+  ipcMain.handle('downloads:add', (_event, track: Track, quality: DownloadQuality) =>
+    downloads.add(track, quality)
+  )
+  ipcMain.handle('downloads:addMany', (_event, tracks: Track[], quality: DownloadQuality) =>
+    downloads.addMany(tracks, quality)
+  )
+  ipcMain.handle('downloads:pause', (_event, id: string) => downloads.pause(String(id)))
+  ipcMain.handle('downloads:resume', (_event, id: string) => downloads.resume(String(id)))
+  ipcMain.handle('downloads:cancel', (_event, id: string) => downloads.cancel(String(id)))
+  ipcMain.handle('downloads:remove', (_event, id: string, deleteFile: boolean) =>
+    downloads.remove(String(id), Boolean(deleteFile))
+  )
+  ipcMain.handle('downloads:clearCompleted', () => downloads.clearCompleted())
+  ipcMain.handle('downloads:openFolder', (_event, id: string) => {
+    const task = downloads.getTasks().find((t) => t.id === id)
+    if (task?.filePath && fs.existsSync(task.filePath)) {
+      shell.showItemInFolder(task.filePath)
+    } else {
+      shell.openPath(settings.downloadDir).catch(() => undefined)
+    }
+  })
+  ipcMain.handle('downloads:openFile', async (_event, id: string) => {
+    const task = downloads.getTasks().find((t) => t.id === id)
+    if (task?.filePath && fs.existsSync(task.filePath)) {
+      return shell.openPath(task.filePath)
+    }
+    return '文件不存在'
+  })
+
+  ipcMain.handle('local:scan', (_event, folders: string[], files: string[]) =>
+    localLib.scan(folders || [], files || [], (p) => {
+      mainWindow?.webContents.send('local:progress', p)
+    })
+  )
+  ipcMain.handle('local:addFolderDialog', async () => {
+    const res = await openDialog({
+      title: '选择音乐文件夹',
+      properties: ['openDirectory', 'multiSelections']
+    })
+    return res.canceled ? [] : res.filePaths
+  })
+  ipcMain.handle('local:addFilesDialog', async () => {
+    const res = await openDialog({
+      title: '选择音乐文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: '音频文件',
+          extensions: ['mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'wma', 'ape', 'aiff', 'webm']
+        }
+      ]
+    })
+    return res.canceled ? [] : res.filePaths
+  })
+  ipcMain.handle('local:getLyric', (_event, filePath: string) => localLib.getLyric(String(filePath || '')))
+  ipcMain.handle('local:classifyPaths', (_event, paths: string[]) =>
+    localLib.classifyPaths(Array.isArray(paths) ? paths : [])
+  )
+  ipcMain.handle('local:deleteFiles', (_event, paths: string[]) => localLib.deleteFiles(Array.isArray(paths) ? paths : []))
+  ipcMain.handle('local:reveal', (_event, filePath: string) => {
+    if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)
+  })
+
+  ipcMain.handle('lyrics:setVisible', (_event, visible: boolean) => {
+    applyLyricVisibility(Boolean(visible))
+    return true
+  })
+  ipcMain.handle('lyrics:update', (_event, payload: DesktopLyricPayload) => {
+    const prevVisible = lyricState.visible
+    const prevLocked = lyricState.locked
+    lyricState = { ...lyricState, ...payload }
+    if (lyricState.visible !== prevVisible) {
+      applyLyricVisibility(lyricState.visible)
+    } else if (lyricState.visible) {
+      if (!lyricWindow || lyricWindow.isDestroyed()) createLyricWindow()
+      sendLyricState()
+    }
+    if (lyricState.locked !== prevLocked) {
+      applyLyricLock(lyricState.locked, false)
+    }
+    return true
+  })
+  ipcMain.handle('lyrics:setLocked', (_event, locked: boolean) => {
+    applyLyricLock(Boolean(locked))
+    return true
+  })
+  ipcMain.handle('lyrics:close', () => {
+    applyLyricVisibility(false)
+    return true
+  })
+  ipcMain.handle('lyrics:getState', () => lyricState)
+
+  ipcMain.handle('player:sync', (_event, payload: PlayerSyncPayload) => {
+    playerSync = { ...playerSync, ...payload }
+    rebuildTrayMenu()
+    updateThumbar()
+    return true
+  })
+
+  ipcMain.handle('settings:chooseDownloadDir', async () => {
+    const res = await openDialog({
+      title: '选择下载目录',
+      defaultPath: settings.downloadDir,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (res.canceled || !res.filePaths[0]) return null
+    settings = { ...settings, downloadDir: res.filePaths[0] }
+    try {
+      fs.mkdirSync(settings.downloadDir, { recursive: true })
+    } catch {
+      // ignore
+    }
+    store.set('settings', settings)
+    return settings.downloadDir
+  })
+  ipcMain.handle('settings:defaultDownloadDir', () => defaultSettings().downloadDir)
+
+  ipcMain.handle('sync:status', () => syncService.getStatus())
+  ipcMain.handle('sync:saveConfig', (_event, input: any) => syncService.saveConfig(input))
+  ipcMain.handle('sync:test', (_event, input: any) => syncService.test(input))
+  ipcMain.handle('sync:pull', () => syncService.pull())
+  ipcMain.handle('sync:push', (_event, payload: any) => syncService.push(payload))
+  ipcMain.handle('sync:setLastSync', (_event, ts: number) => {
+    syncService.setLastSync(Number(ts) || Date.now())
+    return true
+  })
+  ipcMain.handle('sync:logout', () => syncService.logout())
+
+  ipcMain.handle('backup:export', async (_event, data: BackupData) => {
+    const stamp = new Date().toISOString().slice(0, 10)
+    const res = await saveDialog({
+      title: '导出谱雀备份',
+      defaultPath: path.join(app.getPath('documents'), `puque-backup-${stamp}.json`),
+      filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
+    })
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true }
+    await fs.promises.writeFile(res.filePath, JSON.stringify(data, null, 2), 'utf8')
+    return { ok: true, path: res.filePath }
+  })
+  ipcMain.handle('backup:import', async () => {
+    const res = await openDialog({
+      title: '导入谱雀备份',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
+    try {
+      const raw = await fs.promises.readFile(res.filePaths[0], 'utf8')
+      const data = JSON.parse(raw) as BackupData
+      if (!data || typeof data !== 'object') return { ok: false, error: '备份文件格式不正确' }
+      return { ok: true, data }
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+}
+
+app.whenReady().then(() => {
+  app.setAppUserModelId('com.puque.music')
+  Menu.setApplicationMenu(null)
+  registerPuqueProtocol()
+
+  store = new JsonStore(app.getPath('userData'))
+  settings = loadSettings()
+  store.set('settings', settings)
+  api = new MusicApi(path.join(app.getPath('userData'), 'cache', 'api'), () => settings.apiBase)
+  localLib = new LocalLibrary(path.join(app.getPath('userData'), 'cache'))
+  syncService = new SyncService(store)
+  downloads = new DownloadManager(api, store, () => settings)
+
+  downloads.on('tasks', (tasks) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('downloads:changed', tasks)
+    }
+  })
+  downloads.on('completed', (task) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('downloads:completed', task)
+      if (!mainWindow.isFocused() && Notification.isSupported()) {
+        try {
+          new Notification({
+            title: '下载完成',
+            body: `${task.track.name} - ${(task.track.artist || []).join(' / ')}`
+          }).show()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  })
+
+  registerIpc()
+  createMainWindow()
+  createTray()
+  nativeTheme.on('updated', () => {
+    try {
+      mainWindow?.setIcon(appIconPath())
+    } catch {
+      // ignore
+    }
+  })
+  registerShortcuts()
+  downloads.start()
+
+  app.on('activate', () => showMainWindow())
+})
+
+app.on('second-instance', () => {
+  showMainWindow()
+})
+
+app.on('before-quit', () => {
+  isQuitting = true
+  try {
+    downloads?.shutdown()
+  } catch {
+    // ignore
+  }
+  saveWindowState()
+})
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' && !settings?.closeToTray) {
+    app.quit()
+  }
+})

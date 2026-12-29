@@ -1,0 +1,421 @@
+import { Preferences } from '@capacitor/preferences'
+import type {
+  SyncConfig,
+  SyncConfigInput,
+  SyncPayload,
+  SyncPullResult,
+  SyncPushResult,
+  SyncStatus,
+  SyncTestResult
+} from '@shared/types'
+import { PuqueNative } from './native'
+
+const UA =
+  'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+const ENVELOPE_FORMAT = 'qiyin-sync-v1'
+const CONFIG_KEY = 'qiyin_sync_config'
+const SECRETS_KEY = 'qiyin_sync_secrets'
+const PBKDF2_ITERATIONS = 210_000
+
+interface Secrets {
+  password?: string
+  passphrase?: string
+}
+
+interface SyncEnvelope {
+  format: string
+  salt: string
+  iv: string
+  tag: string
+  data: string
+}
+
+function normalizeRemotePath(input: string): string {
+  const cleaned = (input || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+  return cleaned || 'Qiyin/qiyin-sync.json'
+}
+
+function joinUrl(base: string, remotePath: string): string {
+  const root = (base || '').trim().replace(/\/+$/, '')
+  const segments = (remotePath || '')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+  return `${root}/${segments.join('/')}`
+}
+
+function authHeader(username: string, password: string): string {
+  const bytes = new TextEncoder().encode(`${username}:${password}`)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+  return `Basic ${btoa(bin)}`
+}
+
+function bufToB64(input: ArrayBuffer | Uint8Array): string {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
+  let bin = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as unknown as number[])
+  }
+  return btoa(bin)
+}
+
+function b64ToBuf(input: string): Uint8Array {
+  const bin = atob(input)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+async function deriveKey(passphrase: string, salt: Uint8Array, usages: KeyUsage[]): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt as unknown as BufferSource, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  )
+}
+
+async function encryptPayload(payload: SyncPayload, passphrase: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const key = await deriveKey(passphrase, salt, ['encrypt'])
+  const plain = new TextEncoder().encode(JSON.stringify(payload))
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as unknown as BufferSource, tagLength: 128 }, key, plain)
+  )
+  const tag = encrypted.slice(encrypted.length - 16)
+  const data = encrypted.slice(0, encrypted.length - 16)
+  const envelope: SyncEnvelope = {
+    format: ENVELOPE_FORMAT,
+    salt: bufToB64(salt),
+    iv: bufToB64(iv),
+    tag: bufToB64(tag),
+    data: bufToB64(data)
+  }
+  return JSON.stringify(envelope)
+}
+
+async function decryptPayload(text: string, passphrase: string): Promise<SyncPayload> {
+  let envelope: SyncEnvelope
+  try {
+    envelope = JSON.parse(text) as SyncEnvelope
+  } catch {
+    throw new Error('云端文件格式不正确，无法解析')
+  }
+  if (!envelope || envelope.format !== ENVELOPE_FORMAT || !envelope.salt || !envelope.iv || !envelope.tag || !envelope.data) {
+    throw new Error('云端文件不是谱雀同步数据，或版本不受支持')
+  }
+  try {
+    const salt = b64ToBuf(envelope.salt)
+    const iv = b64ToBuf(envelope.iv)
+    const tag = b64ToBuf(envelope.tag)
+    const data = b64ToBuf(envelope.data)
+    const combined = new Uint8Array(data.length + tag.length)
+    combined.set(data, 0)
+    combined.set(tag, data.length)
+    const key = await deriveKey(passphrase, salt, ['decrypt'])
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as unknown as BufferSource, tagLength: 128 },
+      key,
+      combined as unknown as BufferSource
+    )
+    const payload = JSON.parse(new TextDecoder().decode(plain)) as SyncPayload
+    if (!payload || typeof payload !== 'object' || !payload.data) throw new Error('invalid payload')
+    return payload
+  } catch {
+    throw new Error('同步密码不正确，或云端数据已损坏')
+  }
+}
+
+async function davRequest(
+  url: string,
+  options: { method: string; headers?: Record<string, string>; data?: string; timeout?: number }
+): Promise<{ status: number; text: string }> {
+  try {
+    const res = await PuqueNative.webdavRequest({
+      url,
+      method: options.method,
+      headers: {
+        'User-Agent': UA,
+        ...(options.headers || {})
+      },
+      body: options.data
+    })
+    return { status: res.status, text: res.text || '' }
+  } catch (err: any) {
+    throw new Error(`网络请求失败：${err?.message || err}`)
+  }
+}
+
+function randomDeviceId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6))
+  return `dev_${Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')}`
+}
+
+async function loadConfig(): Promise<SyncConfig> {
+  let saved: Partial<SyncConfig> = {}
+  try {
+    const { value } = await Preferences.get({ key: CONFIG_KEY })
+    if (value) saved = JSON.parse(value)
+  } catch {
+    saved = {}
+  }
+  let deviceName = saved.deviceName || ''
+  if (!deviceName) {
+    try {
+      const res = await PuqueNative.getDeviceName()
+      deviceName = res.name || 'Android 设备'
+    } catch {
+      deviceName = 'Android 设备'
+    }
+  }
+  const config: SyncConfig = {
+    provider: saved.provider || 'jianguoyun',
+    url: saved.url || 'https://dav.jianguoyun.com/dav/',
+    username: saved.username || '',
+    remotePath: normalizeRemotePath(saved.remotePath || 'Qiyin/qiyin-sync.json'),
+    autoSync: saved.autoSync !== false,
+    lastSyncAt: saved.lastSyncAt,
+    deviceId: saved.deviceId || randomDeviceId(),
+    deviceName
+  }
+  if (!saved.deviceId || !saved.deviceName) await saveConfigStore(config)
+  return config
+}
+
+async function saveConfigStore(config: SyncConfig): Promise<void> {
+  await Preferences.set({ key: CONFIG_KEY, value: JSON.stringify(config) })
+}
+
+async function loadSecrets(): Promise<Secrets> {
+  try {
+    const { value } = await Preferences.get({ key: SECRETS_KEY })
+    if (!value) return {}
+    const parsed = JSON.parse(value) as Secrets
+    return { password: parsed.password, passphrase: parsed.passphrase }
+  } catch {
+    return {}
+  }
+}
+
+async function saveSecrets(secrets: Secrets): Promise<void> {
+  await Preferences.set({ key: SECRETS_KEY, value: JSON.stringify(secrets) })
+}
+
+async function ensureParent(url: string, remotePath: string, auth: string): Promise<void> {
+  const segments = remotePath.split('/').filter(Boolean)
+  for (let i = 1; i < segments.length; i++) {
+    const parent = joinUrl(url, `${segments.slice(0, i).join('/')}/`)
+    const res = await davRequest(parent, { method: 'MKCOL', headers: { Authorization: auth } })
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有写入权限')
+    if (![200, 201, 204, 301, 302, 405, 409].includes(res.status)) {
+      throw new Error(`创建云端目录失败（HTTP ${res.status}）`)
+    }
+  }
+}
+
+async function requireCredentials(): Promise<{ config: SyncConfig; auth: string; passphrase: string }> {
+  const config = await loadConfig()
+  const secrets = await loadSecrets()
+  if (!config.url || !/^https?:\/\//i.test(config.url)) throw new Error('请先配置 WebDAV 地址')
+  if (!config.username) throw new Error('请先配置 WebDAV 账号')
+  if (!secrets.password) throw new Error('请先配置 WebDAV 应用密码')
+  if (!secrets.passphrase) throw new Error('请先设置同步密码（用于端到端加密）')
+  return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
+}
+
+export interface MobileUpdateInfo {
+  versionCode: number
+  versionName: string
+  size?: number
+  notes?: string
+  apkPath: string
+}
+
+export const mobileSync = {
+  async status(): Promise<SyncStatus> {
+    const config = await loadConfig()
+    const secrets = await loadSecrets()
+    const hasPassword = Boolean(secrets.password)
+    const hasPassphrase = Boolean(secrets.passphrase)
+    return {
+      configured: Boolean(config.url && config.username && hasPassword && hasPassphrase),
+      hasPassword,
+      hasPassphrase,
+      config
+    }
+  },
+
+  async saveConfig(input: SyncConfigInput): Promise<SyncStatus> {
+    const current = await loadConfig()
+    const next: SyncConfig = {
+      ...current,
+      provider: input.provider || current.provider,
+      url: (input.url || '').trim(),
+      username: (input.username || '').trim(),
+      remotePath: normalizeRemotePath(input.remotePath),
+      autoSync: Boolean(input.autoSync)
+    }
+    await saveConfigStore(next)
+    const secrets = await loadSecrets()
+    let changed = false
+    if (input.password !== undefined && input.password !== '') {
+      secrets.password = input.password
+      changed = true
+    }
+    if (input.passphrase !== undefined && input.passphrase !== '') {
+      secrets.passphrase = input.passphrase
+      changed = true
+    }
+    if (changed) await saveSecrets(secrets)
+    return this.status()
+  },
+
+  async test(input?: Partial<SyncConfigInput>): Promise<SyncTestResult> {
+    const started = Date.now()
+    try {
+      const config = await loadConfig()
+      const secrets = await loadSecrets()
+      const url = (input?.url || config.url || '').trim()
+      const username = (input?.username || config.username || '').trim()
+      const password = input?.password || secrets.password || ''
+      if (!url) return { ok: false, message: '请填写 WebDAV 地址', latencyMs: Date.now() - started }
+      if (!/^https?:\/\//i.test(url)) return { ok: false, message: 'WebDAV 地址需要以 http:// 或 https:// 开头', latencyMs: Date.now() - started }
+      if (!username) return { ok: false, message: '请填写 WebDAV 账号', latencyMs: Date.now() - started }
+      if (!password) return { ok: false, message: '请填写 WebDAV 应用密码', latencyMs: Date.now() - started }
+      const res = await davRequest(url, {
+        method: 'PROPFIND',
+        headers: {
+          Authorization: authHeader(username, password),
+          Depth: '0',
+          'Content-Type': 'application/xml; charset=utf-8'
+        },
+        data: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>'
+      })
+      const latencyMs = Date.now() - started
+      if (res.status === 207 || res.status === 200) {
+        return {
+          ok: true,
+          message: secrets.passphrase ? 'WebDAV 连接成功，凭据已保存' : 'WebDAV 连接成功；请设置同步密码以启用端到端加密',
+          latencyMs
+        }
+      }
+      if (res.status === 401 || res.status === 403) return { ok: false, message: '账号或应用密码错误，或没有访问权限', latencyMs }
+      if (res.status === 404) return { ok: false, message: 'WebDAV 地址不存在（HTTP 404），请检查地址', latencyMs }
+      return { ok: false, message: `WebDAV 返回异常状态（HTTP ${res.status}）`, latencyMs }
+    } catch (err: any) {
+      return { ok: false, message: String(err?.message || err), latencyMs: Date.now() - started }
+    }
+  },
+
+  async pull(): Promise<SyncPullResult> {
+    const { config, auth, passphrase } = await requireCredentials()
+    const fileUrl = joinUrl(config.url, config.remotePath)
+    const res = await davRequest(fileUrl, {
+      method: 'GET',
+      headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+    })
+    if (res.status === 404 || res.status === 409) return { exists: false }
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有读取权限')
+    if (res.status < 200 || res.status >= 300) throw new Error(`读取云端数据失败（HTTP ${res.status}）`)
+    if (!res.text.trim()) return { exists: false }
+    const payload = await decryptPayload(res.text, passphrase)
+    return { exists: true, payload, updatedAt: payload.updatedAt }
+  },
+
+  async push(payload: SyncPayload): Promise<SyncPushResult> {
+    const { config, auth, passphrase } = await requireCredentials()
+    const body = await encryptPayload(payload, passphrase)
+    await ensureParent(config.url, config.remotePath, auth)
+    const fileUrl = joinUrl(config.url, config.remotePath)
+    const res = await davRequest(fileUrl, {
+      method: 'PUT',
+      headers: {
+        Authorization: auth,
+        'Content-Type': 'application/json; charset=utf-8'
+      },
+      data: body
+    })
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有写入权限')
+    if (![200, 201, 204].includes(res.status)) {
+      throw new Error(`上传云端数据失败（HTTP ${res.status}）${res.text ? `：${res.text.slice(0, 120)}` : ''}`)
+    }
+    return { ok: true, updatedAt: payload.updatedAt, bytes: body.length }
+  },
+
+  async setLastSync(ts: number): Promise<boolean> {
+    const config = await loadConfig()
+    config.lastSyncAt = ts
+    await saveConfigStore(config)
+    return true
+  },
+
+  async logout(): Promise<SyncStatus> {
+    const config = await loadConfig()
+    config.username = ''
+    await saveConfigStore(config)
+    await Preferences.remove({ key: SECRETS_KEY })
+    return this.status()
+  },
+
+  async checkUpdate(currentVersionCode: number): Promise<MobileUpdateInfo | null> {
+    const config = await loadConfig()
+    const secrets = await loadSecrets()
+    if (!config.url || !config.username || !secrets.password) {
+      throw new Error('请先登录云账号（WebDAV）后再检查更新')
+    }
+    const manifestUrl = joinUrl(config.url, 'Qiyin/updates/android-latest.json')
+    const res = await davRequest(manifestUrl, {
+      method: 'GET',
+      headers: { Authorization: authHeader(config.username, secrets.password) }
+    })
+    if (res.status === 404) return null
+    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误')
+    if (res.status !== 200) throw new Error(`检查更新失败（HTTP ${res.status}）`)
+    let data: any
+    try {
+      data = JSON.parse(res.text)
+    } catch {
+      throw new Error('更新清单格式不正确')
+    }
+    const versionCode = Number(data?.versionCode || 0)
+    if (!versionCode || versionCode <= currentVersionCode) return null
+    return {
+      versionCode,
+      versionName: String(data?.versionName || ''),
+      size: Number(data?.size || 0),
+      notes: String(data?.notes || ''),
+      apkPath: String(data?.apk || 'Qiyin/updates/qiyin-android-latest.apk')
+    }
+  },
+
+  async downloadUpdate(info: MobileUpdateInfo): Promise<{ path: string; size: number }> {
+    const config = await loadConfig()
+    const secrets = await loadSecrets()
+    if (!config.url || !config.username || !secrets.password) {
+      throw new Error('请先登录云账号（WebDAV）')
+    }
+    const url = joinUrl(config.url, info.apkPath)
+    return PuqueNative.downloadUpdateApk({
+      url,
+      headers: { Authorization: authHeader(config.username, secrets.password) },
+      fileName: `puque-${info.versionName || info.versionCode}.apk`
+    })
+  },
+
+  async installUpdate(path: string): Promise<void> {
+    await PuqueNative.installApk({ path })
+  },
+
+}

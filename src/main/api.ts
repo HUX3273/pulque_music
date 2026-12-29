@@ -1,0 +1,1129 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  AlbumDetail,
+  AlbumSummary,
+  ApiSource,
+  ApiTestResult,
+  ArtistDetail,
+  CommentItem,
+  CommentsResult,
+  DownloadQuality,
+  HomeData,
+  LyricResult,
+  MusicSource,
+  OnlinePlaylist,
+  PlayUrlResult,
+  PlaylistPageResult,
+  SearchResult,
+  Track
+} from '@shared/types'
+import { qualityLabel } from '@shared/quality'
+
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const NETEASE_BASE = 'https://music.163.com'
+const OTTER_DEFAULT = 'https://otter-music.pages.dev'
+const GD_BASE = 'https://music-api.gdstudio.xyz/api.php'
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status = 0) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function toHttps(url?: string | null): string | null {
+  if (!url) return null
+  if (url.startsWith('//')) return `https:${url}`
+  return url.replace(/^http:\/\//i, 'https://')
+}
+
+function neImage(url?: string | null, size = 500): string | null {
+  const https = toHttps(url)
+  if (!https) return null
+  try {
+    const u = new URL(https)
+    if (u.hostname.endsWith('music.126.net') && !u.searchParams.has('param')) {
+      u.searchParams.set('param', `${size}y${size}`)
+    }
+    return u.toString()
+  } catch {
+    return https
+  }
+}
+
+function base64url(input: string): string {
+  return Buffer.from(input, 'utf8').toString('base64url')
+}
+
+function normalizeText(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
+}
+
+function artistKey(artists: string[]): string {
+  return (artists || []).map(normalizeText).filter(Boolean).sort().join('/')
+}
+
+function trackKey(track: Pick<Track, 'name' | 'artist'>): string {
+  return `${normalizeText(track.name)}|${artistKey(track.artist || [])}`
+}
+
+function stripTrack(track: Track): Track {
+  return {
+    id: String(track.id),
+    name: track.name || '未知歌曲',
+    artist: Array.isArray(track.artist) ? track.artist.filter(Boolean) : [],
+    album: track.album || '未知专辑',
+    pic: track.pic || null,
+    source: track.source,
+    url_id: track.url_id ? String(track.url_id) : String(track.id),
+    pic_id: track.pic_id ? String(track.pic_id) : undefined,
+    lyric_id: track.lyric_id ? String(track.lyric_id) : String(track.id),
+    duration: track.duration || 0,
+    albumId: track.albumId ? String(track.albumId) : undefined,
+    artistIds: track.artistIds,
+    fee: track.fee
+  }
+}
+
+class ApiCache {
+  private mem = new Map<string, { expiresAt: number; value: unknown }>()
+
+  constructor(private dir: string) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+
+  private file(key: string): string {
+    return path.join(this.dir, `${crypto.createHash('sha1').update(key).digest('hex')}.json`)
+  }
+
+  get<T>(key: string): T | undefined {
+    const now = Date.now()
+    const hit = this.mem.get(key)
+    if (hit) {
+      if (hit.expiresAt > now) return hit.value as T
+      this.mem.delete(key)
+    }
+    try {
+      const file = this.file(key)
+      if (!fs.existsSync(file)) return undefined
+      const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { expiresAt: number; value: T }
+      if (disk.expiresAt > now) {
+        this.mem.set(key, disk)
+        return disk.value
+      }
+      fs.rmSync(file, { force: true })
+    } catch {
+      // ignore corrupt cache
+    }
+    return undefined
+  }
+
+  set(key: string, value: unknown, ttlMs: number): void {
+    const entry = { expiresAt: Date.now() + ttlMs, value }
+    this.mem.set(key, entry)
+    const file = this.file(key)
+    fs.promises.writeFile(file, JSON.stringify(entry), 'utf8').catch(() => undefined)
+  }
+
+  clear(): void {
+    this.mem.clear()
+    try {
+      fs.rmSync(this.dir, { recursive: true, force: true })
+      fs.mkdirSync(this.dir, { recursive: true })
+    } catch {
+      // ignore
+    }
+  }
+}
+
+class RateLimiter {
+  private stamps: number[] = []
+
+  async acquire(): Promise<void> {
+    for (;;) {
+      const now = Date.now()
+      this.stamps = this.stamps.filter((t) => now - t < 60_000)
+      const last10 = this.stamps.filter((t) => now - t < 10_000)
+      if (last10.length < 4 && this.stamps.length < 9) {
+        this.stamps.push(now)
+        return
+      }
+      const waitUntil =
+        last10.length >= 4 ? Math.min(...last10) + 10_000 : Math.min(...this.stamps) + 60_000
+      await sleep(Math.max(300, waitUntil - now + 150))
+    }
+  }
+}
+
+interface UrlCandidate {
+  url: string
+  br: number
+  size?: number
+  type?: string
+  trial?: boolean
+  fallback?: boolean
+  fallbackFrom?: string
+}
+
+export class MusicApi {
+  private cache: ApiCache
+  private limiter = new RateLimiter()
+  private inflight = new Map<string, Promise<unknown>>()
+
+  constructor(
+    cacheDir: string,
+    private getApiBase: () => string
+  ) {
+    this.cache = new ApiCache(cacheDir)
+  }
+
+  private apiBase(): string {
+    return (this.getApiBase() || OTTER_DEFAULT).replace(/\/+$/, '')
+  }
+
+  private streamUrl(url: string): string {
+    return `puque://stream/${base64url(url)}`
+  }
+
+  private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+    const hit = this.cache.get<T>(key)
+    if (hit !== undefined) return hit
+    const running = this.inflight.get(key) as Promise<T> | undefined
+    if (running) return running
+    const promise = loader()
+      .then((value) => {
+        this.cache.set(key, value, ttlMs)
+        return value
+      })
+      .finally(() => {
+        this.inflight.delete(key)
+      })
+    this.inflight.set(key, promise)
+    return promise
+  }
+
+  private async fetchJson<T = any>(
+    url: string,
+    init: RequestInit = {},
+    timeoutMs = 15_000
+  ): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          'User-Agent': UA,
+          Accept: 'application/json, text/plain, */*',
+          ...(init.headers || {})
+        }
+      })
+    } catch (err: any) {
+      throw new ApiError(err?.name === 'TimeoutError' ? '请求超时，请检查网络' : `网络请求失败：${err?.message || err}`, 0)
+    }
+    const text = await res.text()
+    if (!res.ok) {
+      throw new ApiError(text.slice(0, 200) || `HTTP ${res.status}`, res.status)
+    }
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw new ApiError('接口返回了无法解析的数据', res.status)
+    }
+  }
+
+  private async fetchWithRetry<T = any>(
+    url: string,
+    init: RequestInit = {},
+    attempts = 3
+  ): Promise<T> {
+    const delays = [900, 2200, 4200]
+    let lastErr: unknown
+    for (let i = 0; i < attempts; i++) {
+      try {
+        return await this.fetchJson<T>(url, init)
+      } catch (err) {
+        lastErr = err
+        const status = err instanceof ApiError ? err.status : 0
+        const retryable = status === 0 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 521
+        if (!retryable || i === attempts - 1) break
+        await sleep(delays[Math.min(i, delays.length - 1)])
+      }
+    }
+    throw lastErr
+  }
+
+  private async otterGet(params: Record<string, string | number>): Promise<any> {
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) qs.set(k, String(v))
+    const data = await this.fetchWithRetry(`${this.apiBase()}/music-api?${qs.toString()}`)
+    if (data && typeof data === 'object' && !Array.isArray(data) && 'error' in data) {
+      throw new ApiError(String(data.error || '上游接口错误'), Number(data.status) || 502)
+    }
+    return data
+  }
+
+  private async otterPost(pathname: string, body: Record<string, unknown>): Promise<any> {
+    const data = await this.fetchWithRetry(`${this.apiBase()}/music-api${pathname}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    if (data && typeof data === 'object' && 'error' in data) {
+      throw new ApiError(String(data.error || '上游接口错误'), Number(data.status) || 502)
+    }
+    return data
+  }
+
+  private async gdGet(params: Record<string, string | number>): Promise<any> {
+    await this.limiter.acquire()
+    const qs = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) qs.set(k, String(v))
+    const data = await this.fetchJson(`${GD_BASE}?${qs.toString()}`)
+    if (data && typeof data === 'object' && !Array.isArray(data) && 'error' in data) {
+      throw new ApiError(String(data.error || 'GD 音乐台接口错误'), Number(data.status) || 502)
+    }
+    return data
+  }
+
+  private async neGet(pathname: string): Promise<any> {
+    return this.fetchJson(`${NETEASE_BASE}${pathname}`, {
+      headers: {
+        Referer: 'https://music.163.com/',
+        Origin: 'https://music.163.com',
+        Cookie: 'os=pc; appver=2.9.7'
+      }
+    })
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mapping helpers
+  // ---------------------------------------------------------------------------
+
+  private mapCloudSong(s: any): Track {
+    const ar = s.ar || s.artists || []
+    const al = s.al || s.album || {}
+    return stripTrack({
+      id: String(s.id),
+      name: s.name || '未知歌曲',
+      artist: ar.map((a: any) => a?.name).filter(Boolean),
+      album: al.name || '未知专辑',
+      pic: neImage(al.picUrl, 500),
+      source: 'netease',
+      url_id: String(s.id),
+      pic_id: al.pic_str ? String(al.pic_str) : al.id ? String(al.id) : undefined,
+      lyric_id: String(s.id),
+      duration: s.dt ?? s.duration ?? 0,
+      albumId: al.id ? String(al.id) : undefined,
+      artistIds: ar.map((a: any) => (a?.id ? String(a.id) : '')).filter(Boolean),
+      fee: s.fee
+    })
+  }
+
+  private mapGdTrack(t: any, source: MusicSource): Track {
+    const artists = Array.isArray(t.artist) ? t.artist : t.artist ? [t.artist] : []
+    return stripTrack({
+      id: String(t.id),
+      name: t.name || '未知歌曲',
+      artist: artists.filter(Boolean),
+      album: t.album || '未知专辑',
+      pic: toHttps(t.pic),
+      source,
+      url_id: String(t.url_id || t.id),
+      pic_id: t.pic_id ? String(t.pic_id) : undefined,
+      lyric_id: t.lyric_id ? String(t.lyric_id) : String(t.id),
+      duration: t.duration || 0
+    })
+  }
+
+  private mapPlaylistSummary(p: any): OnlinePlaylist {
+    return {
+      id: String(p.id),
+      name: p.name || '未命名歌单',
+      cover: neImage(p.coverImgUrl || p.picUrl || p.cover, 500),
+      description: p.description || p.copywriter || '',
+      creator: p.creator?.nickname || p.creator?.name || '',
+      creatorAvatar: neImage(p.creator?.avatarUrl, 100),
+      trackCount: Number(p.trackCount || 0),
+      playCount: Number(p.playCount || p.playcount || 0),
+      updateFrequency: p.updateFrequency || '',
+      tags: Array.isArray(p.tags) ? p.tags : []
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // NetEase direct public API
+  // ---------------------------------------------------------------------------
+
+  private async neSearch(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    const offset = (page - 1) * limit
+    const data = await this.neGet(
+      `/api/cloudsearch/pc?s=${encodeURIComponent(keyword)}&type=1&limit=${limit}&offset=${offset}`
+    )
+    const songs: any[] = data?.result?.songs || []
+    const total = typeof data?.result?.songCount === 'number' ? data.result.songCount : undefined
+    const items = songs.map((s) => this.mapCloudSong(s))
+    return {
+      items,
+      hasMore: total !== undefined ? offset + items.length < total : items.length >= limit,
+      total,
+      source: 'netease'
+    }
+  }
+
+  private async searchNetease(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    try {
+      return await this.neSearch(keyword, page, limit)
+    } catch (err) {
+      const data = await this.otterGet({
+        types: 'search',
+        source: '_netease',
+        name: keyword,
+        count: limit,
+        pages: page
+      })
+      const list: any[] = Array.isArray(data) ? data : []
+      const items = list.map((t) => this.mapGdTrack(t, 'netease'))
+      return { items, hasMore: items.length >= limit, source: 'netease' }
+    }
+  }
+
+  private async searchJoox(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    let data: any
+    try {
+      data = await this.otterGet({
+        types: 'search',
+        source: 'joox',
+        name: keyword,
+        count: limit,
+        pages: page
+      })
+    } catch {
+      data = await this.gdGet({
+        types: 'search',
+        source: 'joox',
+        name: keyword,
+        count: limit,
+        pages: page
+      })
+    }
+    const list: any[] = Array.isArray(data) ? data : []
+    const items = list.map((t) => this.mapGdTrack(t, 'joox'))
+    return { items, hasMore: items.length >= limit, source: 'joox' }
+  }
+
+  async search(
+    keyword: string,
+    source: ApiSource = 'all',
+    page = 1,
+    limit = 20
+  ): Promise<SearchResult> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, source }
+    const key = `search:v2:${source}:${normalizeText(q)}:${page}:${limit}`
+    return this.cached(key, 5 * 60_000, async () => {
+      if (source === 'netease') return this.searchNetease(q, page, limit)
+      if (source === 'joox') return this.searchJoox(q, page, limit)
+      const [ne, joox] = await Promise.allSettled([
+        this.searchNetease(q, page, limit),
+        this.searchJoox(q, page, limit)
+      ])
+      if (ne.status === 'rejected' && joox.status === 'rejected') {
+        throw new Error(`搜索失败：${(ne.reason as Error)?.message || '网络异常'}`)
+      }
+      const neItems = ne.status === 'fulfilled' ? ne.value.items : []
+      const jooxItems = joox.status === 'fulfilled' ? joox.value.items : []
+      const seen = new Set(neItems.map((t) => trackKey(t)))
+      const merged = [...neItems]
+      for (const item of jooxItems) {
+        const k = trackKey(item)
+        if (!seen.has(k)) {
+          seen.add(k)
+          merged.push(item)
+        }
+      }
+      const total =
+        (ne.status === 'fulfilled' ? ne.value.total || 0 : 0) +
+        (joox.status === 'fulfilled' ? joox.value.items.length : 0)
+      return {
+        items: merged,
+        hasMore:
+          (ne.status === 'fulfilled' && ne.value.hasMore) ||
+          (joox.status === 'fulfilled' && joox.value.hasMore),
+        total: total || undefined,
+        source: 'all'
+      }
+    })
+  }
+
+  async suggest(keyword: string): Promise<{ text: string; type: string }[]> {
+    const q = keyword.trim()
+    if (!q) return []
+    try {
+      const data = await this.neGet(`/api/search/suggest/web?csrf_token=&s=${encodeURIComponent(q)}`)
+      const r = data?.result || {}
+      const out: { text: string; type: string }[] = []
+      const seen = new Set<string>()
+      const push = (text: string, type: string) => {
+        const t = (text || '').trim()
+        if (!t || seen.has(`${type}:${t}`)) return
+        seen.add(`${type}:${t}`)
+        out.push({ text: t, type })
+      }
+      for (const s of (r.songs || []).slice(0, 5)) {
+        const artists = (s.artists || []).map((a: any) => a.name).join(' / ')
+        push(artists ? `${s.name} - ${artists}` : s.name, 'song')
+      }
+      for (const a of (r.artists || []).slice(0, 3)) push(a.name, 'artist')
+      for (const al of (r.albums || []).slice(0, 2)) push(al.name, 'album')
+      for (const p of (r.playlists || []).slice(0, 2)) push(p.name, 'playlist')
+      return out.slice(0, 10)
+    } catch {
+      return []
+    }
+  }
+
+  private async fillPlaylistTracks(p: any): Promise<Track[]> {
+    if (Array.isArray(p.tracks) && p.tracks.length > 0) {
+      return p.tracks.map((t: any) => this.mapCloudSong(t))
+    }
+    const ids: string[] = (p.trackIds || []).map((t: any) => String(t.id)).filter(Boolean)
+    if (!ids.length) return []
+    const out: Track[] = []
+    for (let i = 0; i < ids.length; i += 300) {
+      const batch = ids.slice(i, i + 300)
+      const data = await this.neGet(`/api/song/detail/?ids=${encodeURIComponent(`[${batch.join(',')}]`)}`)
+      for (const s of data?.songs || []) out.push(this.mapCloudSong(s))
+    }
+    return out
+  }
+
+  private async nePlaylist(id: string): Promise<OnlinePlaylist> {
+    try {
+      const data = await this.neGet(`/api/v6/playlist/detail?id=${encodeURIComponent(id)}&n=1000`)
+      const p = data?.playlist
+      if (!p) throw new ApiError('歌单不存在或已被删除', 404)
+      const tracks = await this.fillPlaylistTracks(p)
+      return {
+        ...this.mapPlaylistSummary(p),
+        tracks,
+        isChart: Boolean(p.specialType)
+      }
+    } catch (err) {
+      const data = await this.otterPost('/netease/playlist', { playlistId: id })
+      if (!data?.id) throw err
+      const tracks = (data.tracks || []).map((t: any) => this.mapCloudSong(t))
+      return { ...this.mapPlaylistSummary(data), tracks, isChart: Boolean(data.specialType) }
+    }
+  }
+
+  async getPlaylist(id: string): Promise<OnlinePlaylist> {
+    return this.cached(`playlist:v2:${id}`, 30 * 60_000, () => this.nePlaylist(id))
+  }
+
+  private async neToplist(): Promise<OnlinePlaylist[]> {
+    try {
+      const data = await this.otterPost('/netease/toplist', {})
+      const list: any[] = data?.data?.list || data?.list || []
+      if (list.length) {
+        return list.map((c) => ({
+          ...this.mapPlaylistSummary(c),
+          isChart: true,
+          topTracks: (c.tracks || []).map((t: any) => ({
+            name: t.first || '',
+            artist: t.second || ''
+          }))
+        }))
+      }
+    } catch {
+      // fall through to direct API
+    }
+    const data = await this.neGet('/api/toplist')
+    const list: any[] = data?.list || []
+    return list.map((c) => ({
+      ...this.mapPlaylistSummary(c),
+      isChart: true,
+      topTracks: []
+    }))
+  }
+
+  async getCharts(): Promise<OnlinePlaylist[]> {
+    return this.cached('charts:v2', 30 * 60_000, () => this.neToplist())
+  }
+
+  private async neRecommend(): Promise<OnlinePlaylist[]> {
+    try {
+      const data = await this.neGet('/api/personalized/playlist?limit=12')
+      const list: any[] = data?.result || []
+      return list.map((p) => this.mapPlaylistSummary(p))
+    } catch {
+      const data = await this.otterPost('/netease/recommend', {})
+      const list: any[] = data?.data?.result || data?.result || []
+      return list.map((p) => this.mapPlaylistSummary(p))
+    }
+  }
+
+  private async nePlaylistSquare(
+    cat: string,
+    order: string,
+    limit: number,
+    offset: number
+  ): Promise<PlaylistPageResult> {
+    try {
+      const data = await this.neGet(
+        `/api/playlist/list?cat=${encodeURIComponent(cat)}&order=${encodeURIComponent(order)}&limit=${limit}&offset=${offset}`
+      )
+      const list: any[] = data?.playlists || []
+      return { playlists: list.map((p) => this.mapPlaylistSummary(p)), hasMore: list.length >= limit }
+    } catch {
+      const data = await this.otterPost('/netease/playlists', { cat, order, limit, offset })
+      const list: any[] = data?.data?.playlists || data?.playlists || []
+      return { playlists: list.map((p) => this.mapPlaylistSummary(p)), hasMore: list.length >= limit }
+    }
+  }
+
+  async getPlaylistSquare(
+    cat = '全部',
+    order = 'hot',
+    limit = 24,
+    offset = 0
+  ): Promise<PlaylistPageResult> {
+    return this.cached(`square:v2:${cat}:${order}:${limit}:${offset}`, 15 * 60_000, () =>
+      this.nePlaylistSquare(cat, order, limit, offset)
+    )
+  }
+
+  async getHome(force = false): Promise<HomeData> {
+    const key = 'home:v3'
+    if (!force) {
+      const hit = this.cache.get<HomeData>(key)
+      if (hit) return hit
+    }
+    const [rec, charts, square] = await Promise.allSettled([
+      this.neRecommend(),
+      this.neToplist(),
+      this.nePlaylistSquare('全部', 'hot', 12, 0)
+    ])
+    const recommended = rec.status === 'fulfilled' ? rec.value : []
+    const chartList = charts.status === 'fulfilled' ? charts.value : []
+    const hotPlaylists = square.status === 'fulfilled' ? square.value.playlists : []
+    if (!recommended.length && !chartList.length && !hotPlaylists.length) {
+      throw new Error('首页内容加载失败，请检查网络后重试')
+    }
+    const data: HomeData = {
+      recommended,
+      hotPlaylists,
+      charts: chartList.slice(0, 4),
+      fetchedAt: Date.now()
+    }
+    this.cache.set(key, data, 10 * 60_000)
+    return data
+  }
+
+  private async neArtist(id: string): Promise<ArtistDetail> {
+    let artist: any = null
+    let hotSongs: any[] = []
+    let albums: any[] = []
+    try {
+      const [a, al] = await Promise.allSettled([
+        this.neGet(`/api/artist/${encodeURIComponent(id)}`),
+        this.neGet(`/api/artist/albums/${encodeURIComponent(id)}?limit=12&offset=0`)
+      ])
+      if (a.status === 'fulfilled') {
+        artist = a.value?.artist || null
+        hotSongs = a.value?.hotSongs || []
+      }
+      if (al.status === 'fulfilled') albums = al.value?.hotAlbums || []
+      if (!artist) throw new ApiError('歌手信息加载失败', 404)
+    } catch (err) {
+      const data = await this.otterPost('/netease/artist', { id })
+      artist = data?.data?.artist || data?.artist
+      hotSongs = data?.data?.hotSongs || data?.hotSongs || []
+      if (!artist) throw err
+      try {
+        const al = await this.otterPost('/netease/artist/albums', { id, limit: 12, offset: 0 })
+        albums = al?.data?.hotAlbums || al?.hotAlbums || []
+      } catch {
+        albums = []
+      }
+    }
+    const albumList: AlbumSummary[] = albums.map((a: any) => ({
+      id: String(a.id),
+      name: a.name || '未命名专辑',
+      cover: neImage(a.picUrl || a.blurPicUrl, 500),
+      publishTime: a.publishTime,
+      trackCount: a.size || a.trackCount || 0
+    }))
+    return {
+      id: String(artist.id || id),
+      name: artist.name || '未知歌手',
+      pic: neImage(artist.picUrl || artist.img1v1Url, 500),
+      alias: artist.alias || artist.alia || [],
+      briefDesc: artist.briefDesc || artist.description || '',
+      musicSize: Number(artist.musicSize || 0),
+      albumSize: Number(artist.albumSize || 0),
+      hotSongs: hotSongs.map((s) => this.mapCloudSong(s)),
+      albums: albumList
+    }
+  }
+
+  async getArtist(id: string): Promise<ArtistDetail> {
+    return this.cached(`artist:v2:${id}`, 30 * 60_000, () => this.neArtist(id))
+  }
+
+  private async neAlbum(id: string): Promise<AlbumDetail> {
+    let album: any = null
+    let songs: any[] = []
+    try {
+      const data = await this.neGet(`/api/album/${encodeURIComponent(id)}`)
+      album = data?.album || null
+      songs = data?.songs || album?.songs || []
+      if (!album) throw new ApiError('专辑不存在或已被删除', 404)
+    } catch (err) {
+      const data = await this.otterPost('/netease/album', { id })
+      album = data?.data?.album || data?.album
+      songs = data?.data?.songs || data?.songs || album?.songs || []
+      if (!album) throw err
+    }
+    const artistName = album.artist?.name || album.artists?.[0]?.name || '未知歌手'
+    const artistId = album.artist?.id || album.artists?.[0]?.id
+    return {
+      id: String(album.id || id),
+      name: album.name || '未命名专辑',
+      pic: neImage(album.picUrl || album.blurPicUrl, 500),
+      artist: artistName,
+      artistId: artistId ? String(artistId) : undefined,
+      publishTime: album.publishTime,
+      description: album.description || album.briefDesc || '',
+      tracks: songs.map((s) => this.mapCloudSong(s))
+    }
+  }
+
+  async getAlbum(id: string): Promise<AlbumDetail> {
+    return this.cached(`album:v2:${id}`, 30 * 60_000, () => this.neAlbum(id))
+  }
+
+  private async neLyric(id: string): Promise<LyricResult> {
+    try {
+      const data = await this.neGet(`/api/song/lyric?id=${encodeURIComponent(id)}&lv=1&kv=1&tv=-1`)
+      const lyric = data?.lrc?.lyric || ''
+      const tlyric = data?.tlyric?.lyric || ''
+      if (lyric) return { lyric, tlyric }
+    } catch {
+      // fall through to otter
+    }
+    const data = await this.otterGet({ types: 'lyric', source: '_netease', id })
+    return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
+  }
+
+  async getLyric(track: Track): Promise<LyricResult> {
+    if (track.source === 'local') return { lyric: '', tlyric: '' }
+    const id = track.lyric_id || track.id
+    return this.cached(`lyric:v2:${track.source}:${id}`, 24 * 60 * 60_000, async () => {
+      if (track.source === 'netease') {
+        try {
+          const res = await this.neLyric(id)
+          if (res.lyric) return res
+        } catch {
+          // fall through
+        }
+        try {
+          const data = await this.otterGet({ types: 'lyric', source: 'netease', id })
+          return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
+        } catch {
+          return { lyric: '', tlyric: '' }
+        }
+      }
+      try {
+        const data = await this.otterGet({ types: 'lyric', source: 'joox', id })
+        return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
+      } catch {
+        try {
+          const data = await this.gdGet({ types: 'lyric', source: 'joox', id })
+          return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
+        } catch {
+          return { lyric: '', tlyric: '' }
+        }
+      }
+    })
+  }
+
+  async getPic(track: Track, size = 500): Promise<string | null> {
+    if (track.pic && (track.pic.startsWith('puque://') || track.pic.startsWith('qiyin://'))) return track.pic
+    if (track.pic && track.pic.startsWith('http')) return neImage(track.pic, size) || track.pic
+    if (track.source === 'local') return null
+    const id = track.pic_id || track.id
+    return this.cached(`pic:v2:${track.source}:${id}:${size}`, 24 * 60 * 60_000, async () => {
+      if (track.source === 'netease') {
+        try {
+          const data = await this.otterGet({ types: 'pic', source: 'netease', id, size })
+          if (data?.url) return toHttps(data.url)
+        } catch {
+          // fall through
+        }
+        try {
+          const data = await this.neGet(`/api/song/detail/?ids=${encodeURIComponent(`[${track.id}]`)}`)
+          const url = data?.songs?.[0]?.album?.picUrl || data?.songs?.[0]?.al?.picUrl
+          if (url) return toHttps(url)
+        } catch {
+          // fall through
+        }
+        try {
+          const data = await this.gdGet({ types: 'pic', source: 'netease', id, size })
+          return toHttps(data?.url)
+        } catch {
+          return null
+        }
+      }
+      try {
+        const data = await this.otterGet({ types: 'pic', source: 'joox', id, size })
+        return toHttps(data?.url)
+      } catch {
+        try {
+          const data = await this.gdGet({ types: 'pic', source: 'joox', id, size })
+          return toHttps(data?.url)
+        } catch {
+          return null
+        }
+      }
+    })
+  }
+
+  private mapComment(c: any): CommentItem {
+    const replied = Array.isArray(c.beReplied) && c.beReplied.length ? c.beReplied[0] : null
+    return {
+      id: String(c.commentId || c.id || Math.random()),
+      user: c.user?.nickname || '匿名用户',
+      avatar: toHttps(c.user?.avatarUrl),
+      content: c.content || '',
+      time: Number(c.time || 0),
+      timeStr: c.timeStr || '',
+      likedCount: Number(c.likedCount || 0),
+      location: c.ipLocation?.location || '',
+      repliedUser: replied?.user?.nickname,
+      repliedContent: replied?.content
+    }
+  }
+
+  async getComments(id: string, limit = 20, offset = 0): Promise<CommentsResult> {
+    return this.cached(`comments:v2:${id}:${limit}:${offset}`, 10 * 60_000, async () => {
+      try {
+        const data = await this.neGet(
+          `/api/v1/resource/comments/R_SO_4_${encodeURIComponent(id)}?limit=${limit}&offset=${offset}`
+        )
+        return {
+          hot: offset === 0 ? (data?.hotComments || []).map((c: any) => this.mapComment(c)) : [],
+          comments: (data?.comments || []).map((c: any) => this.mapComment(c)),
+          total: Number(data?.total || 0),
+          more: Boolean(data?.more)
+        }
+      } catch {
+        const data = await this.otterPost('/netease/comments/hot', { id, limit, offset })
+        const d = data?.data || data || {}
+        return {
+          hot: offset === 0 ? (d.hotComments || []).map((c: any) => this.mapComment(c)) : [],
+          comments: (d.comments || []).map((c: any) => this.mapComment(c)),
+          total: Number(d.total || 0),
+          more: Boolean(d.hasMore || d.more)
+        }
+      }
+    })
+  }
+
+  // ---------------------------------------------------------------------------
+  // URL resolution
+  // ---------------------------------------------------------------------------
+
+  private async neDirectUrl(id: string, brKbps: number): Promise<UrlCandidate | null> {
+    const data = await this.neGet(
+      `/api/song/enhance/player/url?id=${encodeURIComponent(id)}&ids=${encodeURIComponent(`[${id}]`)}&br=${brKbps * 1000}`
+    )
+    const item = data?.data?.[0]
+    if (!item?.url) return null
+    return {
+      url: toHttps(item.url) as string,
+      br: Math.round(Number(item.br || brKbps * 1000) / 1000),
+      size: Number(item.size || 0) || undefined,
+      type: item.type || item.encodeType || undefined,
+      trial: Boolean(item.freeTrialInfo)
+    }
+  }
+
+  private async gdUrl(
+    source: MusicSource,
+    id: string,
+    br: number,
+    forceRefresh = false
+  ): Promise<UrlCandidate | null> {
+    let data: any
+    const params: Record<string, string | number> = { types: 'url', source, id, br }
+    if (forceRefresh) params._t = Date.now()
+    try {
+      data = await this.otterGet(params)
+    } catch {
+      data = await this.gdGet({ types: 'url', source, id, br })
+    }
+    if (!data?.url) return null
+    return {
+      url: toHttps(data.url) as string,
+      br: Number(data.br || br),
+      size: Number(data.size || 0) || undefined
+    }
+  }
+
+  private toPlayUrl(
+    candidate: UrlCandidate,
+    requestedBr: number,
+    source: MusicSource,
+    fallbackFrom?: string
+  ): PlayUrlResult {
+    const actualBr = candidate.br || requestedBr
+    const isLosslessDowngrade = requestedBr >= 740 && actualBr < 740
+    const fallback =
+      candidate.fallback ||
+      Boolean(fallbackFrom) ||
+      isLosslessDowngrade ||
+      (requestedBr === 999 && actualBr < 999 && actualBr < 740)
+    return {
+      url: candidate.url,
+      streamUrl: this.streamUrl(candidate.url),
+      br: actualBr,
+      size: candidate.size,
+      type: candidate.type,
+      source,
+      quality: qualityLabel(actualBr),
+      trial: candidate.trial,
+      fallback,
+      fallbackFrom: fallbackFrom || (isLosslessDowngrade ? qualityLabel(requestedBr) : undefined),
+      expiresAt: Date.now() + 8 * 60_000
+    }
+  }
+
+  private async resolveNeteaseUrl(
+    track: Track,
+    br: number,
+    forceRefresh = false
+  ): Promise<PlayUrlResult | null> {
+    const id = track.url_id || track.id
+    const key = `url:v3:netease:${id}:${br}`
+    if (!forceRefresh) {
+      const hit = this.cache.get<PlayUrlResult>(key)
+      if (hit && hit.expiresAt > Date.now() + 45_000) return hit
+    }
+    const requested = br as DownloadQuality
+    let result: PlayUrlResult | null = null
+
+    if (br >= 740) {
+      const lossless = await this.gdUrl('netease', id, br, forceRefresh).catch(() => null)
+      if (lossless) {
+        result = this.toPlayUrl(lossless, br, 'netease')
+      } else {
+        const direct = await this.neDirectUrl(id, 320).catch(() => null)
+        if (direct) result = this.toPlayUrl({ ...direct, fallback: true }, br, 'netease', qualityLabel(br))
+      }
+    } else {
+      const direct = await this.neDirectUrl(id, br).catch(() => null)
+      if (direct && !direct.trial) {
+        result = this.toPlayUrl(direct, br, 'netease')
+      } else {
+        const gd = await this.gdUrl('netease', id, br, forceRefresh).catch(() => null)
+        if (gd) {
+          result = this.toPlayUrl(gd, br, 'netease')
+        } else if (direct?.trial) {
+          result = this.toPlayUrl(direct, br, 'netease')
+        } else {
+          for (const fallbackBr of [320, 192, 128].filter((b) => b < br)) {
+            const lower = await this.neDirectUrl(id, fallbackBr).catch(() => null)
+            if (lower && !lower.trial) {
+              result = this.toPlayUrl({ ...lower, fallback: true }, br, 'netease', qualityLabel(br))
+              break
+            }
+          }
+        }
+      }
+    }
+
+    if (result) this.cache.set(key, result, 8 * 60_000)
+    return result
+  }
+
+  private async resolveJooxUrl(
+    track: Track,
+    br: number,
+    forceRefresh = false
+  ): Promise<PlayUrlResult | null> {
+    const id = track.url_id || track.id
+    const key = `url:v3:joox:${id}:${br}`
+    if (!forceRefresh) {
+      const hit = this.cache.get<PlayUrlResult>(key)
+      if (hit && hit.expiresAt > Date.now() + 45_000) return hit
+    }
+    const reqBr = Math.min(br, 320)
+    let candidate: UrlCandidate | null = null
+    try {
+      const params: Record<string, string | number> = { types: 'url', source: 'joox', id, br: reqBr }
+      if (forceRefresh) params._t = Date.now()
+      const data = await this.otterGet(params)
+      if (data?.url) {
+        candidate = {
+          url: toHttps(data.url) as string,
+          br: Number(data.br || reqBr),
+          size: Number(data.size || 0) || undefined
+        }
+      }
+    } catch {
+      candidate = null
+    }
+    if (!candidate) {
+      try {
+        const data = await this.gdGet({ types: 'url', source: 'joox', id, br: reqBr })
+        if (data?.url) {
+          candidate = {
+            url: toHttps(data.url) as string,
+            br: Number(data.br || reqBr),
+            size: Number(data.size || 0) || undefined
+          }
+        }
+      } catch {
+        candidate = null
+      }
+    }
+    if (candidate) {
+      const result = this.toPlayUrl(
+        candidate,
+        br,
+        'joox',
+        br > 320 ? qualityLabel(br) : undefined
+      )
+      this.cache.set(key, result, 8 * 60_000)
+      return result
+    }
+    return null
+  }
+
+  private async fallbackSearch(
+    track: Track,
+    target: 'netease' | 'joox',
+    br: number,
+    forceRefresh: boolean
+  ): Promise<PlayUrlResult | null> {
+    const query = `${track.name} ${track.artist?.[0] || ''}`.trim()
+    if (!query) return null
+    try {
+      const res = target === 'netease' ? await this.searchNetease(query, 1, 8) : await this.searchJoox(query, 1, 8)
+      const nameKey = normalizeText(track.name)
+      const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
+      const match =
+        res.items.find((c) => {
+          const cn = normalizeText(c.name)
+          const ca = (c.artist || []).map(normalizeText)
+          const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
+          const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
+          return nameOk && artistOk
+        }) || res.items.find((c) => normalizeText(c.name) === nameKey)
+      if (!match) return null
+      const resolved =
+        target === 'netease'
+          ? await this.resolveNeteaseUrl(match, Math.min(br, 320), forceRefresh)
+          : await this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
+      if (!resolved) return null
+      return {
+        ...resolved,
+        fallback: true,
+        fallbackFrom: track.source === 'netease' ? '网易云' : 'Joox'
+      }
+    } catch {
+      return null
+    }
+  }
+
+  async getPlayUrl(
+    track: Track,
+    br: number = 320,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<PlayUrlResult> {
+    if (track.source === 'local') {
+      if (!track.filePath) throw new Error('本地文件路径缺失')
+      const url = `puque://media/${base64url(track.filePath)}`
+      return {
+        url,
+        streamUrl: url,
+        br: track.bitrate ? Math.round(track.bitrate / 1000) : 0,
+        size: track.size,
+        type: track.format,
+        source: 'local',
+        quality: track.lossless ? '无损' : '本地',
+        expiresAt: Date.now() + 24 * 60 * 60_000
+      }
+    }
+    const force = Boolean(options.forceRefresh)
+    let result: PlayUrlResult | null = null
+    if (track.source === 'netease') {
+      result = await this.resolveNeteaseUrl(track, br, force)
+      if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
+    } else {
+      result = await this.resolveJooxUrl(track, br, force)
+      if (!result) result = await this.fallbackSearch(track, 'netease', br, force)
+    }
+    if (!result) {
+      throw new Error('暂时没有找到可用的播放地址，请稍后重试或切换音质')
+    }
+    return result
+  }
+
+  async prefetchUrl(track: Track, br: number): Promise<void> {
+    if (track.source === 'local') return
+    try {
+      await this.getPlayUrl(track, br)
+    } catch {
+      // prefetch is best-effort
+    }
+  }
+
+  async testConnection(): Promise<ApiTestResult> {
+    const started = Date.now()
+    const [ne, otter] = await Promise.allSettled([
+      this.neGet('/api/song/detail/?ids=%5B254037%5D'),
+      this.fetchJson(`${this.apiBase()}/health`, {}, 8000)
+    ])
+    const neteaseOk = ne.status === 'fulfilled' && Boolean(ne.value?.songs?.length)
+    const otterOk = otter.status === 'fulfilled'
+    let jooxOk = false
+    if (otterOk) {
+      try {
+        const data = await this.otterGet({ types: 'pic', source: 'joox', id: '97bed47888f4562e', size: 300 })
+        jooxOk = Boolean(data?.url)
+      } catch {
+        jooxOk = false
+      }
+    }
+    const latencyMs = Date.now() - started
+    const ok = neteaseOk
+    return {
+      ok,
+      netease: neteaseOk,
+      joox: jooxOk,
+      latencyMs,
+      message: ok
+        ? jooxOk
+          ? '网易云与 Joox 音源均可用'
+          : '网易云音源可用；Joox 音源当前可能受限，播放时会自动回退'
+        : '网易云接口连接失败，请检查网络或代理设置'
+    }
+  }
+
+  clearCache(): void {
+    this.cache.clear()
+  }
+}

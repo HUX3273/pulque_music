@@ -1,0 +1,156 @@
+export interface LyricLine {
+  time: number
+  text: string
+  translation?: string
+}
+
+export interface ParsedLyrics {
+  lines: LyricLine[]
+  synced: boolean
+  hasTranslation: boolean
+  raw: string
+}
+
+const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
+
+function parseTimestampLines(raw: string): { lines: { time: number; text: string }[]; offset: number } {
+  const lines: { time: number; text: string }[] = []
+  let offset = 0
+  const offsetMatch = /\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw)
+  if (offsetMatch) offset = Number(offsetMatch[1]) || 0
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    TIME_TAG.lastIndex = 0
+    const stamps: number[] = []
+    let match: RegExpExecArray | null
+    while ((match = TIME_TAG.exec(line))) {
+      const min = Number(match[1])
+      const sec = Number(match[2])
+      const fracRaw = match[3] || ''
+      let ms = 0
+      if (fracRaw.length === 1) ms = Number(fracRaw) * 100
+      else if (fracRaw.length === 2) ms = Number(fracRaw) * 10
+      else if (fracRaw.length >= 3) ms = Number(fracRaw.slice(0, 3))
+      stamps.push(min * 60_000 + sec * 1000 + ms)
+    }
+    if (!stamps.length) continue
+    const text = line.replace(TIME_TAG, '').replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    for (const time of stamps) lines.push({ time: Math.max(0, time + offset), text })
+  }
+  lines.sort((a, b) => a.time - b.time)
+  return { lines, offset }
+}
+
+export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
+  const source = (raw || '').trim()
+  if (!source) return { lines: [], synced: false, hasTranslation: false, raw: '' }
+  const main = parseTimestampLines(source)
+  if (!main.lines.length) {
+    const staticLines = source
+      .split(/\r?\n/)
+      .map((l) => l.replace(TIME_TAG, '').trim())
+      .filter((l) => l && !/^\[(ti|ar|al|by|offset|re|ve|length):/i.test(l))
+    return {
+      lines: staticLines.map((text) => ({ time: -1, text })),
+      synced: false,
+      hasTranslation: false,
+      raw: source
+    }
+  }
+
+  const trans = translationRaw ? parseTimestampLines(translationRaw).lines : []
+  const lines: LyricLine[] = main.lines.map((line, index) => {
+    let translation: string | undefined
+    if (trans.length) {
+      let best: { time: number; text: string } | null = null
+      let bestDiff = Infinity
+      for (const t of trans) {
+        const diff = Math.abs(t.time - line.time)
+        if (diff < bestDiff) {
+          bestDiff = diff
+          best = t
+        }
+      }
+      if (best && bestDiff <= 180 && best.text !== line.text) {
+        translation = best.text
+      } else if (trans.length === main.lines.length && trans[index]?.text !== line.text) {
+        translation = trans[index]?.text
+      }
+    }
+    return { time: line.time, text: line.text, translation }
+  })
+  // Deduplicate identical timestamps + text
+  const deduped: LyricLine[] = []
+  for (const line of lines) {
+    const prev = deduped[deduped.length - 1]
+    if (prev && prev.time === line.time && prev.text === line.text) {
+      if (!prev.translation && line.translation) prev.translation = line.translation
+      continue
+    }
+    deduped.push(line)
+  }
+  return {
+    lines: deduped,
+    synced: true,
+    hasTranslation: deduped.some((l) => Boolean(l.translation)),
+    raw: source
+  }
+}
+
+export function findActiveLine(lines: LyricLine[], timeMs: number): number {
+  if (!lines.length) return -1
+  if (lines[0].time < 0) return -1
+  const target = timeMs + 60
+  let lo = 0
+  let hi = lines.length - 1
+  let ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (lines[mid].time <= target) {
+      ans = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return ans
+}
+
+export interface LyricWindow {
+  index: number
+  current: string
+  next: string
+  translation: string
+}
+
+export function getLyricWindow(parsed: ParsedLyrics | null, timeMs: number): LyricWindow {
+  if (!parsed || !parsed.lines.length) {
+    return { index: -1, current: '', next: '', translation: '' }
+  }
+  if (!parsed.synced) {
+    return {
+      index: -1,
+      current: parsed.lines[0]?.text || '',
+      next: parsed.lines[1]?.text || '',
+      translation: ''
+    }
+  }
+  const index = findActiveLine(parsed.lines, timeMs)
+  if (index < 0) {
+    return {
+      index: -1,
+      current: '♪ 前奏',
+      next: parsed.lines[0]?.text || '',
+      translation: ''
+    }
+  }
+  const line = parsed.lines[index]
+  return {
+    index,
+    current: line.text,
+    next: parsed.lines[index + 1]?.text || '',
+    translation: line.translation || ''
+  }
+}

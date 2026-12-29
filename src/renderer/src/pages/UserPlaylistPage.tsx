@@ -1,0 +1,406 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Download,
+  FolderPlus,
+  Heart,
+  ListChecks,
+  ListMusic,
+  ListX,
+  Loader2,
+  Pencil,
+  Play,
+  Search,
+  Shuffle,
+  Trash2
+} from 'lucide-react'
+import { useAppStore } from '@/store/app'
+import { useLibraryStore } from '@/store/library'
+import { usePlayerStore } from '@/store/player'
+import { toast } from '@/store/toast'
+import { formatDate } from '@/lib/utils'
+import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrack, onlineRefFromTrack } from '@/lib/localSync'
+import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
+import { trackSelectKey } from '@/lib/selection'
+import { Cover } from '@/components/Cover'
+import { TrackList } from '@/components/TrackList'
+import { BatchBar } from '@/components/BatchBar'
+import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
+import { EmptyState } from '@/components/EmptyState'
+import { Modal } from '@/components/Modal'
+
+export function UserPlaylistPage({ id }: { id: string }) {
+  const playlist = useLibraryStore((s) => s.playlists.find((p) => p.id === id))
+  const renamePlaylist = useLibraryStore((s) => s.renamePlaylist)
+  const deletePlaylist = useLibraryStore((s) => s.deletePlaylist)
+  const removeFromPlaylist = useLibraryStore((s) => s.removeFromPlaylist)
+  const replaceLocalTrack = useLibraryStore((s) => s.replaceLocalTrack)
+  const enrichLocalTrack = useLibraryStore((s) => s.enrichLocalTrack)
+  const favorites = useLibraryStore((s) => s.favorites)
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
+  const navigate = useAppStore((s) => s.navigate)
+  const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
+  const playAll = usePlayerStore((s) => s.playAll)
+  const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+
+  const [filter, setFilter] = useState('')
+  const [editOpen, setEditOpen] = useState(false)
+  const [editName, setEditName] = useState('')
+  const [editDesc, setEditDesc] = useState('')
+  const [editCover, setEditCover] = useState<string | null>(null)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [matching, setMatching] = useState(false)
+
+  const tracks = playlist?.tracks || []
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    if (!q) return tracks
+    return tracks.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.artist.join(' ').toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q)
+    )
+  }, [tracks, filter])
+
+  useEffect(() => {
+    setSelected(new Set())
+  }, [filter])
+
+  const selectedTracks = useMemo(() => filtered.filter((t) => selected.has(trackSelectKey(t))), [filtered, selected])
+  const downloadable = useMemo(() => selectedTracks.filter((t) => t.source !== 'local'), [selectedTracks])
+  const downloadableAll = useMemo(() => tracks.filter((t) => t.source !== 'local'), [tracks])
+  const localPlaceholders = useMemo(() => tracks.filter((t) => isLocalPlaceholder(t)), [tracks])
+  const localNeedsEnrich = useMemo(
+    () => tracks.filter((t) => t.source === 'local' && (isLocalPlaceholder(t) || !t.pic || !t.online)),
+    [tracks]
+  )
+  useAutoEnrichLocalTracks(tracks)
+  const allSelected = filtered.length > 0 && filtered.every((t) => selected.has(trackSelectKey(t)))
+  const someSelected = filtered.some((t) => selected.has(trackSelectKey(t)))
+
+  const exitSelection = () => {
+    setSelectionMode(false)
+    setSelected(new Set())
+  }
+
+  const toggleAll = () => {
+    if (allSelected) setSelected(new Set())
+    else setSelected(new Set(filtered.map((t) => trackSelectKey(t))))
+  }
+
+  const batchRemove = () => {
+    if (!playlist || !selectedTracks.length) return
+    selectedTracks.forEach((t) => removeFromPlaylist(playlist.id, t.id))
+    toast.success(`已从歌单移除 ${selectedTracks.length} 首歌曲`, playlist.name)
+    exitSelection()
+  }
+
+  const batchLike = () => {
+    if (!selectedTracks.length) return
+    let added = 0
+    selectedTracks.forEach((t) => {
+      const exists = favorites.some((f) => f.id === t.id && f.source === t.source)
+      if (!exists) {
+        toggleFavorite(t)
+        added++
+      }
+    })
+    if (added > 0) toast.success(`已添加 ${added} 首到我喜欢`)
+    else toast.info('选中的歌曲都已经在「我喜欢」中')
+  }
+
+  const matchAllLocal = async () => {
+    if (matching) return
+    const allTargets = tracks.filter((t) => t.source === 'local' && (isLocalPlaceholder(t) || !t.pic || !t.online))
+    if (!allTargets.length) return
+    const targets = allTargets
+    setMatching(true)
+    let matched = 0
+    let placeholdersLeft = 0
+    try {
+      for (const t of targets) {
+        if (isOnlineMatchCoolingDown()) break
+        const m = await matchOnlineTrack(t)
+        if (!m) {
+          if (isLocalPlaceholder(t)) placeholdersLeft++
+          await new Promise((resolve) => setTimeout(resolve, 450))
+          continue
+        }
+        if (isLocalPlaceholder(t)) {
+          replaceLocalTrack(t, m)
+        } else {
+          enrichLocalTrack(t, { pic: t.pic || m.pic || null, online: onlineRefFromTrack(m) })
+        }
+        matched++
+        await new Promise((resolve) => setTimeout(resolve, 450))
+      }
+      if (matched > 0) {
+        const rest = Math.max(0, allTargets.length - matched)
+        toast.success(`已补全 ${matched} 首歌曲信息`, rest > 0 ? `还有 ${rest} 首待补全，可再次点击一键匹配` : placeholdersLeft > 0 ? `还有 ${placeholdersLeft} 首仅原设备可用` : undefined)
+      } else if (placeholdersLeft > 0) {
+        toast.info('没有找到匹配的在线音源', '这些本地歌曲仅原设备可用')
+      } else if (isOnlineMatchCoolingDown()) {
+        toast.info('接口繁忙，请稍后再试', '已暂停自动匹配，避免触发限流')
+      }
+    } finally {
+      setMatching(false)
+    }
+  }
+
+  if (!playlist) {
+    return (
+      <div className="page user-playlist-page">
+        <EmptyState
+          icon={<ListMusic size={30} />}
+          title="歌单不存在或已被删除"
+          description="它可能已经被移除，去「我的歌单」看看其他收藏吧。"
+          action={
+            <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'playlists' })}>
+              返回我的歌单
+            </button>
+          }
+        />
+      </div>
+    )
+  }
+
+  const openEdit = () => {
+    setEditName(playlist.name)
+    setEditDesc(playlist.description || '')
+    setEditCover(playlist.cover || null)
+    setEditOpen(true)
+  }
+
+  const saveEdit = () => {
+    renamePlaylist(playlist.id, editName, editDesc, editCover)
+    setEditOpen(false)
+    toast.success('歌单信息已更新', editName.trim() || playlist.name)
+  }
+
+  const removePlaylist = () => {
+    if (!window.confirm(`确定删除歌单「${playlist.name}」吗？歌单内的歌曲不会从本地删除。`)) return
+    deletePlaylist(playlist.id)
+    navigate({ name: 'playlists' })
+    toast.success('歌单已删除', playlist.name)
+  }
+
+  const cover = playlist.cover || tracks.find((t) => t.pic)?.pic || null
+  return (
+    <div className="page user-playlist-page">
+      <div className="playlist-hero">
+        <div className="playlist-hero-cover">
+          <Cover src={cover} seed={playlist.name} size={208} radius={22} />
+        </div>
+        <div className="playlist-hero-info">
+          <div className="playlist-hero-badge">我的歌单</div>
+          <h1>{playlist.name}</h1>
+          <div className="playlist-hero-meta">
+            <span>
+              <ListMusic size={14} />
+              {tracks.length} 首歌曲
+            </span>
+            <span>创建于 {formatDate(playlist.createdAt)}</span>
+            <span>更新于 {formatDate(playlist.updatedAt)}</span>
+          </div>
+          {playlist.description && <p className="playlist-desc expanded">{playlist.description}</p>}
+          <div className="playlist-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              disabled={!tracks.length}
+              onClick={() => playAll(tracks, 0).catch(() => undefined)}
+            >
+              <Play size={18} fill="currentColor" />
+              播放全部
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-lg"
+              disabled={!tracks.length}
+              onClick={() => shufflePlay(tracks).catch(() => undefined)}
+            >
+              <Shuffle size={17} />
+              随机播放
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-lg"
+              disabled={!downloadableAll.length}
+              onClick={() => openDownloadDialog(downloadableAll, playlist.name)}
+            >
+              <Download size={17} />
+              下载全部
+            </button>
+            <button type="button" className="btn btn-secondary btn-lg" onClick={openEdit}>
+              <Pencil size={16} />
+              编辑信息
+            </button>
+            <button type="button" className="btn btn-danger-ghost btn-lg" onClick={removePlaylist}>
+              <Trash2 size={16} />
+              删除歌单
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {localNeedsEnrich.length > 0 && (
+        <div className="local-match-banner">
+          <div className="local-match-text">
+            {localPlaceholders.length > 0 ? (
+              <>
+                <strong>有 {localPlaceholders.length} 首本地歌曲仅原设备可用</strong>
+                <span>{matching ? '正在自动匹配在线音源…' : '点击播放会自动匹配在线音源，也可以一键匹配'}</span>
+              </>
+            ) : (
+              <>
+                <strong>有 {localNeedsEnrich.length} 首本地歌曲缺少封面或歌词</strong>
+                <span>{matching ? '正在从线上自动补全…' : '点击播放会自动补全，也可以一键补全'}</span>
+              </>
+            )}
+          </div>
+          <button type="button" className="btn btn-primary btn-sm" disabled={matching} onClick={() => matchAllLocal().catch(() => undefined)}>
+            {matching ? <Loader2 size={15} className="spin" /> : null}
+            {matching ? '匹配中…' : '一键匹配'}
+          </button>
+        </div>
+      )}
+
+      {tracks.length === 0 ? (
+        <EmptyState
+          icon={<FolderPlus size={30} />}
+          title="这个歌单还是空的"
+          description="在搜索页或歌单页点击歌曲右侧的「⋮」，选择「添加到歌单」即可收藏歌曲。"
+          action={
+            <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'search' })}>
+              去搜索音乐
+            </button>
+          }
+        />
+      ) : (
+        <>
+          <div className="list-toolbar">
+            <div className="list-toolbar-title">
+              <h2>歌曲列表</h2>
+              <span>{filter.trim() ? `筛选出 ${filtered.length} 首` : `共 ${tracks.length} 首`}</span>
+            </div>
+            <div className="list-toolbar-right">
+              {!selectionMode && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectionMode(true)}>
+                  <ListChecks size={15} />
+                  批量管理
+                </button>
+              )}
+              <div className="list-filter">
+                <Search size={15} />
+                <input
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="在歌单中筛选歌曲"
+                  aria-label="筛选歌曲"
+                />
+                {filter && (
+                  <button type="button" className="list-filter-clear" onClick={() => setFilter('')} aria-label="清空筛选">
+                    ×
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <TrackList
+            tracks={filtered}
+            list={filtered}
+            showAlbum
+            showSource
+            selectionMode={selectionMode}
+            selectedKeys={selected}
+            onToggleSelect={(key, isSelected) => {
+              setSelected((prev) => {
+                const next = new Set(prev)
+                if (isSelected) next.add(key)
+                else next.delete(key)
+                return next
+              })
+            }}
+            onToggleAll={toggleAll}
+            onRemove={(track) => {
+              removeFromPlaylist(playlist.id, track.id)
+              toast.success('已从歌单移除', track.name)
+            }}
+            removeLabel="从歌单移除"
+            emptyText="没有匹配的歌曲"
+          />
+          {selectionMode && (
+            <BatchBar
+              count={selectedTracks.length}
+              total={filtered.length}
+              allSelected={allSelected}
+              someSelected={someSelected}
+              onToggleAll={toggleAll}
+              onExit={exitSelection}
+              actions={[
+                {
+                  key: 'playlist',
+                  label: '添加到歌单',
+                  icon: <FolderPlus size={15} />,
+                  onClick: () => openAddToPlaylist(selectedTracks)
+                },
+                {
+                  key: 'download',
+                  label: '下载',
+                  icon: <Download size={15} />,
+                  disabled: downloadable.length === 0,
+                  onClick: () => openDownloadDialog(downloadable, `${playlist.name} · 选中歌曲`)
+                },
+                {
+                  key: 'like',
+                  label: '喜欢',
+                  icon: <Heart size={15} />,
+                  onClick: batchLike
+                },
+                {
+                  key: 'remove',
+                  label: '从歌单移除',
+                  icon: <ListX size={15} />,
+                  danger: true,
+                  onClick: batchRemove
+                }
+              ]}
+            />
+          )}
+        </>
+      )}
+
+      <Modal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title="编辑歌单信息"
+        width={460}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setEditOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={saveEdit} disabled={!editName.trim()}>
+              保存修改
+            </button>
+          </>
+        }
+      >
+        <div className="form-field">
+          <label>歌单封面</label>
+          <PlaylistCoverPicker cover={editCover} tracks={tracks} onChange={setEditCover} />
+        </div>
+        <div className="form-field">
+          <label>歌单名称</label>
+          <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={40} autoFocus />
+        </div>
+        <div className="form-field">
+          <label>歌单描述</label>
+          <textarea value={editDesc} onChange={(e) => setEditDesc(e.target.value)} rows={3} maxLength={200} />
+        </div>
+      </Modal>
+    </div>
+  )
+}

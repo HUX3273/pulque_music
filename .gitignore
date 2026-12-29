@@ -1,0 +1,14 @@
+node_modules/
+out/
+release/
+.cache/
+shots/
+*.log
+.DS_Store
+
+android/keystore/
+android/keystore.properties
+dist-mobile/
+*.tsbuildinfo
+icon-concepts/
+android/local.properties

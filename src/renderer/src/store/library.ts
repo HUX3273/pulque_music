@@ -1,0 +1,427 @@
+import { create } from 'zustand'
+import type { HistoryEntry, LibraryData, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import { uid } from '@/lib/utils'
+import { favoriteKey, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
+
+interface LibraryState extends LibraryData {
+  hydrated: boolean
+  hydrate: (data: Partial<LibraryData> | null) => void
+  toggleFavorite: (track: Track) => boolean
+  isFavorite: (trackId: string) => boolean
+  createPlaylist: (name: string, description?: string) => UserPlaylist
+  renamePlaylist: (id: string, name: string, description?: string, cover?: string | null) => void
+  deletePlaylist: (id: string) => void
+  reorderPlaylists: (ids: string[]) => void
+  addToPlaylist: (playlistId: string, tracks: Track[]) => number
+  removeFromPlaylist: (playlistId: string, trackId: string) => void
+  replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
+  enrichLocalTrack: (oldTrack: Track, patch: Partial<Track>) => void
+  importPlaylist: (online: OnlinePlaylist) => string
+  addHistory: (track: Track) => void
+  removeHistory: (id: string) => void
+  clearHistory: () => void
+  addSearchHistory: (keyword: string) => void
+  removeSearchHistory: (keyword: string) => void
+  clearSearchHistory: () => void
+  setLocalTracks: (tracks: Track[], lastScanAt: number) => void
+  addLocalFolder: (folder: string) => void
+  removeLocalFolder: (folder: string) => void
+  addLocalFiles: (files: string[]) => void
+  removeLocalTrack: (trackId: string) => void
+  replaceAll: (data: Partial<LibraryData>) => void
+  touchSettings: () => void
+  applySyncData: (data: {
+    favorites: Track[]
+    playlists: UserPlaylist[]
+    history: HistoryEntry[]
+    searchHistory: string[]
+    syncMeta: SyncMeta
+  }) => void
+}
+
+const EMPTY: LibraryData = {
+  favorites: [],
+  playlists: [],
+  history: [],
+  searchHistory: [],
+  localTracks: [],
+  localFolders: [],
+  localFiles: [],
+  syncMeta: {}
+}
+
+function snapshot(state: LibraryState): LibraryData {
+  return {
+    favorites: state.favorites,
+    playlists: state.playlists,
+    history: state.history,
+    searchHistory: state.searchHistory,
+    localTracks: state.localTracks,
+    localFolders: state.localFolders,
+    localFiles: state.localFiles,
+    lastScanAt: state.lastScanAt,
+    syncMeta: state.syncMeta || {}
+  }
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+function schedulePersist(): void {
+  if (persistTimer) return
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    window.puque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+  }, 220)
+}
+
+function persistNow(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  window.puque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+}
+
+export const useLibraryStore = create<LibraryState>((set, get) => ({
+  ...EMPTY,
+  hydrated: false,
+  hydrate: (data) => {
+    const d = data || {}
+    const localTracks = (Array.isArray(d.localTracks) ? d.localTracks : []).map(normalizeLocalTrackMeta)
+    const rawFavorites = Array.isArray(d.favorites) ? d.favorites : []
+    const rawPlaylists = Array.isArray(d.playlists) ? d.playlists : []
+    const rawHistory = Array.isArray(d.history) ? d.history : []
+    set({
+      favorites: resolveLocalFavorites(rawFavorites, localTracks),
+      playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
+      history: resolveHistoryLocal(rawHistory, localTracks),
+      searchHistory: Array.isArray(d.searchHistory) ? d.searchHistory : [],
+      localTracks,
+      localFolders: Array.isArray(d.localFolders) ? d.localFolders : [],
+      localFiles: Array.isArray(d.localFiles) ? d.localFiles : [],
+      lastScanAt: d.lastScanAt,
+      syncMeta: d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {},
+      hydrated: true
+    })
+  },
+  toggleFavorite: (track) => {
+    const exists = get().favorites.some((t) => t.id === track.id && t.source === track.source)
+    const favorites = exists
+      ? get().favorites.filter((t) => !(t.id === track.id && t.source === track.source))
+      : [track, ...get().favorites]
+    const now = Date.now()
+    const key = favoriteKey(track)
+    const meta = get().syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    favoriteMeta[key] = exists
+      ? { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+      : { addedAt: now }
+    set({ favorites, syncMeta: { ...meta, favoriteMeta } })
+    schedulePersist()
+    return !exists
+  },
+  isFavorite: (trackId) => get().favorites.some((t) => t.id === trackId),
+  createPlaylist: (name, description = '') => {
+    const now = Date.now()
+    const minOrder = Math.min(0, ...get().playlists.map((p) => p.order ?? 0))
+    const playlist: UserPlaylist = {
+      id: uid('pl'),
+      name: name.trim() || '新建歌单',
+      description,
+      cover: null,
+      tracks: [],
+      createdAt: now,
+      updatedAt: now,
+      order: minOrder - 1,
+      orderUpdatedAt: now
+    }
+    set({ playlists: [playlist, ...get().playlists] })
+    schedulePersist()
+    return playlist
+  },
+  renamePlaylist: (id, name, description, cover) => {
+    const meta = get().syncMeta || {}
+    const deletedPlaylists = { ...(meta.deletedPlaylists || {}) }
+    delete deletedPlaylists[id]
+    set({
+      playlists: get().playlists.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              name: name.trim() || p.name,
+              description: description !== undefined ? description : p.description,
+              cover: cover !== undefined ? cover : p.cover,
+              updatedAt: Date.now()
+            }
+          : p
+      ),
+      syncMeta: { ...meta, deletedPlaylists }
+    })
+    schedulePersist()
+  },
+  deletePlaylist: (id) => {
+    const meta = get().syncMeta || {}
+    const deletedPlaylists = { ...(meta.deletedPlaylists || {}), [id]: Date.now() }
+    set({
+      playlists: get().playlists.filter((p) => p.id !== id),
+      syncMeta: { ...meta, deletedPlaylists }
+    })
+    schedulePersist()
+  },
+  reorderPlaylists: (ids) => {
+    const state = get()
+    const byId = new Map(state.playlists.map((p) => [p.id, p]))
+    const now = Date.now()
+    const ordered: UserPlaylist[] = []
+    ids.forEach((id, index) => {
+      const p = byId.get(id)
+      if (!p) return
+      ordered.push({ ...p, order: index, orderUpdatedAt: now })
+      byId.delete(id)
+    })
+    let next = ordered.length
+    for (const p of state.playlists) {
+      if (byId.has(p.id)) ordered.push({ ...p, order: next++, orderUpdatedAt: now })
+    }
+    set({ playlists: ordered })
+    schedulePersist()
+  },
+  addToPlaylist: (playlistId, tracks) => {
+    let added = 0
+    set({
+      playlists: get().playlists.map((p) => {
+        if (p.id !== playlistId) return p
+        const existing = new Set(p.tracks.map((t) => `${t.source}:${t.id}`))
+        const fresh: Track[] = []
+        for (const t of tracks) {
+          const key = `${t.source}:${t.id}`
+          if (existing.has(key)) continue
+          existing.add(key)
+          fresh.push(t)
+        }
+        added = fresh.length
+        if (!fresh.length) return p
+        return {
+          ...p,
+          tracks: [...p.tracks, ...fresh],
+          cover: p.cover || fresh.find((t) => t.pic)?.pic || null,
+          updatedAt: Date.now()
+        }
+      })
+    })
+    schedulePersist()
+    return added
+  },
+  removeFromPlaylist: (playlistId, trackId) => {
+    set({
+      playlists: get().playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId), updatedAt: Date.now() }
+          : p
+      )
+    })
+    schedulePersist()
+  },
+  importPlaylist: (online) => {
+    const now = Date.now()
+    const minOrder = Math.min(0, ...get().playlists.map((p) => p.order ?? 0))
+    const playlist: UserPlaylist = {
+      id: uid('pl'),
+      name: online.name || '导入歌单',
+      description: online.description || `导入自网易云歌单 ${online.id}`,
+      cover: online.cover || online.tracks?.find((t) => t.pic)?.pic || null,
+      tracks: [...(online.tracks || [])],
+      createdAt: now,
+      updatedAt: now,
+      order: minOrder - 1,
+      orderUpdatedAt: now
+    }
+    set({ playlists: [playlist, ...get().playlists] })
+    schedulePersist()
+    return playlist.id
+  },
+  addHistory: (track) => {
+    const now = Date.now()
+    const list = get().history
+    const existing = list.find((h) => h.track.id === track.id && h.track.source === track.source)
+    let next: HistoryEntry[]
+    if (existing) {
+      next = [
+        { ...existing, track, playedAt: now, playCount: existing.playCount + 1 },
+        ...list.filter((h) => h !== existing)
+      ]
+    } else {
+      next = [{ id: uid('hist'), track, playedAt: now, playCount: 1 }, ...list]
+    }
+    set({ history: next.slice(0, 300) })
+    schedulePersist()
+  },
+  removeHistory: (id) => {
+    set({ history: get().history.filter((h) => h.id !== id) })
+    schedulePersist()
+  },
+  clearHistory: () => {
+    const meta = get().syncMeta || {}
+    set({ history: [], syncMeta: { ...meta, historyClearedAt: Date.now() } })
+    schedulePersist()
+  },
+  addSearchHistory: (keyword) => {
+    const q = keyword.trim()
+    if (!q) return
+    const next = [q, ...get().searchHistory.filter((k) => k !== q)].slice(0, 12)
+    set({ searchHistory: next })
+    schedulePersist()
+  },
+  removeSearchHistory: (keyword) => {
+    set({ searchHistory: get().searchHistory.filter((k) => k !== keyword) })
+    schedulePersist()
+  },
+  clearSearchHistory: () => {
+    set({ searchHistory: [] })
+    schedulePersist()
+  },
+  setLocalTracks: (tracks, lastScanAt) => {
+    const prev = get().localTracks
+    const prevByFile = new Map<string, Track>()
+    const prevByMeta = new Map<string, Track>()
+    for (const t of prev) {
+      if (t.source !== 'local') continue
+      if (t.filePath) prevByFile.set(t.filePath, t)
+      prevByMeta.set(localSyncId(t), t)
+    }
+    const merged = tracks.map((raw) => {
+      const t = normalizeLocalTrackMeta(raw)
+      const old = (t.filePath && prevByFile.get(t.filePath)) || prevByMeta.get(localSyncId(t))
+      if (!old) return t
+      return {
+        ...t,
+        pic: t.pic || old.pic || old.online?.pic || null,
+        online: t.online || old.online
+      }
+    })
+    set({
+      localTracks: merged,
+      favorites: resolveLocalFavorites(get().favorites, merged),
+      playlists: resolvePlaylistsLocal(get().playlists, merged),
+      history: resolveHistoryLocal(get().history, merged),
+      lastScanAt
+    })
+    schedulePersist()
+  },
+  addLocalFolder: (folder) => {
+    if (!folder) return
+    const folders = get().localFolders.includes(folder)
+      ? get().localFolders
+      : [...get().localFolders, folder]
+    set({ localFolders: folders })
+    schedulePersist()
+  },
+  removeLocalFolder: (folder) => {
+    set({ localFolders: get().localFolders.filter((f) => f !== folder) })
+    schedulePersist()
+  },
+  addLocalFiles: (files) => {
+    const merged = [...new Set([...get().localFiles, ...files.filter(Boolean)])]
+    set({ localFiles: merged })
+    schedulePersist()
+  },
+  removeLocalTrack: (trackId) => {
+    const track = get().localTracks.find((t) => t.id === trackId)
+    set({
+      localTracks: get().localTracks.filter((t) => t.id !== trackId),
+      localFiles: track?.filePath ? get().localFiles.filter((f) => f !== track.filePath) : get().localFiles
+    })
+    schedulePersist()
+  },
+  replaceAll: (data) => {
+    const localTracks = (Array.isArray(data.localTracks) ? data.localTracks : get().localTracks).map(normalizeLocalTrackMeta)
+    const rawFavorites = Array.isArray(data.favorites) ? data.favorites : get().favorites
+    const rawPlaylists = Array.isArray(data.playlists) ? data.playlists : get().playlists
+    const rawHistory = Array.isArray(data.history) ? data.history : get().history
+    set({
+      favorites: resolveLocalFavorites(rawFavorites, localTracks),
+      playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
+      history: resolveHistoryLocal(rawHistory, localTracks),
+      searchHistory: Array.isArray(data.searchHistory) ? data.searchHistory : get().searchHistory,
+      localTracks,
+      localFolders: Array.isArray(data.localFolders) ? data.localFolders : get().localFolders,
+      localFiles: Array.isArray(data.localFiles) ? data.localFiles : get().localFiles,
+      lastScanAt: data.lastScanAt ?? get().lastScanAt,
+      syncMeta: data.syncMeta && typeof data.syncMeta === 'object' ? data.syncMeta : get().syncMeta
+    })
+    persistNow()
+  },
+  touchSettings: () => {
+    const meta = get().syncMeta || {}
+    set({ syncMeta: { ...meta, settingsUpdatedAt: Date.now() } })
+    schedulePersist()
+  },
+  enrichLocalTrack: (oldTrack, patch) => {
+    if (oldTrack.source !== 'local') return
+    const key = localSyncId(oldTrack)
+    const same = (t: Track) => t.source === 'local' && localSyncId(t) === key
+    const apply = (t: Track) => (same(t) ? { ...t, ...patch } : t)
+    const state = get()
+    const now = Date.now()
+    set({
+      localTracks: state.localTracks.map(apply),
+      favorites: state.favorites.map(apply),
+      playlists: state.playlists.map((p) => {
+        let changed = false
+        const tracks = p.tracks.map((t) => {
+          if (!same(t)) return t
+          changed = true
+          return { ...t, ...patch }
+        })
+        return changed ? { ...p, tracks, updatedAt: now } : p
+      }),
+      history: state.history.map((entry) => ({ ...entry, track: apply(entry.track) }))
+    })
+    schedulePersist()
+  },
+  replaceLocalTrack: (oldTrack, newTrack) => {
+    if (oldTrack.source !== 'local' || newTrack.source === 'local') return
+    const oldKey = localSyncId(oldTrack)
+    const sameLocal = (t: Track) => t.source === 'local' && localSyncId(t) === oldKey
+    const state = get()
+    const now = Date.now()
+    const favorites = state.favorites.map((t) => (sameLocal(t) ? newTrack : t))
+    const playlists = state.playlists.map((p) => {
+      let changed = false
+      const tracks = p.tracks.map((t) => {
+        if (!sameLocal(t)) return t
+        changed = true
+        return newTrack
+      })
+      return changed ? { ...p, tracks, updatedAt: now } : p
+    })
+    const history = state.history.map((entry) => (sameLocal(entry.track) ? { ...entry, track: newTrack } : entry))
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const oldFavKey = favoriteKey(oldTrack)
+    const newFavKey = favoriteKey(newTrack)
+    if (favoriteMeta[oldFavKey]) {
+      favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+      delete favoriteMeta[oldFavKey]
+    }
+    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta } })
+    schedulePersist()
+  },
+  applySyncData: (data) => {
+    const localTracks = get().localTracks
+    set({
+      favorites: resolveLocalFavorites(data.favorites, localTracks),
+      playlists: resolvePlaylistsLocal(data.playlists, localTracks),
+      history: resolveHistoryLocal(data.history, localTracks),
+      searchHistory: data.searchHistory,
+      syncMeta: data.syncMeta || {}
+    })
+    persistNow()
+  }
+}))
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    if (useLibraryStore.getState().hydrated) persistNow()
+  })
+}

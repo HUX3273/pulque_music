@@ -1,0 +1,780 @@
+import { create } from 'zustand'
+import type { PlayMode, PlayUrlResult, PlayerPersist, Settings, Track } from '@shared/types'
+import { audioEngine } from '@/lib/audio'
+import { clamp, safeError, shuffleArray } from '@/lib/utils'
+import { useSettingsStore } from './settings'
+import { useLibraryStore } from './library'
+import { findLocalTrackForOnline, matchOnlineTrack, onlineRefFromTrack } from '@/lib/localSync'
+import { toast } from './toast'
+
+export type RightTab = 'lyrics' | 'queue' | 'info'
+
+interface PlayerState {
+  hydrated: boolean
+  queue: Track[]
+  currentIndex: number
+  currentTrack: Track | null
+  isPlaying: boolean
+  isLoading: boolean
+  isBuffering: boolean
+  currentTime: number
+  duration: number
+  buffered: number
+  volume: number
+  muted: boolean
+  rate: number
+  mode: PlayMode
+  error: string | null
+  playSource: PlayUrlResult | null
+  rightPanelOpen: boolean
+  rightTab: RightTab
+  fullPlayerOpen: boolean
+  desktopLyricVisible: boolean
+  desktopLyricLocked: boolean
+  hydrate: (data: Partial<PlayerPersist> | null, settings?: Partial<Settings>) => void
+  playTrack: (track: Track, list?: Track[], options?: { startAt?: number }) => Promise<void>
+  playAll: (list: Track[], startIndex?: number, mode?: PlayMode) => Promise<void>
+  shufflePlay: (list?: Track[]) => Promise<void>
+  togglePlay: () => Promise<void>
+  next: (auto?: boolean) => Promise<void>
+  prev: () => Promise<void>
+  handleEnded: () => void
+  seek: (seconds: number) => void
+  setVolume: (v: number) => void
+  toggleMute: () => void
+  setRate: (r: number) => void
+  cycleMode: () => void
+  setMode: (mode: PlayMode) => void
+  addToQueue: (track: Track) => void
+  playNext: (track: Track) => void
+  removeFromQueue: (index: number) => void
+  clearQueue: () => void
+  jumpTo: (index: number) => Promise<void>
+  stop: () => void
+  toggleRightPanel: () => void
+  setRightPanel: (open: boolean) => void
+  setRightTab: (tab: RightTab) => void
+  setFullPlayerOpen: (open: boolean) => void
+  setDesktopLyricVisible: (visible: boolean) => void
+  setDesktopLyricLocked: (locked: boolean) => void
+  sleepTimerEndAt: number | null
+  sleepTimerAfterTrack: boolean
+  setSleepTimer: (minutes: number | null, afterTrack?: boolean) => void
+}
+
+let pendingPosition = 0
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+let volumeTimer: ReturnType<typeof setTimeout> | null = null
+let lastPersistAt = 0
+let shuffleHistory: number[] = []
+let playRequestId = 0
+let directRetryUsed = false
+let lastForceRefresh = false
+let autoNextTimer: ReturnType<typeof setTimeout> | null = null
+let sleepTimer: ReturnType<typeof setTimeout> | null = null
+
+export const MODE_LABELS: Record<PlayMode, string> = {
+  order: '顺序播放',
+  'repeat-all': '列表循环',
+  'repeat-one': '单曲循环',
+  shuffle: '随机播放'
+}
+
+function snapshot(): PlayerPersist {
+  const s = usePlayerStore.getState()
+  return {
+    queue: s.queue,
+    index: s.currentIndex,
+    mode: s.mode,
+    volume: s.volume,
+    muted: s.muted,
+    rate: s.rate,
+    position: s.currentTime / 1000,
+    currentTrack: s.currentTrack
+  }
+}
+
+function persistPlayer(immediate = false): void {
+  if (immediate) {
+    if (persistTimer) {
+      clearTimeout(persistTimer)
+      persistTimer = null
+    }
+    window.puque.store.set('player', snapshot()).catch(() => undefined)
+    return
+  }
+  if (persistTimer) return
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    window.puque.store.set('player', snapshot()).catch(() => undefined)
+  }, 500)
+}
+
+function persistVolumeSoon(): void {
+  if (volumeTimer) clearTimeout(volumeTimer)
+  volumeTimer = setTimeout(() => {
+    volumeTimer = null
+    window.puque.store.set('player', snapshot()).catch(() => undefined)
+  }, 120)
+}
+
+function clearAutoNext(): void {
+  if (autoNextTimer) {
+    clearTimeout(autoNextTimer)
+    autoNextTimer = null
+  }
+}
+
+function scheduleAutoNext(): void {
+  clearAutoNext()
+  const s = usePlayerStore.getState()
+  if (!useSettingsStore.getState().settings.autoPlayNext) return
+  if (s.queue.length <= 1) return
+  autoNextTimer = setTimeout(() => {
+    autoNextTimer = null
+    const cur = usePlayerStore.getState()
+    if (cur.error && !cur.isPlaying) {
+      cur.next(true).catch(() => undefined)
+    }
+  }, 2800)
+}
+
+function failPlayback(message: string): void {
+  clearAutoNext()
+  usePlayerStore.setState({
+    isPlaying: false,
+    isLoading: false,
+    isBuffering: false,
+    error: message
+  })
+  toast.error('播放失败', message)
+  scheduleAutoNext()
+}
+
+function nextIndexFor(auto: boolean): number {
+  const s = usePlayerStore.getState()
+  const len = s.queue.length
+  if (!len) return -1
+  if (s.mode === 'repeat-one') return auto ? s.currentIndex : (s.currentIndex + 1) % len
+  if (s.mode === 'shuffle') {
+    if (len === 1) return 0
+    let idx = s.currentIndex
+    let guard = 0
+    while (idx === s.currentIndex && guard++ < 20) idx = Math.floor(Math.random() * len)
+    return idx
+  }
+  if (s.mode === 'order') {
+    if (s.currentIndex < len - 1) return s.currentIndex + 1
+    return auto ? -1 : 0
+  }
+  return (s.currentIndex + 1) % len
+}
+
+async function startTrack(index: number, startAt = 0, forceRefresh = false): Promise<void> {
+  const s = usePlayerStore.getState()
+  let track = s.queue[index]
+  if (!track) return
+  clearAutoNext()
+  audioEngine.pause()
+  const requestId = ++playRequestId
+  directRetryUsed = false
+  lastForceRefresh = forceRefresh
+  usePlayerStore.setState({
+    currentIndex: index,
+    currentTrack: track,
+    isLoading: true,
+    isPlaying: false,
+    isBuffering: false,
+    error: null,
+    currentTime: Math.max(0, startAt * 1000),
+    duration: track.duration || 0,
+    buffered: 0,
+    playSource: null
+  })
+  persistPlayer()
+
+  if (track.source === 'local' && !track.filePath) {
+    const matched = await matchOnlineTrack(track)
+    if (requestId !== playRequestId) return
+    if (!matched) {
+      failPlayback('该本地歌曲仅原设备可用，未找到匹配的在线音源')
+      return
+    }
+    useLibraryStore.getState().replaceLocalTrack(track, matched)
+    const queue = [...usePlayerStore.getState().queue]
+    queue[index] = matched
+    track = matched
+    usePlayerStore.setState({ queue, currentTrack: matched, duration: matched.duration || 0 })
+    persistPlayer()
+  }
+
+  if (track.source === 'local' && track.filePath && (!track.pic || !track.online)) {
+    const target = track
+    matchOnlineTrack(target)
+      .then((matched) => {
+        if (!matched) return
+        const patch: Partial<Track> = {
+          pic: target.pic || matched.pic || null,
+          online: onlineRefFromTrack(matched)
+        }
+        useLibraryStore.getState().enrichLocalTrack(target, patch)
+        const cur = usePlayerStore.getState()
+        const queue = cur.queue.map((t) => (t.source === 'local' && t.id === target.id ? { ...t, ...patch } : t))
+        const currentTrack =
+          cur.currentTrack && cur.currentTrack.source === 'local' && cur.currentTrack.id === target.id
+            ? { ...cur.currentTrack, ...patch }
+            : cur.currentTrack
+        usePlayerStore.setState({ queue, currentTrack })
+        persistPlayer()
+      })
+      .catch(() => undefined)
+  }
+
+  const quality = useSettingsStore.getState().settings.playQuality || 320
+  const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
+  const localMatch =
+    preferLocal && !forceRefresh && track.source !== 'local'
+      ? findLocalTrackForOnline(track, useLibraryStore.getState().localTracks)
+      : null
+  const sourceTrack = localMatch || track
+  let res: PlayUrlResult
+  try {
+    res = await window.puque.api.playUrl(sourceTrack, quality, forceRefresh)
+  } catch (err) {
+    if (requestId !== playRequestId) return
+    try {
+      res = await window.puque.api.playUrl(track, quality, true)
+    } catch (err2) {
+      if (requestId !== playRequestId) return
+      failPlayback(safeError(err2))
+      return
+    }
+  }
+  if (requestId !== playRequestId) return
+  usePlayerStore.setState({ playSource: res })
+
+  try {
+    await audioEngine.load(res.streamUrl, true, startAt)
+  } catch (err1) {
+    if (requestId !== playRequestId) return
+    if (res.streamUrl !== res.url) {
+      directRetryUsed = true
+      try {
+        await audioEngine.load(res.url, true, startAt)
+      } catch (err2) {
+        if (requestId !== playRequestId) return
+        failPlayback(safeError(err2))
+        return
+      }
+    } else {
+      if (!forceRefresh) {
+        await startTrack(index, startAt, true)
+        return
+      }
+      failPlayback(safeError(err1))
+      return
+    }
+  }
+  if (requestId !== playRequestId) return
+
+  const audioDur = audioEngine.audio.duration
+  usePlayerStore.setState({
+    isPlaying: true,
+    isLoading: false,
+    isBuffering: false,
+    error: null,
+    duration: Number.isFinite(audioDur) && audioDur > 0 ? audioDur * 1000 : track.duration || 0
+  })
+  pendingPosition = 0
+  useLibraryStore.getState().addHistory(track)
+  if (res.trial) {
+    toast.warning('VIP 试听', '该歌曲当前仅提供试听片段，完整版可能需要登录或更换音源')
+  } else if (res.fallback && res.fallbackFrom) {
+    toast.info('已自动切换音源', `${res.fallbackFrom} 暂不可用，已使用 ${res.quality} 音质播放`, 2600)
+  }
+  const nextIdx = nextIndexFor(false)
+  if (nextIdx >= 0 && nextIdx !== index) {
+    const nextTrack = usePlayerStore.getState().queue[nextIdx]
+    if (nextTrack && nextTrack.source !== 'local') {
+      window.puque.api.prefetch(nextTrack, quality).catch(() => undefined)
+    }
+  }
+  persistPlayer()
+}
+
+export const usePlayerStore = create<PlayerState>((set, get) => ({
+  hydrated: false,
+  sleepTimerEndAt: null,
+  sleepTimerAfterTrack: false,
+  queue: [],
+  currentIndex: -1,
+  currentTrack: null,
+  isPlaying: false,
+  isLoading: false,
+  isBuffering: false,
+  currentTime: 0,
+  duration: 0,
+  buffered: 0,
+  volume: 0.8,
+  muted: false,
+  rate: 1,
+  mode: 'repeat-all',
+  error: null,
+  playSource: null,
+  rightPanelOpen: true,
+  rightTab: 'lyrics',
+  fullPlayerOpen: false,
+  desktopLyricVisible: false,
+  desktopLyricLocked: false,
+
+  hydrate: (data, settings) => {
+    const d = data || {}
+    const queue = Array.isArray(d.queue) ? d.queue : []
+    let index = typeof d.index === 'number' ? d.index : -1
+    if (index < 0 || index >= queue.length) index = queue.length ? 0 : -1
+    const currentTrack = queue[index] || d.currentTrack || null
+    const volume = typeof d.volume === 'number' ? clamp(d.volume, 0, 1) : 0.8
+    const muted = Boolean(d.muted)
+    const rate = typeof d.rate === 'number' ? clamp(d.rate, 0.5, 2) : 1
+    const position = typeof d.position === 'number' && d.position > 0 ? d.position : 0
+    pendingPosition = position
+    audioEngine.setVolume(volume)
+    audioEngine.setMuted(muted)
+    audioEngine.setRate(rate)
+    set({
+      hydrated: true,
+      queue,
+      currentIndex: index,
+      currentTrack,
+      mode: d.mode || 'repeat-all',
+      volume,
+      muted,
+      rate,
+      currentTime: position * 1000,
+      duration: currentTrack?.duration || 0,
+      rightPanelOpen: settings?.showRightPanel ?? true,
+      desktopLyricVisible: settings?.desktopLyricVisible ?? false,
+      desktopLyricLocked: settings?.desktopLyricLocked ?? false
+    })
+  },
+
+  playTrack: async (track, list, options) => {
+    const state = get()
+    if (list && list.length) {
+      let idx = list.findIndex((t) => t.id === track.id && t.source === track.source)
+      let queue = list
+      if (idx < 0) {
+        idx = list.findIndex((t) => t.id === track.id)
+      }
+      if (idx < 0) {
+        queue = [...list, track]
+        idx = queue.length - 1
+      }
+      set({ queue, currentIndex: idx })
+      await startTrack(idx, options?.startAt || 0)
+      return
+    }
+    const existing = state.queue.findIndex((t) => t.id === track.id && t.source === track.source)
+    if (existing >= 0) {
+      await startTrack(existing, options?.startAt || 0)
+      return
+    }
+    const queue = [...state.queue, track]
+    const idx = queue.length - 1
+    set({ queue, currentIndex: idx })
+    await startTrack(idx, options?.startAt || 0)
+  },
+
+  playAll: async (list, startIndex = 0, mode) => {
+    if (!list.length) return
+    const idx = clamp(startIndex, 0, list.length - 1)
+    set({ queue: [...list], currentIndex: idx, ...(mode ? { mode } : {}) })
+    await startTrack(idx)
+  },
+
+  shufflePlay: async (list) => {
+    const source = list && list.length ? list : get().queue
+    if (!source.length) return
+    const shuffled = shuffleArray(source)
+    shuffleHistory = []
+    set({ queue: shuffled, currentIndex: 0, mode: 'shuffle' })
+    await startTrack(0)
+  },
+
+  togglePlay: async () => {
+    const s = get()
+    if (!s.currentTrack) {
+      if (s.queue.length) {
+        await startTrack(Math.max(0, s.currentIndex), pendingPosition)
+        pendingPosition = 0
+      } else {
+        toast.info('还没有歌曲', '去搜索一首喜欢的歌吧')
+      }
+      return
+    }
+    if (!audioEngine.hasSource()) {
+      await startTrack(Math.max(0, s.currentIndex), pendingPosition)
+      pendingPosition = 0
+      return
+    }
+    if (s.isPlaying) {
+      audioEngine.pause()
+      set({ isPlaying: false })
+      persistPlayer()
+      return
+    }
+    set({ isBuffering: true, error: null })
+    try {
+      await audioEngine.play()
+      set({ isPlaying: true, isBuffering: false, isLoading: false })
+    } catch (err) {
+      const msg = safeError(err)
+      if (s.playSource) {
+        await startTrack(Math.max(0, s.currentIndex), s.currentTime / 1000, true)
+      } else {
+        failPlayback(msg)
+      }
+    }
+  },
+
+  next: async (auto = false) => {
+    const s = get()
+    if (!s.queue.length) return
+    if (auto && s.mode === 'repeat-one') {
+      await startTrack(s.currentIndex, 0)
+      return
+    }
+    if (s.mode === 'shuffle' && s.queue.length > 1) {
+      shuffleHistory.push(s.currentIndex)
+      if (shuffleHistory.length > 100) shuffleHistory.shift()
+    }
+    const idx = nextIndexFor(auto)
+    if (idx < 0) {
+      audioEngine.pause()
+      audioEngine.seek(0)
+      set({ isPlaying: false, currentTime: 0, buffered: 0 })
+      persistPlayer()
+      return
+    }
+    await startTrack(idx)
+  },
+
+  prev: async () => {
+    const s = get()
+    if (!s.queue.length) return
+    if (s.currentTime > 3000) {
+      get().seek(0)
+      return
+    }
+    if (s.mode === 'shuffle' && shuffleHistory.length) {
+      const idx = shuffleHistory.pop() as number
+      if (idx >= 0 && idx < s.queue.length) {
+        await startTrack(idx)
+        return
+      }
+    }
+    const idx = (s.currentIndex - 1 + s.queue.length) % s.queue.length
+    await startTrack(idx)
+  },
+
+  handleEnded: () => {
+    const s = get()
+    if (s.sleepTimerAfterTrack) {
+      audioEngine.pause()
+      set({ isPlaying: false, sleepTimerAfterTrack: false, sleepTimerEndAt: null })
+      toast.info('睡眠定时已结束', '播完当前歌曲后已暂停播放')
+      persistPlayer()
+      return
+    }
+    if (s.mode === 'repeat-one') {
+      startTrack(s.currentIndex, 0).catch(() => undefined)
+    } else {
+      s.next(true).catch(() => undefined)
+    }
+  },
+
+  seek: (seconds) => {
+    const s = get()
+    const dur = s.duration > 0 ? s.duration / 1000 : seconds
+    const target = clamp(seconds, 0, Math.max(0, dur))
+    audioEngine.seek(target)
+    set({ currentTime: target * 1000 })
+    persistPlayer()
+  },
+
+  setVolume: (v) => {
+    const volume = clamp(v, 0, 1)
+    audioEngine.setVolume(volume)
+    const muted = volume > 0 ? false : get().muted
+    audioEngine.setMuted(muted)
+    set({ volume, muted })
+    persistVolumeSoon()
+    persistPlayer()
+  },
+
+  toggleMute: () => {
+    const muted = !get().muted
+    audioEngine.setMuted(muted)
+    set({ muted })
+    persistVolumeSoon()
+    persistPlayer()
+  },
+
+  setRate: (r) => {
+    const rate = clamp(r, 0.5, 2)
+    audioEngine.setRate(rate)
+    set({ rate })
+    persistPlayer()
+  },
+
+  cycleMode: () => {
+    const order: PlayMode[] = ['order', 'repeat-all', 'repeat-one', 'shuffle']
+    const next = order[(order.indexOf(get().mode) + 1) % order.length]
+    set({ mode: next })
+    toast.info(MODE_LABELS[next], undefined, 1600)
+    persistPlayer()
+  },
+
+  setMode: (mode) => {
+    set({ mode })
+    persistPlayer()
+  },
+
+  addToQueue: (track) => {
+    const s = get()
+    if (s.queue.some((t) => t.id === track.id && t.source === track.source)) {
+      toast.info('歌曲已在播放队列中')
+      return
+    }
+    set({ queue: [...s.queue, track] })
+    toast.success('已添加到播放队列', `${track.name} - ${track.artist.join(' / ')}`)
+    persistPlayer()
+  },
+
+  playNext: (track) => {
+    const s = get()
+    const filtered = s.queue.filter((t) => !(t.id === track.id && t.source === track.source))
+    let newCurrentIndex = -1
+    if (s.currentTrack) {
+      newCurrentIndex = filtered.findIndex((t) => t.id === s.currentTrack?.id && t.source === s.currentTrack?.source)
+    }
+    const insertAt = newCurrentIndex >= 0 ? newCurrentIndex + 1 : 0
+    const queue = [...filtered.slice(0, insertAt), track, ...filtered.slice(insertAt)]
+    set({ queue, currentIndex: newCurrentIndex })
+    toast.success('已设为下一首播放', `${track.name} - ${track.artist.join(' / ')}`)
+    persistPlayer()
+  },
+
+  removeFromQueue: (index) => {
+    const s = get()
+    if (index < 0 || index >= s.queue.length) return
+    const wasCurrent = index === s.currentIndex
+    const wasPlaying = s.isPlaying
+    const queue = s.queue.filter((_, i) => i !== index)
+    if (!queue.length) {
+      get().clearQueue()
+      return
+    }
+    if (wasCurrent) {
+      const newIndex = Math.min(index, queue.length - 1)
+      audioEngine.stop()
+      set({
+        queue,
+        currentIndex: newIndex,
+        currentTrack: queue[newIndex],
+        isPlaying: false,
+        isLoading: false,
+        isBuffering: false,
+        currentTime: 0,
+        duration: queue[newIndex].duration || 0,
+        buffered: 0,
+        playSource: null,
+        error: null
+      })
+      if (wasPlaying) startTrack(newIndex).catch(() => undefined)
+      persistPlayer()
+      return
+    }
+    const newIndex = index < s.currentIndex ? s.currentIndex - 1 : s.currentIndex
+    set({ queue, currentIndex: newIndex })
+    persistPlayer()
+  },
+
+  clearQueue: () => {
+    clearAutoNext()
+    playRequestId++
+    audioEngine.stop()
+    shuffleHistory = []
+    set({
+      queue: [],
+      currentIndex: -1,
+      currentTrack: null,
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      currentTime: 0,
+      duration: 0,
+      buffered: 0,
+      error: null,
+      playSource: null
+    })
+    persistPlayer(true)
+  },
+
+  jumpTo: async (index) => {
+    if (index < 0 || index >= get().queue.length) return
+    await startTrack(index)
+  },
+
+  stop: () => {
+    clearAutoNext()
+    if (sleepTimer) {
+      clearTimeout(sleepTimer)
+      sleepTimer = null
+    }
+    playRequestId++
+    audioEngine.stop()
+    set({
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      currentTime: 0,
+      buffered: 0,
+      playSource: null,
+      sleepTimerEndAt: null,
+      sleepTimerAfterTrack: false
+    })
+    persistPlayer()
+  },
+
+  setSleepTimer: (minutes, afterTrack = false) => {
+    if (sleepTimer) {
+      clearTimeout(sleepTimer)
+      sleepTimer = null
+    }
+    if (afterTrack) {
+      set({ sleepTimerEndAt: null, sleepTimerAfterTrack: true })
+      toast.info('播完当前歌曲后暂停', '睡眠定时已开启')
+      return
+    }
+    if (!minutes || minutes <= 0) {
+      set({ sleepTimerEndAt: null, sleepTimerAfterTrack: false })
+      toast.info('已关闭睡眠定时')
+      return
+    }
+    const endAt = Date.now() + minutes * 60_000
+    set({ sleepTimerEndAt: endAt, sleepTimerAfterTrack: false })
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null
+      const s = usePlayerStore.getState()
+      if (s.isPlaying) {
+        audioEngine.pause()
+        usePlayerStore.setState({ isPlaying: false })
+      }
+      usePlayerStore.setState({ sleepTimerEndAt: null, sleepTimerAfterTrack: false })
+      toast.info('睡眠定时已结束', '已暂停播放')
+      persistPlayer()
+    }, minutes * 60_000)
+    toast.info(`睡眠定时 ${minutes} 分钟`, '时间到后自动暂停播放')
+  },
+
+  toggleRightPanel: () => {
+    const open = !get().rightPanelOpen
+    set({ rightPanelOpen: open })
+    useSettingsStore.getState().update({ showRightPanel: open })
+  },
+
+  setRightPanel: (open) => {
+    set({ rightPanelOpen: open })
+    useSettingsStore.getState().update({ showRightPanel: open })
+  },
+
+  setRightTab: (tab) => set({ rightTab: tab }),
+
+  setFullPlayerOpen: (open) => set({ fullPlayerOpen: open }),
+
+  setDesktopLyricVisible: (visible) => {
+    set({ desktopLyricVisible: visible })
+    useSettingsStore.getState().update({ desktopLyricVisible: visible })
+    window.puque.lyrics.setVisible(visible).catch(() => undefined)
+  },
+
+  setDesktopLyricLocked: (locked) => {
+    set({ desktopLyricLocked: locked })
+    useSettingsStore.getState().update({ desktopLyricLocked: locked })
+    window.puque.lyrics.setLocked(locked).catch(() => undefined)
+  }
+}))
+
+// ---------------------------------------------------------------------------
+// Audio engine wiring
+// ---------------------------------------------------------------------------
+
+async function handleAudioError(message: string): Promise<void> {
+  const s = usePlayerStore.getState()
+  const src = s.playSource
+  if (src && src.streamUrl !== src.url && !directRetryUsed) {
+    directRetryUsed = true
+    try {
+      await audioEngine.load(src.url, true, s.currentTime / 1000)
+      usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
+      return
+    } catch (err) {
+      if (!lastForceRefresh) {
+        await startTrack(s.currentIndex, s.currentTime / 1000, true)
+        return
+      }
+      failPlayback(safeError(err))
+      return
+    }
+  }
+  if (!lastForceRefresh && s.currentTrack) {
+    await startTrack(s.currentIndex, s.currentTime / 1000, true)
+    return
+  }
+  failPlayback(message)
+}
+
+audioEngine.onTime = (seconds) => {
+  usePlayerStore.setState({ currentTime: seconds * 1000 })
+  if (Date.now() - lastPersistAt > 10_000) {
+    lastPersistAt = Date.now()
+    persistPlayer()
+  }
+}
+audioEngine.onDuration = (seconds) => {
+  if (Number.isFinite(seconds) && seconds > 0) {
+    usePlayerStore.setState({ duration: seconds * 1000 })
+  }
+}
+audioEngine.onProgress = (buffered, duration) => {
+  usePlayerStore.setState({ buffered: duration > 0 ? clamp(buffered / duration, 0, 1) : 0 })
+}
+audioEngine.onEnded = () => {
+  usePlayerStore.getState().handleEnded()
+}
+audioEngine.onWaiting = () => {
+  if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isBuffering: true })
+}
+audioEngine.onPlaying = () => {
+  usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
+}
+audioEngine.onPause = () => {
+  const s = usePlayerStore.getState()
+  if (!s.isLoading) {
+    usePlayerStore.setState({ isPlaying: false })
+    persistPlayer()
+  }
+}
+audioEngine.onCanPlay = () => {
+  usePlayerStore.setState({ isBuffering: false })
+}
+audioEngine.onError = (message) => {
+  handleAudioError(message).catch(() => undefined)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    if (usePlayerStore.getState().hydrated) persistPlayer(true)
+  })
+}

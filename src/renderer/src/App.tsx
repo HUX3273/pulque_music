@@ -1,0 +1,553 @@
+import { useEffect, useRef, useState } from 'react'
+import type { DesktopLyricPayload } from '@shared/types'
+import { useAppStore } from '@/store/app'
+import { useSettingsStore } from '@/store/settings'
+import { useLibraryStore } from '@/store/library'
+import { usePlayerStore } from '@/store/player'
+import { useDownloadsStore } from '@/store/downloads'
+import { useSyncStore } from '@/store/sync'
+import { lyricKey, useLyricsStore } from '@/store/lyrics'
+import { toast } from '@/store/toast'
+import { applyAppearance } from '@/lib/appearance'
+import { getLyricWindow } from '@/lib/lrc'
+import { safeError } from '@/lib/utils'
+import { isMobileApp } from '@/lib/platform'
+import { TitleBar } from '@/components/TitleBar'
+import { Sidebar } from '@/components/Sidebar'
+import { PlayerBar } from '@/components/PlayerBar'
+import { NowPlayingPanel } from '@/components/NowPlayingPanel'
+import { FullPlayer } from '@/components/FullPlayer'
+import { ContextMenu } from '@/components/ContextMenu'
+import { DownloadQualityModal } from '@/components/DownloadQualityModal'
+import { AddToPlaylistModal } from '@/components/AddToPlaylistModal'
+import { CommentsDrawer } from '@/components/CommentsDrawer'
+import { LoginModal } from '@/components/LoginModal'
+import { Toasts } from '@/components/Toasts'
+import { MobileNav } from '@/components/MobileNav'
+import { MobileHeader } from '@/components/MobileHeader'
+import { MobileMiniPlayer } from '@/components/MobileMiniPlayer'
+import { MobileFullPlayer } from '@/components/MobileFullPlayer'
+import { HomePage } from '@/pages/HomePage'
+import { SearchPage } from '@/pages/SearchPage'
+import { PlaylistPage } from '@/pages/PlaylistPage'
+import { ChartsPage } from '@/pages/ChartsPage'
+import { PlaylistSquarePage } from '@/pages/PlaylistSquarePage'
+import { PlaylistsPage } from '@/pages/PlaylistsPage'
+import { UserPlaylistPage } from '@/pages/UserPlaylistPage'
+import { LikedPage } from '@/pages/LikedPage'
+import { HistoryPage } from '@/pages/HistoryPage'
+import { LocalPage } from '@/pages/LocalPage'
+import { DownloadsPage } from '@/pages/DownloadsPage'
+import { SettingsPage } from '@/pages/SettingsPage'
+import { ArtistPage } from '@/pages/ArtistPage'
+import { AlbumPage } from '@/pages/AlbumPage'
+import { MobileHomePage } from '@/pages/MobileHomePage'
+import { MobileSearchPage } from '@/pages/MobileSearchPage'
+import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
+
+export default function App() {
+  const page = useAppStore((s) => s.page)
+  const mainRef = useRef<HTMLDivElement | null>(null)
+  const dragDepth = useRef(0)
+  const [dragging, setDragging] = useState(false)
+
+  const theme = useSettingsStore((s) => s.settings.theme)
+  const accent = useSettingsStore((s) => s.settings.accent)
+  const reduceMotion = useSettingsStore((s) => s.settings.reduceMotion)
+  const settings = useSettingsStore((s) => s.settings)
+
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const isPlaying = usePlayerStore((s) => s.isPlaying)
+  const duration = usePlayerStore((s) => s.duration)
+  const favorites = useLibraryStore((s) => s.favorites)
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const queueLength = usePlayerStore((s) => s.queue.length)
+  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
+  const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
+
+  const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
+  const lyricWindow = getLyricWindow(parsedLyrics, currentTime)
+
+  useEffect(() => {
+    applyAppearance({ theme, accent, reduceMotion })
+    if (isMobileApp()) {
+      const fn = (window.puque.app as any)?.setStatusBarTheme
+      if (typeof fn === 'function') fn(theme).catch(() => undefined)
+    }
+  }, [theme, accent, reduceMotion])
+
+  useEffect(() => {
+    const onBack = () => {
+      const app = useAppStore.getState()
+      const player = usePlayerStore.getState()
+      if (player.fullPlayerOpen) {
+        player.setFullPlayerOpen(false)
+        return
+      }
+      if (app.contextMenu) {
+        app.closeContextMenu()
+        return
+      }
+      if (app.loginOpen) {
+        app.closeLogin()
+        return
+      }
+      if (app.commentsTarget) {
+        app.closeComments()
+        return
+      }
+      if (app.downloadDialog) {
+        app.closeDownloadDialog()
+        return
+      }
+      if (app.addToPlaylistTarget) {
+        app.closeAddToPlaylist()
+        return
+      }
+      if (app.historyIndex > 0) {
+        app.back()
+        return
+      }
+      window.puque.app.quit().catch(() => undefined)
+    }
+    window.addEventListener('puque:back', onBack)
+    return () => window.removeEventListener('puque:back', onBack)
+  }, [])
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 })
+  }, [page])
+
+  useEffect(() => {
+    const stopAutoSync = useSyncStore.getState().startAutoSync()
+    const unsubLibrary = useLibraryStore.subscribe((state, prev) => {
+      if (!state.hydrated) return
+      if (
+        state.favorites !== prev.favorites ||
+        state.playlists !== prev.playlists ||
+        state.history !== prev.history ||
+        state.searchHistory !== prev.searchHistory ||
+        state.syncMeta !== prev.syncMeta
+      ) {
+        useSyncStore.getState().scheduleAutoSync()
+      }
+    })
+    const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+      if (!state.hydrated) return
+      if (state.settings !== prev.settings) useSyncStore.getState().scheduleAutoSync()
+    })
+    return () => {
+      stopAutoSync()
+      unsubLibrary()
+      unsubSettings()
+    }
+  }, [])
+
+  useEffect(() => {
+    const offChanged = window.puque.downloads.onChanged((tasks) => {
+      useDownloadsStore.getState().setTasks(tasks)
+    })
+    const offCompleted = window.puque.downloads.onCompleted((task) => {
+      toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
+    })
+    return () => {
+      offChanged()
+      offCompleted()
+    }
+  }, [])
+
+  useEffect(() => {
+    const off = window.puque.player.onCommand((command) => {
+      const p = usePlayerStore.getState()
+      if (command === 'play-pause') p.togglePlay().catch(() => undefined)
+      else if (command === 'next') p.next().catch(() => undefined)
+      else if (command === 'prev') p.prev().catch(() => undefined)
+      else if (command === 'stop') p.stop()
+    })
+    return off
+  }, [])
+
+  useEffect(() => {
+    const offLock = window.puque.lyrics.onLockChange((locked) => {
+      usePlayerStore.setState({ desktopLyricLocked: locked })
+      useSettingsStore.getState().update({ desktopLyricLocked: locked })
+    })
+    const offVisible = window.puque.lyrics.onVisibleChange((visible) => {
+      usePlayerStore.setState({ desktopLyricVisible: visible })
+      useSettingsStore.getState().update({ desktopLyricVisible: visible })
+    })
+    return () => {
+      offLock()
+      offVisible()
+    }
+  }, [])
+
+  useEffect(() => {
+    window.puque.player
+      .sync({
+        isPlaying,
+        trackName: currentTrack?.name,
+        artist: currentTrack?.artist.join(' / '),
+        canNext: queueLength > 0,
+        canPrev: queueLength > 0
+      })
+      .catch(() => undefined)
+    document.title = currentTrack
+      ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · 谱雀`
+      : '谱雀'
+    if ('mediaSession' in navigator) {
+      try {
+        if (currentTrack) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: currentTrack.name,
+            artist: currentTrack.artist.join(' / '),
+            album: currentTrack.album || '',
+            artwork:
+              currentTrack.pic && /^https?:\/\//i.test(currentTrack.pic)
+                ? [{ src: currentTrack.pic, sizes: '500x500', type: 'image/jpeg' }]
+                : []
+          })
+        } else {
+          navigator.mediaSession.metadata = null
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [currentTrack, isPlaying, queueLength])
+
+  useEffect(() => {
+    if (!isMobileApp()) return
+    const playback = (window.puque as any).playback
+    if (!playback) return
+    if (!currentTrack) {
+      playback.stop?.()
+      return
+    }
+    const isFavorite = favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+    playback.updateState?.({
+      title: currentTrack.name,
+      artist: currentTrack.artist.join(' / ') || '未知歌手',
+      album: currentTrack.album || '',
+      cover: currentTrack.pic || '',
+      isPlaying,
+      isFavorite,
+      duration: duration || currentTrack.duration || 0,
+      position: usePlayerStore.getState().currentTime || 0
+    })
+  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites])
+
+  useEffect(() => {
+    if (!isMobileApp() || !currentTrack) return
+    const playback = (window.puque as any).playback
+    if (!playback?.updateProgress) return
+    const timer = window.setInterval(() => {
+      const p = usePlayerStore.getState()
+      playback.updateProgress({ position: p.currentTime || 0, isPlaying: p.isPlaying })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [currentTrack?.id, currentTrack?.source])
+
+  useEffect(() => {
+    if (!isMobileApp()) return
+    const playback = (window.puque as any).playback
+    if (!playback?.onAction) return
+    const off = playback.onAction((action: string, data?: any) => {
+      const p = usePlayerStore.getState()
+      if (action === 'play') {
+        if (!p.isPlaying) p.togglePlay().catch(() => undefined)
+      } else if (action === 'pause') {
+        if (p.isPlaying) p.togglePlay().catch(() => undefined)
+      } else if (action === 'next') {
+        p.next().catch(() => undefined)
+      } else if (action === 'prev') {
+        p.prev().catch(() => undefined)
+      } else if (action === 'stop') {
+        p.stop()
+      } else if (action === 'seek') {
+        const pos = Number(data?.position)
+        if (Number.isFinite(pos) && pos >= 0) p.seek(pos / 1000)
+      } else if (action === 'like') {
+        const t = p.currentTrack
+        if (t) {
+          const added = useLibraryStore.getState().toggleFavorite(t)
+          toast.success(added ? '已添加到我喜欢' : '已取消喜欢', t.name)
+        }
+      } else if (action === 'queue') {
+        p.setFullPlayerOpen(true)
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:open-queue')), 80)
+      }
+    })
+    return () => off?.()
+  }, [])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler)
+      } catch {
+        // ignore
+      }
+    }
+    set('play', () => {
+      const p = usePlayerStore.getState()
+      if (!p.isPlaying) p.togglePlay().catch(() => undefined)
+    })
+    set('pause', () => {
+      const p = usePlayerStore.getState()
+      if (p.isPlaying) p.togglePlay().catch(() => undefined)
+    })
+    set('previoustrack', () => usePlayerStore.getState().prev().catch(() => undefined))
+    set('nexttrack', () => usePlayerStore.getState().next().catch(() => undefined))
+    set('seekto', (details) => {
+      if (typeof details.seekTime === 'number') usePlayerStore.getState().seek(details.seekTime)
+    })
+    set('seekbackward', () => {
+      const p = usePlayerStore.getState()
+      p.seek(Math.max(0, p.currentTime / 1000 - 10))
+    })
+    set('seekforward', () => {
+      const p = usePlayerStore.getState()
+      p.seek(p.currentTime / 1000 + 10)
+    })
+    return () => {
+      for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'seekbackward', 'seekforward'] as MediaSessionAction[]) {
+        set(action, null)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (currentTrack) useLyricsStore.getState().fetch(currentTrack).catch(() => undefined)
+  }, [currentTrack?.id, currentTrack?.source])
+
+  useEffect(() => {
+    const payload: DesktopLyricPayload = {
+      visible: desktopLyricVisible,
+      locked: desktopLyricLocked,
+      playing: isPlaying,
+      current: currentTrack ? lyricWindow.current || currentTrack.name : '谱雀 · 让每一首歌都有归处',
+      next: currentTrack ? lyricWindow.next || '' : '在搜索页找到喜欢的歌，点击播放',
+      translation: lyricWindow.translation || '',
+      fontSize: settings.desktopLyricFontSize,
+      color: settings.desktopLyricColor,
+      opacity: settings.desktopLyricOpacity,
+      showTranslation: settings.desktopLyricShowTranslation
+    }
+    window.puque.lyrics.update(payload).catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    desktopLyricVisible,
+    desktopLyricLocked,
+    isPlaying,
+    currentTrack?.id,
+    lyricWindow.current,
+    lyricWindow.next,
+    lyricWindow.translation,
+    settings.desktopLyricFontSize,
+    settings.desktopLyricColor,
+    settings.desktopLyricOpacity,
+    settings.desktopLyricShowTranslation
+  ])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      const editing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable)
+      if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        if (useAppStore.getState().page.name !== 'search') useAppStore.getState().navigate({ name: 'search' })
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:focus-search')), 60)
+        return
+      }
+      if (editing) return
+      const p = usePlayerStore.getState()
+      if (e.code === 'Space') {
+        e.preventDefault()
+        p.togglePlay().catch(() => undefined)
+      } else if (e.ctrlKey && e.key === 'ArrowLeft') {
+        e.preventDefault()
+        p.prev().catch(() => undefined)
+      } else if (e.ctrlKey && e.key === 'ArrowRight') {
+        e.preventDefault()
+        p.next().catch(() => undefined)
+      } else if (e.ctrlKey && e.key === 'ArrowUp') {
+        e.preventDefault()
+        p.setVolume(p.volume + 0.05)
+      } else if (e.ctrlKey && e.key === 'ArrowDown') {
+        e.preventDefault()
+        p.setVolume(p.volume - 0.05)
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'm') {
+        p.toggleMute()
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        const t = p.currentTrack
+        if (t) {
+          const added = useLibraryStore.getState().toggleFavorite(t)
+          toast.success(added ? '已添加到我喜欢' : '已取消喜欢', t.name)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files')
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current += 1
+      setDragging(true)
+    }
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (dragDepth.current === 0) setDragging(false)
+    }
+    const onDrop = async (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      dragDepth.current = 0
+      setDragging(false)
+      const files = Array.from(e.dataTransfer?.files || [])
+      const paths = files.map((f) => window.puque.getPathForFile(f)).filter(Boolean)
+      if (!paths.length) return
+      try {
+        const res = await window.puque.local.classifyPaths(paths)
+        if (!res.folders.length && !res.files.length) {
+          toast.info('没有可导入的音乐文件', '请拖入音频文件或包含音乐的文件夹')
+          return
+        }
+        res.folders.forEach((f) => useLibraryStore.getState().addLocalFolder(f))
+        if (res.files.length) useLibraryStore.getState().addLocalFiles(res.files)
+        useAppStore.getState().navigate({ name: 'local' })
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent('puque:rescan-local')), 220)
+        toast.success('已添加本地音乐', `文件夹 ${res.folders.length} 个 · 文件 ${res.files.length} 个，正在扫描…`)
+      } catch (err) {
+        toast.error('导入本地音乐失败', safeError(err))
+      }
+    }
+    window.addEventListener('dragenter', onDragEnter)
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter)
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+    }
+  }, [])
+
+  const renderPage = () => {
+    switch (page.name) {
+      case 'home':
+        return <HomePage />
+      case 'search':
+        return <SearchPage />
+      case 'playlist':
+        return <PlaylistPage key={`${page.kind}:${page.id}`} id={page.id} kind={page.kind} title={page.title} cover={page.cover} />
+      case 'charts':
+        return <ChartsPage />
+      case 'square':
+        return <PlaylistSquarePage />
+      case 'playlists':
+        return <PlaylistsPage />
+      case 'user-playlist':
+        return <UserPlaylistPage key={page.id} id={page.id} />
+      case 'liked':
+        return <LikedPage />
+      case 'history':
+        return <HistoryPage />
+      case 'local':
+        return <LocalPage />
+      case 'downloads':
+        return <DownloadsPage />
+      case 'settings':
+        return <SettingsPage />
+      case 'artist':
+        return <ArtistPage key={page.id} id={page.id} title={page.title} />
+      case 'album':
+        return <AlbumPage key={page.id} id={page.id} title={page.title} />
+      default:
+        return <HomePage />
+    }
+  }
+
+  const renderMobilePage = () => {
+    switch (page.name) {
+      case 'home':
+        return <MobileHomePage />
+      case 'search':
+        return <MobileSearchPage />
+      case 'library':
+        return <MobileLibraryPage />
+      default:
+        return renderPage()
+    }
+  }
+
+  if (isMobileApp()) {
+    return (
+      <div className="app-shell mobile-shell">
+        <MobileHeader />
+        <main className="mobile-main" ref={mainRef}>
+          <div className="mobile-page-wrap">{renderMobilePage()}</div>
+        </main>
+        <MobileMiniPlayer />
+        <MobileNav />
+        <MobileFullPlayer />
+        <ContextMenu />
+        <DownloadQualityModal />
+        <AddToPlaylistModal />
+        <CommentsDrawer />
+        <LoginModal />
+        <Toasts />
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <TitleBar />
+      <div className="app-body">
+        <Sidebar />
+        <main className="main-area" ref={mainRef}>
+          <div className="page-wrap">{renderPage()}</div>
+        </main>
+        <NowPlayingPanel />
+      </div>
+      <PlayerBar />
+      <MobileNav />
+      <FullPlayer />
+      <ContextMenu />
+      <DownloadQualityModal />
+      <AddToPlaylistModal />
+      <CommentsDrawer />
+      <LoginModal />
+      <Toasts />
+      {dragging && (
+        <div className="drop-overlay">
+          <div className="drop-card">
+            <div className="drop-icon">
+              <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="M12 16V4m0 0L7 9m5-5 5 5" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" strokeLinecap="round" />
+              </svg>
+            </div>
+            <h3>松开鼠标，导入本地音乐</h3>
+            <p>支持拖入音频文件或包含音乐的文件夹</p>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

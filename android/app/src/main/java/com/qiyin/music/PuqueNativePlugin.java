@@ -1,0 +1,809 @@
+package com.qiyin.music;
+
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.ContentUris;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
+
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+@CapacitorPlugin(name = "PuqueNative")
+public class PuqueNativePlugin extends Plugin {
+
+    private static final String UA =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+    private static final String MUSIC_SUBDIR = "谱雀音乐";
+    private BroadcastReceiver playbackReceiver;
+
+    @Override
+    public void load() {
+        playbackReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                try {
+                    String action = intent.getStringExtra("action");
+                    JSObject data = new JSObject();
+                    data.put("action", action);
+                    if (intent.hasExtra("position")) data.put("position", intent.getLongExtra("position", -1));
+                    notifyListeners("playbackAction", data);
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(PlaybackService.ACTION_JS);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getContext().registerReceiver(playbackReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            getContext().registerReceiver(playbackReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (playbackReceiver != null) {
+            try {
+                getContext().unregisterReceiver(playbackReceiver);
+            } catch (Exception ignored) {
+            }
+            playbackReceiver = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    private String sanitizeFileName(String input) {
+        String name = input == null ? "未知歌曲" : input;
+        name = name.replaceAll("[<>:\"/\\\\|?*\\u0000-\\u001f]", " ").replaceAll("\\s+", " ").trim();
+        name = name.replaceAll("[. ]+$", "");
+        if (name.isEmpty()) name = "未知歌曲";
+        if (name.length() > 100) name = name.substring(0, 100).trim();
+        return name;
+    }
+
+    private String uniqueFileName(String fileName) {
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), MUSIC_SUBDIR);
+        if (!dir.exists()) dir.mkdirs();
+        File candidate = new File(dir, fileName);
+        if (!candidate.exists()) return fileName;
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        int n = 2;
+        while (candidate.exists()) {
+            candidate = new File(dir, base + " (" + n + ")" + ext);
+            n++;
+        }
+        return candidate.getName();
+    }
+
+    @PluginMethod
+    public void enqueueDownload(PluginCall call) {
+        try {
+            String url = call.getString("url");
+            String fileName = sanitizeFileName(call.getString("fileName", "audio.mp3"));
+            if (url == null || url.isEmpty()) {
+                call.reject("下载地址为空");
+                return;
+            }
+            fileName = uniqueFileName(fileName);
+            DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(fileName);
+            request.setDescription("谱雀音乐下载");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, MUSIC_SUBDIR + "/" + fileName);
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(true);
+            request.addRequestHeader("User-Agent", UA);
+            JSObject headers = call.getObject("headers");
+            if (headers != null) {
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String value = headers.getString(key);
+                    if (value != null) request.addRequestHeader(key, value);
+                }
+            }
+            long id = dm.enqueue(request);
+            JSObject ret = new JSObject();
+            ret.put("id", id);
+            ret.put("fileName", fileName);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("创建下载任务失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void queryDownloads(PluginCall call) {
+        JSArray items = new JSArray();
+        Cursor cursor = null;
+        try {
+            DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+            DownloadManager.Query query = new DownloadManager.Query();
+            query.setFilterByStatus(
+                    DownloadManager.STATUS_PENDING
+                            | DownloadManager.STATUS_RUNNING
+                            | DownloadManager.STATUS_PAUSED
+                            | DownloadManager.STATUS_SUCCESSFUL
+                            | DownloadManager.STATUS_FAILED
+            );
+            cursor = dm.query(query);
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    JSObject item = new JSObject();
+                    long id = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID));
+                    int statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    long received = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                    long total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                    int reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                    String localUri = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
+                    String localPath = "";
+                    if (localUri != null && localUri.startsWith("file://")) {
+                        try {
+                            localPath = Uri.parse(localUri).getPath();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    String status;
+                    switch (statusCode) {
+                        case DownloadManager.STATUS_PENDING:
+                            status = "pending";
+                            break;
+                        case DownloadManager.STATUS_RUNNING:
+                            status = "running";
+                            break;
+                        case DownloadManager.STATUS_PAUSED:
+                            status = "paused";
+                            break;
+                        case DownloadManager.STATUS_SUCCESSFUL:
+                            status = "successful";
+                            break;
+                        case DownloadManager.STATUS_FAILED:
+                            status = "failed";
+                            break;
+                        default:
+                            status = "unknown";
+                    }
+                    double progress = total > 0 ? Math.min(100.0, (received * 100.0) / total) : 0;
+                    item.put("id", id);
+                    item.put("status", status);
+                    item.put("progress", progress);
+                    item.put("receivedBytes", received);
+                    item.put("totalBytes", total);
+                    item.put("reason", reason);
+                    if (localUri != null) item.put("localUri", localUri);
+                    if (localPath != null && !localPath.isEmpty()) item.put("localPath", localPath);
+                    items.put(item);
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("items", items);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("查询下载任务失败：" + e.getMessage());
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
+
+    @PluginMethod
+    public void removeDownload(PluginCall call) {
+        try {
+            Long id = call.getLong("id");
+            if (id != null) {
+                DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+                dm.remove(id);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("移除下载任务失败：" + e.getMessage());
+        }
+    }
+
+    private Uri uriForFile(String path) {
+        File file = new File(path);
+        return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+    }
+
+    @PluginMethod
+    public void openDownloadedFile(PluginCall call) {
+        try {
+            String uriStr = call.getString("uri");
+            String path = call.getString("path");
+            String mime = call.getString("mime");
+            Uri uri;
+            if (uriStr != null && (uriStr.startsWith("content://") || uriStr.startsWith("file://"))) {
+                uri = Uri.parse(uriStr);
+                if (uriStr.startsWith("file://")) {
+                    String p = uri.getPath();
+                    if (p != null) uri = uriForFile(p);
+                }
+            } else if (path != null && !path.isEmpty()) {
+                uri = uriForFile(path);
+            } else {
+                call.reject("文件不存在");
+                return;
+            }
+            if (mime == null || mime.isEmpty()) mime = "audio/*";
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("打开文件失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openFolder(PluginCall call) {
+        try {
+            String path = call.getString("path", "Music/" + MUSIC_SUBDIR);
+            path = path.replaceAll("^/+", "").replaceAll("/+$", "");
+            if (path.startsWith("Music/")) {
+                // DocumentsUI external storage document URI
+                String docId = "primary:" + path;
+                Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId));
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, "vnd.android.document/directory");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                call.resolve();
+                return;
+            }
+            call.reject("不支持的目录");
+        } catch (Exception e) {
+            call.reject("打开目录失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void fileExists(PluginCall call) {
+        String path = call.getString("path");
+        JSObject ret = new JSObject();
+        ret.put("exists", path != null && new File(path).exists());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void hasAllFilesAccess(PluginCall call) {
+        JSObject ret = new JSObject();
+        boolean granted = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestAllFilesAccess(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                call.resolve();
+            } catch (Exception e2) {
+                call.reject("无法打开权限设置：" + e2.getMessage());
+            }
+        }
+    }
+
+    private boolean deleteSiblingLyric(String path) {
+        try {
+            int dot = path.lastIndexOf('.');
+            if (dot <= path.lastIndexOf('/')) return false;
+            String base = path.substring(0, dot);
+            boolean any = false;
+            for (String ext : new String[]{".lrc", ".LRC"}) {
+                File lrc = new File(base + ext);
+                if (lrc.exists() && lrc.delete()) any = true;
+            }
+            return any;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void deleteFile(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            String uriStr = call.getString("uri");
+            boolean deleted = false;
+            boolean existed = false;
+            if (path != null && !path.isEmpty()) {
+                File f = new File(path);
+                existed = f.exists();
+                if (existed) {
+                    deleted = f.delete();
+                    if (!deleted) {
+                        try {
+                            int rows = getContext().getContentResolver().delete(
+                                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                    MediaStore.Audio.Media.DATA + "=?",
+                                    new String[]{path});
+                            if (rows > 0) deleted = true;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (!deleted && Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        try {
+                            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            getContext().startActivity(intent);
+                        } catch (Exception ignored) {
+                        }
+                        call.reject("需要授予「所有文件访问权限」才能删除本地文件，请在系统设置中开启后重试");
+                        return;
+                    }
+                    if (!deleted) {
+                        call.reject("无法删除文件，可能已被移动或占用");
+                        return;
+                    }
+                }
+                deleteSiblingLyric(path);
+            }
+            if (uriStr != null && uriStr.startsWith("content://")) {
+                try {
+                    int rows = getContext().getContentResolver().delete(Uri.parse(uriStr), null, null);
+                    if (rows > 0) deleted = true;
+                } catch (Exception ignored) {
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("deleted", deleted || !existed);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("删除文件失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void scanAudio(PluginCall call) {
+        JSArray items = new JSArray();
+        Cursor cursor = null;
+        try {
+            Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] projection = new String[]{
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DATA,
+                    MediaStore.Audio.Media.SIZE,
+                    MediaStore.Audio.Media.ALBUM_ID,
+                    MediaStore.Audio.Media.DATE_ADDED,
+                    MediaStore.Audio.Media.MIME_TYPE
+            };
+            String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " > 3000";
+            cursor = getContext().getContentResolver().query(collection, projection, selection, null, MediaStore.Audio.Media.DATE_ADDED + " DESC");
+            File coverDir = new File(getContext().getCacheDir(), "local-covers");
+            if (!coverDir.exists()) coverDir.mkdirs();
+            int count = 0;
+            if (cursor != null) {
+                while (cursor.moveToNext() && count < 1500) {
+                    long id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID));
+                    String title = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE));
+                    String artist = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST));
+                    String album = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM));
+                    long duration = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION));
+                    String path = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA));
+                    long size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE));
+                    long albumId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID));
+                    long dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED));
+                    String mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE));
+                    if (path == null || path.isEmpty()) continue;
+                    boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>");
+                    if (album == null || album.equals("<unknown>")) album = "未知专辑";
+                    String cleanTitle = title == null ? "" : title.trim();
+                    String lowerTitle = cleanTitle.toLowerCase();
+                    for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
+                        if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
+                    }
+                    String[] titleParts = null;
+                    for (String sep : new String[]{" - ", " – ", " — "}) {
+                        int sepIndex = cleanTitle.indexOf(sep);
+                        if (sepIndex > 0) { titleParts = new String[]{cleanTitle.substring(0, sepIndex), cleanTitle.substring(sepIndex + sep.length())}; break; }
+                    }
+                    if (titleParts != null) {
+                        String left = titleParts[0].trim();
+                        String right = titleParts[1].trim();
+                        if (unknownArtist) {
+                            artist = left;
+                            cleanTitle = right;
+                        } else if (artist != null && artist.equalsIgnoreCase(left)) {
+                            cleanTitle = right;
+                        }
+                    }
+                    if (cleanTitle.isEmpty()) cleanTitle = new File(path).getName();
+                    title = cleanTitle;
+                    if (unknownArtist && (artist == null || artist.isEmpty())) artist = "未知歌手";
+                    String coverPath = null;
+                    File coverFile = new File(coverDir, id + ".jpg");
+                    if (coverFile.exists() && coverFile.length() > 0) {
+                        coverPath = coverFile.getAbsolutePath();
+                    } else if (count < 250) {
+                        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                        try {
+                            mmr.setDataSource(path);
+                            byte[] pic = mmr.getEmbeddedPicture();
+                            if (pic != null && pic.length > 0) {
+                                FileOutputStream fos = new FileOutputStream(coverFile);
+                                fos.write(pic);
+                                fos.close();
+                                coverPath = coverFile.getAbsolutePath();
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            try {
+                                mmr.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    JSObject item = new JSObject();
+                    item.put("id", String.valueOf(id));
+                    item.put("title", title);
+                    item.put("artist", artist);
+                    item.put("album", album);
+                    item.put("duration", duration);
+                    item.put("path", path);
+                    item.put("uri", ContentUris.withAppendedId(collection, id).toString());
+                    item.put("size", size);
+                    item.put("albumId", String.valueOf(albumId));
+                    item.put("dateAdded", dateAdded * 1000L);
+                    if (mime != null) item.put("mime", mime);
+                    if (coverPath != null) item.put("coverPath", coverPath);
+                    items.put(item);
+                    count++;
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("items", items);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("扫描本地音乐失败：" + e.getMessage());
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
+
+    @PluginMethod
+    public void readTextFile(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            if (path == null || path.isEmpty()) {
+                call.reject("路径为空");
+                return;
+            }
+            File file = new File(path);
+            if (!file.exists() || !file.isFile()) {
+                call.reject("文件不存在");
+                return;
+            }
+            if (file.length() > 2 * 1024 * 1024) {
+                call.reject("文件过大");
+                return;
+            }
+            FileInputStream fis = new FileInputStream(file);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            fis.close();
+            String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            JSObject ret = new JSObject();
+            ret.put("text", text);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("读取文件失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getDeviceName(PluginCall call) {
+        JSObject ret = new JSObject();
+        String name = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+        if (name.isEmpty()) name = "Android 设备";
+        ret.put("name", name);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadUpdateApk(PluginCall call) {
+        try {
+            String url = call.getString("url");
+            String fileName = sanitizeFileName(call.getString("fileName", "puque-update.apk"));
+            if (url == null || url.isEmpty()) {
+                call.reject("更新地址为空");
+                return;
+            }
+            if (!fileName.toLowerCase().endsWith(".apk")) fileName = fileName + ".apk";
+            File dir = new File(getContext().getCacheDir(), "updates");
+            if (!dir.exists()) dir.mkdirs();
+            File outFile = new File(dir, fileName);
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .writeTimeout(30, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build();
+            Request.Builder rb = new Request.Builder().url(url).get();
+            rb.header("User-Agent", UA);
+            JSObject headers = call.getObject("headers");
+            if (headers != null) {
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String value = headers.getString(key);
+                    if (value != null) rb.header(key, value);
+                }
+            }
+            Response response = client.newCall(rb.build()).execute();
+            try {
+                if (!response.isSuccessful()) {
+                    call.reject("下载更新失败（HTTP " + response.code() + "）");
+                    return;
+                }
+                if (response.body() == null) {
+                    call.reject("下载更新失败：响应为空");
+                    return;
+                }
+                InputStream in = response.body().byteStream();
+                FileOutputStream fos = new FileOutputStream(outFile);
+                byte[] buf = new byte[8192];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    fos.write(buf, 0, n);
+                    total += n;
+                }
+                fos.close();
+                in.close();
+                JSObject ret = new JSObject();
+                ret.put("path", outFile.getAbsolutePath());
+                ret.put("size", total);
+                call.resolve(ret);
+            } finally {
+                response.close();
+            }
+        } catch (Exception e) {
+            call.reject("下载更新失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void installApk(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            if (path == null || path.isEmpty()) {
+                call.reject("安装包路径为空");
+                return;
+            }
+            File file = new File(path);
+            if (!file.exists()) {
+                call.reject("安装包不存在");
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 26 && !getContext().getPackageManager().canRequestPackageInstalls()) {
+                Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
+                settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(settings);
+                call.reject("请先允许谱雀安装未知应用，然后返回重试");
+                return;
+            }
+            Uri uri = uriForFile(path);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("打开安装器失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void openFileByPath(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            if (path == null || path.isEmpty()) {
+                call.reject("路径为空");
+                return;
+            }
+            File file = new File(path);
+            if (!file.exists()) {
+                call.reject("文件不存在");
+                return;
+            }
+            Uri uri = uriForFile(path);
+            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(path));
+            if (mime == null) mime = "audio/*";
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("打开文件失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void updatePlaybackState(PluginCall call) {
+        try {
+            Intent intent = new Intent(getContext(), PlaybackService.class);
+            intent.setAction(PlaybackService.ACTION_UPDATE);
+            intent.putExtra("title", call.getString("title", "谱雀"));
+            intent.putExtra("artist", call.getString("artist", ""));
+            intent.putExtra("album", call.getString("album", ""));
+            intent.putExtra("cover", call.getString("cover", ""));
+            intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+            intent.putExtra("isFavorite", Boolean.TRUE.equals(call.getBoolean("isFavorite", false)));
+            intent.putExtra("duration", call.getDouble("duration", 0.0).longValue());
+            intent.putExtra("position", call.getDouble("position", 0.0).longValue());
+            if (Build.VERSION.SDK_INT >= 26) {
+                getContext().startForegroundService(intent);
+            } else {
+                getContext().startService(intent);
+            }
+        } catch (Exception e) {
+            call.reject("更新播放通知失败：" + e.getMessage());
+            return;
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updatePlaybackProgress(PluginCall call) {
+        try {
+            Intent intent = new Intent(getContext(), PlaybackService.class);
+            intent.setAction(PlaybackService.ACTION_PROGRESS);
+            intent.putExtra("position", call.getDouble("position", 0.0).longValue());
+            intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+            getContext().startService(intent);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopPlaybackService(PluginCall call) {
+        try {
+            Intent intent = new Intent(getContext(), PlaybackService.class);
+            intent.setAction(PlaybackService.ACTION_STOP);
+            getContext().startService(intent);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setStatusBarTheme(PluginCall call) {
+        try {
+            String theme = call.getString("theme", "dark");
+            final boolean light = "light".equals(theme);
+            final int color = Color.parseColor(light ? "#f2f5f8" : "#080b10");
+            final android.app.Activity activity = getActivity();
+            if (activity == null) {
+                call.resolve();
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                Window window = activity.getWindow();
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                window.setStatusBarColor(color);
+                window.setNavigationBarColor(color);
+                View decor = window.getDecorView();
+                decor.setBackgroundColor(color);
+                int vis = decor.getSystemUiVisibility();
+                if (light) {
+                    vis |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                } else {
+                    vis &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                }
+                decor.setSystemUiVisibility(vis);
+            });
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void webdavRequest(PluginCall call) {
+        try {
+            String url = call.getString("url");
+            String method = call.getString("method", "GET");
+            String body = call.getString("body");
+            JSObject headers = call.getObject("headers");
+            if (url == null || url.isEmpty()) {
+                call.reject("WebDAV 地址为空");
+                return;
+            }
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build();
+            Request.Builder rb = new Request.Builder().url(url);
+            String contentType = "application/json; charset=utf-8";
+            if (headers != null) {
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String value = headers.getString(key);
+                    if (value == null) continue;
+                    if (key.equalsIgnoreCase("Content-Type")) contentType = value;
+                    rb.header(key, value);
+                }
+            }
+            RequestBody requestBody = null;
+            if (body != null) {
+                requestBody = RequestBody.create(MediaType.parse(contentType), body);
+            }
+            rb.method(method.toUpperCase(), requestBody);
+            Response response = client.newCall(rb.build()).execute();
+            String text = response.body() != null ? response.body().string() : "";
+            int status = response.code();
+            response.close();
+            JSObject ret = new JSObject();
+            ret.put("status", status);
+            ret.put("text", text);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("WebDAV 请求失败：" + e.getMessage());
+        }
+    }
+}

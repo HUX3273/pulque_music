@@ -1,0 +1,148 @@
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
+import type {
+  ApiSource,
+  BackupData,
+  DesktopLyricPayload,
+  DownloadQuality,
+  DownloadTask,
+  LocalScanProgress,
+  PlayerSyncPayload,
+  SyncConfigInput,
+  SyncPayload,
+  SyncPullResult,
+  SyncPushResult,
+  SyncStatus,
+  SyncTestResult,
+  Track
+} from '@shared/types'
+
+function on<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_event: IpcRendererEvent, payload: T) => cb(payload)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const api = {
+  window: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
+    close: () => ipcRenderer.invoke('window:close'),
+    isMaximized: () => ipcRenderer.invoke('window:isMaximized') as Promise<boolean>,
+    onMaximized: (cb: (maximized: boolean) => void) => on('window:maximized', cb)
+  },
+  app: {
+    info: () => ipcRenderer.invoke('app:info'),
+    openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+    showItemInFolder: (path: string) => ipcRenderer.invoke('app:showItemInFolder', path),
+    openPath: (path: string) => ipcRenderer.invoke('app:openPath', path),
+    openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
+    quit: () => ipcRenderer.invoke('app:quit')
+  },
+  store: {
+    get: (ns: string) => ipcRenderer.invoke('store:get', ns),
+    set: (ns: string, value: unknown) => ipcRenderer.invoke('store:set', ns, value)
+  },
+  api: {
+    search: (keyword: string, source: ApiSource, page: number, limit: number) =>
+      ipcRenderer.invoke('api:search', keyword, source, page, limit),
+    suggest: (keyword: string) => ipcRenderer.invoke('api:suggest', keyword),
+    home: (force = false) => ipcRenderer.invoke('api:home', force),
+    charts: () => ipcRenderer.invoke('api:charts'),
+    playlist: (id: string) => ipcRenderer.invoke('api:playlist', id),
+    playlistSquare: (cat: string, order: string, limit: number, offset: number) =>
+      ipcRenderer.invoke('api:playlistSquare', cat, order, limit, offset),
+    artist: (id: string) => ipcRenderer.invoke('api:artist', id),
+    album: (id: string) => ipcRenderer.invoke('api:album', id),
+    comments: (id: string, limit: number, offset: number) =>
+      ipcRenderer.invoke('api:comments', id, limit, offset),
+    lyric: (track: Track) => ipcRenderer.invoke('api:lyric', track),
+    pic: (track: Track, size: number) => ipcRenderer.invoke('api:pic', track, size),
+    playUrl: (track: Track, br: number, forceRefresh = false) =>
+      ipcRenderer.invoke('api:playUrl', track, br, forceRefresh),
+    prefetch: (track: Track, br: number) => ipcRenderer.invoke('api:prefetch', track, br),
+    test: () => ipcRenderer.invoke('api:test'),
+    clearCache: () => ipcRenderer.invoke('api:clearCache')
+  },
+  downloads: {
+    list: () => ipcRenderer.invoke('downloads:list') as Promise<DownloadTask[]>,
+    add: (track: Track, quality: DownloadQuality) =>
+      ipcRenderer.invoke('downloads:add', track, quality) as Promise<DownloadTask>,
+    addMany: (tracks: Track[], quality: DownloadQuality) =>
+      ipcRenderer.invoke('downloads:addMany', tracks, quality) as Promise<number>,
+    pause: (id: string) => ipcRenderer.invoke('downloads:pause', id),
+    resume: (id: string) => ipcRenderer.invoke('downloads:resume', id),
+    cancel: (id: string) => ipcRenderer.invoke('downloads:cancel', id),
+    remove: (id: string, deleteFile: boolean) =>
+      ipcRenderer.invoke('downloads:remove', id, deleteFile),
+    clearCompleted: () => ipcRenderer.invoke('downloads:clearCompleted'),
+    openFolder: (id: string) => ipcRenderer.invoke('downloads:openFolder', id),
+    openFile: (id: string) => ipcRenderer.invoke('downloads:openFile', id),
+    onChanged: (cb: (tasks: DownloadTask[]) => void) => on('downloads:changed', cb),
+    onCompleted: (cb: (task: DownloadTask) => void) => on('downloads:completed', cb)
+  },
+  local: {
+    scan: (folders: string[], files: string[]) =>
+      ipcRenderer.invoke('local:scan', folders, files),
+    onProgress: (cb: (p: LocalScanProgress) => void) => on('local:progress', cb),
+    addFolderDialog: () => ipcRenderer.invoke('local:addFolderDialog') as Promise<string[]>,
+    addFilesDialog: () => ipcRenderer.invoke('local:addFilesDialog') as Promise<string[]>,
+    getLyric: (filePath: string) => ipcRenderer.invoke('local:getLyric', filePath) as Promise<string>,
+    classifyPaths: (paths: string[]) =>
+      ipcRenderer.invoke('local:classifyPaths', paths) as Promise<{ folders: string[]; files: string[] }>,
+    reveal: (filePath: string) => ipcRenderer.invoke('local:reveal', filePath),
+    deleteFiles: (paths: string[]) => ipcRenderer.invoke('local:deleteFiles', paths) as Promise<{ deleted: number; failed: string[]; needPermission?: boolean }>
+  },
+  lyrics: {
+    setVisible: (visible: boolean) => ipcRenderer.invoke('lyrics:setVisible', visible),
+    update: (payload: DesktopLyricPayload) => ipcRenderer.invoke('lyrics:update', payload),
+    setLocked: (locked: boolean) => ipcRenderer.invoke('lyrics:setLocked', locked),
+    close: () => ipcRenderer.invoke('lyrics:close'),
+    getState: () => ipcRenderer.invoke('lyrics:getState') as Promise<DesktopLyricPayload | null>,
+    onState: (cb: (payload: DesktopLyricPayload) => void) => on('desktop-lyric:state', cb),
+    onLockChange: (cb: (locked: boolean) => void) => on('lyrics:lock-changed', cb),
+    onVisibleChange: (cb: (visible: boolean) => void) => on('lyrics:visible-changed', cb)
+  },
+  player: {
+    sync: (payload: PlayerSyncPayload) => ipcRenderer.invoke('player:sync', payload),
+    onCommand: (cb: (command: string) => void) => on('player:command', cb)
+  },
+  update: {
+    check: async (_currentVersionCode: number) => null as any,
+    download: async (_info: any) => ({ path: '', size: 0 }),
+    install: async (_path: string) => undefined
+  },
+  playback: {
+    updateState: (_state: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number }) => Promise.resolve(),
+    updateProgress: (_state: { position: number; isPlaying: boolean }) => Promise.resolve(),
+    stop: () => Promise.resolve(),
+    onAction: (_cb: (action: string, data?: any) => void) => () => undefined
+  },
+  settings: {
+    chooseDownloadDir: () => ipcRenderer.invoke('settings:chooseDownloadDir') as Promise<string | null>,
+    defaultDownloadDir: () => ipcRenderer.invoke('settings:defaultDownloadDir') as Promise<string>
+  },
+  sync: {
+    status: () => ipcRenderer.invoke('sync:status') as Promise<SyncStatus>,
+    saveConfig: (input: SyncConfigInput) => ipcRenderer.invoke('sync:saveConfig', input) as Promise<SyncStatus>,
+    test: (input?: Partial<SyncConfigInput>) => ipcRenderer.invoke('sync:test', input) as Promise<SyncTestResult>,
+    pull: () => ipcRenderer.invoke('sync:pull') as Promise<SyncPullResult>,
+    push: (payload: SyncPayload) => ipcRenderer.invoke('sync:push', payload) as Promise<SyncPushResult>,
+    setLastSync: (ts: number) => ipcRenderer.invoke('sync:setLastSync', ts) as Promise<boolean>,
+    logout: () => ipcRenderer.invoke('sync:logout') as Promise<SyncStatus>
+  },
+  backup: {
+    export: (data: BackupData) => ipcRenderer.invoke('backup:export', data) as Promise<{ ok: boolean; path?: string; canceled?: boolean }>,
+    import: () => ipcRenderer.invoke('backup:import') as Promise<{ ok: boolean; data?: BackupData; canceled?: boolean; error?: string }>
+  },
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('puque', api)
+
+export type PuqueApi = typeof api

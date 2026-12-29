@@ -1,0 +1,64 @@
+import { registerPlugin } from '@capacitor/core'
+
+export interface NativeDownloadInfo {
+  id: number
+  status: 'pending' | 'running' | 'paused' | 'successful' | 'failed' | 'unknown'
+  progress: number
+  receivedBytes: number
+  totalBytes: number
+  localUri?: string
+  localPath?: string
+  reason?: number
+}
+
+export interface NativeAudioItem {
+  id: string
+  title: string
+  artist: string
+  album: string
+  duration: number
+  path: string
+  uri: string
+  size: number
+  bitrate?: number
+  sampleRate?: number
+  mime?: string
+  coverPath?: string | null
+  albumId?: string
+  dateAdded?: number
+}
+
+export interface PuqueNativePlugin {
+  enqueueDownload(options: {
+    url: string
+    fileName: string
+    headers?: Record<string, string>
+  }): Promise<{ id: number; fileName: string }>
+  queryDownloads(): Promise<{ items: NativeDownloadInfo[] }>
+  removeDownload(options: { id: number }): Promise<void>
+  openDownloadedFile(options: { uri?: string; path?: string; mime?: string }): Promise<void>
+  openFolder(options: { path: string }): Promise<void>
+  fileExists(options: { path: string }): Promise<{ exists: boolean }>
+  deleteFile(options: { path?: string; uri?: string }): Promise<{ deleted?: boolean }>
+  hasAllFilesAccess(): Promise<{ granted: boolean }>
+  requestAllFilesAccess(): Promise<void>
+  scanAudio(): Promise<{ items: NativeAudioItem[] }>
+  readTextFile(options: { path: string }): Promise<{ text: string }>
+  getDeviceName(): Promise<{ name: string }>
+  openFileByPath(options: { path: string }): Promise<void>
+  downloadUpdateApk(options: { url: string; headers?: Record<string, string>; fileName?: string }): Promise<{ path: string; size: number }>
+  installApk(options: { path: string }): Promise<void>
+  setStatusBarTheme(options: { theme: string }): Promise<void>
+  updatePlaybackState(options: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number }): Promise<void>
+  updatePlaybackProgress(options: { position: number; isPlaying: boolean }): Promise<void>
+  stopPlaybackService(): Promise<void>
+  addListener(eventName: string, listener: (data: any) => void): Promise<{ remove: () => void }>
+  webdavRequest(options: {
+    url: string
+    method: string
+    headers?: Record<string, string>
+    body?: string
+  }): Promise<{ status: number; text: string }>
+}
+
+export const PuqueNative = registerPlugin<PuqueNativePlugin>('PuqueNative')
