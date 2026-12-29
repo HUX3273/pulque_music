@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'com.qiyin.music',
-  appName: '谱雀',
+  appName: '谱雀音乐',
   webDir: 'dist-mobile',
   server: {
     androidScheme: 'https'

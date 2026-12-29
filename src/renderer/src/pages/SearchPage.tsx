@@ -70,7 +70,7 @@ export function SearchPage() {
   const clearSearchHistory = useLibraryStore((s) => s.clearSearchHistory)
 
   const initialQuery = page.name === 'search' ? page.query || '' : ''
-  const initialSource = page.name === 'search' ? page.source || 'all' : 'all'
+  const initialSource = page.name === 'search' ? page.source || 'flac' : 'flac'
 
   const [query, setQuery] = useState(initialQuery)
   const [source, setSource] = useState<ApiSource>(initialSource)
@@ -148,7 +148,7 @@ export function SearchPage() {
   useEffect(() => {
     if (page.name !== 'search') return
     const q = (page.query || '').trim()
-    const src = page.source || 'all'
+    const src = page.source || 'flac'
     if (q && `${src}:${q}` !== lastSearchedRef.current) {
       setQuery(q)
       setSource(src)
@@ -374,7 +374,7 @@ export function SearchPage() {
             <div>
               <h4>关于搜索与音源</h4>
               <p>
-                综合搜索会同时检索网易云、Joox、无损音乐与 MusicFree，识别歌曲、歌手、专辑等搜索意图，按精确匹配、版本过滤与跨平台热度智能排序并合并重复结果。播放或下载时，如果当前音源不可用，谱雀会自动回退到其他可用音源或音质，并在界面中提示。
+                综合搜索会同时检索网易云、Joox、无损音乐与 MusicFree，识别歌曲、歌手、专辑等搜索意图，按精确匹配、版本过滤与跨平台热度智能排序并合并重复结果。播放或下载时，如果当前音源不可用，谱雀音乐会自动回退到其他可用音源或音质，并在界面中提示。
               </p>
             </div>
           </section>

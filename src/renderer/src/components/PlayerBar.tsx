@@ -24,6 +24,7 @@ import { toast } from '@/store/toast'
 import { openTrackMenu } from '@/lib/menus'
 import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export function PlayerBar() {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -55,7 +56,7 @@ export function PlayerBar() {
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const isFav = currentTrack
-    ? favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+    ? isFavoriteTrack(favorites, currentTrack)
     : false
 
   const ModeIcon = mode === 'shuffle' ? Shuffle : mode === 'repeat-one' ? Repeat1 : mode === 'repeat-all' ? Repeat : ListOrdered
@@ -110,7 +111,7 @@ export function PlayerBar() {
             </>
           ) : (
             <>
-              <div className="player-title placeholder">谱雀 · 让每一首歌都有归处</div>
+              <div className="player-title placeholder">谱雀音乐 · 让每一首歌都有归处</div>
               <div className="player-artist">
                 <span>选择一首歌开始播放</span>
               </div>

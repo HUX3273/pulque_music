@@ -20,7 +20,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatDate } from '@/lib/utils'
 import { isMobileApp } from '@/lib/platform'
-import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
+import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack, isFavoriteTrack } from '@/lib/localSync'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
@@ -107,7 +107,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
     if (!selectedTracks.length) return
     let added = 0
     selectedTracks.forEach((t) => {
-      const exists = favorites.some((f) => f.id === t.id && f.source === t.source)
+      const exists = isFavoriteTrack(favorites, t)
       if (!exists) {
         toggleFavorite(t)
         added++

@@ -179,6 +179,15 @@ class ApiCache {
     fs.promises.writeFile(file, JSON.stringify(entry), 'utf8').catch(() => undefined)
   }
 
+  delete(key: string): void {
+    this.mem.delete(key)
+    try {
+      fs.rmSync(this.file(key), { force: true })
+    } catch {
+      // ignore
+    }
+  }
+
   clear(): void {
     this.mem.clear()
     try {
@@ -616,7 +625,7 @@ export class MusicApi {
     return { items, hasMore: list.length >= limit, total: Number(data?.total) || undefined, source: 'flac' }
   }
 
-  private async searchFlac(keyword: string, page: number, limit: number): Promise<SearchResult> {
+  private async searchFlacRaw(keyword: string, page: number, limit: number): Promise<SearchResult> {
     try {
       const data = await this.flacPost('search', { platform: FLAC_PLATFORM, keyword, page, size: limit })
       const list: any[] = Array.isArray(data?.list) ? data.list : []
@@ -628,6 +637,41 @@ export class MusicApi {
       // fall through to myhkw
     }
     return this.searchFlacMyhkw(keyword, page, limit)
+  }
+
+  private async searchFlac(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    const empty: SearchResult = { items: [], hasMore: false, source: 'flac' }
+    const trimmed = keyword.trim()
+    if (!trimmed) return empty
+    const tokens = Array.from(new Set(trimmed.split(/\s+/).filter((t) => t.length >= 2)))
+    const queries = tokens.length > 1 ? tokens : [trimmed]
+    const results = await Promise.all(
+      queries.map((query) =>
+        withTimeout(
+          this.searchFlacRaw(query, page, limit).catch((): SearchResult => empty),
+          4500,
+          empty
+        )
+      )
+    )
+    if (results.length === 1) return results[0]
+    const seen = new Set<string>()
+    const merged: Track[] = []
+    let hasMore = false
+    let total: number | undefined
+    for (const res of results) {
+      if (res.hasMore) hasMore = true
+      if (res.total) total = Math.max(total || 0, res.total)
+      for (const item of res.items) {
+        const key = `${item.source}:${item.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(item)
+        if (merged.length >= limit) break
+      }
+      if (merged.length >= limit) break
+    }
+    return { items: merged, hasMore, total, source: 'flac' }
   }
 
   private async verifyFlacAudioUrl(url: string, minBytes: number): Promise<string | null> {
@@ -851,7 +895,7 @@ export class MusicApi {
       if (source === 'musicfree') {
         if (!this.isSourceEnabled('musicfree')) return { items: [], hasMore: false, source: 'musicfree' }
         if (page > 1) return { items: [], hasMore: false, source: 'musicfree' }
-        const items = await withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 6000, [] as Track[])
+        const items = await withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 12000, [] as Track[])
         return { items, hasMore: false, total: items.length || undefined, source: 'musicfree' }
       }
       if (source === 'netease') {
@@ -877,7 +921,7 @@ export class MusicApi {
       const [ne, flac, mf, joox] = await Promise.all([
         useNe ? withTimeout(this.searchNetease(q, page, limit).catch(() => empty), 6000, { ...empty, source: 'netease' as const }) : Promise.resolve({ ...empty, source: 'netease' as const }),
         useFlac ? withTimeout(this.searchFlac(q, page, limit).catch(() => empty), 3200, { ...empty, source: 'flac' as const }) : Promise.resolve({ ...empty, source: 'flac' as const }),
-        useMf && page === 1 ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 3400, [] as Track[]) : Promise.resolve([] as Track[]),
+        useMf && page === 1 ? withTimeout(this.musicFree.search(q, limit).catch(() => [] as Track[]), 4500, [] as Track[]) : Promise.resolve([] as Track[]),
         useJoox
           ? withTimeout(this.searchJoox(q, page, limit).catch(() => empty), otherEnabled ? 1600 : 8000, { ...empty, source: 'joox' as const })
           : Promise.resolve({ ...empty, source: 'joox' as const })
@@ -1168,10 +1212,12 @@ export class MusicApi {
     return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
   }
 
-  async getLyric(track: Track): Promise<LyricResult> {
+  async getLyric(track: Track, force = false): Promise<LyricResult> {
     if (track.source === 'local') return { lyric: '', tlyric: '' }
     const id = track.lyric_id || track.id
-    return this.cached(`lyric:v2:${track.source}:${id}`, 24 * 60 * 60_000, async () => {
+    const lyricCacheKey = `lyric:v2:${track.source}:${id}`
+    if (force) this.cache.delete(lyricCacheKey)
+    return this.cached(lyricCacheKey, 24 * 60 * 60_000, async () => {
       if (track.source === 'netease') {
         try {
           const res = await this.neLyric(id)

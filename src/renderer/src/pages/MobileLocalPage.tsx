@@ -8,6 +8,7 @@ import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import {
   QqAddPlaylist,
   QqCheckList,
@@ -25,6 +26,7 @@ import {
   QqSort,
   QqTarget
 } from '@/components/QqIcons'
+import { isFavoriteTrack, findLocalTrackForOnline } from '@/lib/localSync'
 
 type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'recent'
 
@@ -163,7 +165,7 @@ export function MobileLocalPage() {
     if (!selectedTracks.length) return
     let added = 0
     for (const t of selectedTracks) {
-      if (!favorites.some((f) => f.id === t.id && f.source === t.source)) {
+      if (!isFavoriteTrack(favorites, t)) {
         toggleFavorite(t)
         added++
       }
@@ -234,7 +236,7 @@ export function MobileLocalPage() {
         { id: 'add', label: '添加到歌单', icon: <QqAddPlaylist size={16} />, onClick: () => openAddToPlaylist([track]) },
         {
           id: 'like',
-          label: favorites.some((f) => f.id === track.id && f.source === track.source) ? '取消喜欢' : '添加到我喜欢',
+          label: isFavoriteTrack(favorites, track) ? '取消喜欢' : '添加到我喜欢',
           icon: <QqHeart size={16} />,
           onClick: () => toggleFavorite(track)
         },
@@ -254,14 +256,20 @@ export function MobileLocalPage() {
     })
   }
 
+  const locateTarget = currentTrack
+    ? currentTrack.source === 'local'
+      ? currentTrack
+      : findLocalTrackForOnline(currentTrack, localTracks)
+    : null
+
   const locatePlaying = () => {
-    if (!currentTrack) {
-      toast.info('还没有正在播放的歌曲')
+    if (!locateTarget) {
+      toast.info('当前歌曲不在本地列表中', currentTrack?.name)
       return
     }
-    const el = rowRefs.current[trackKey(currentTrack)]
+    const el = rowRefs.current[trackKey(locateTarget)]
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    else toast.info('当前歌曲不在本地列表中', currentTrack.name)
+    else toast.info('当前歌曲不在当前列表中', locateTarget.name)
   }
 
   return (
@@ -373,7 +381,7 @@ export function MobileLocalPage() {
           {visibleTracks.map((track) => {
             const key = trackKey(track)
             const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
-            const fav = favorites.some((t) => t.id === track.id && t.source === track.source)
+            const fav = isFavoriteTrack(favorites, track)
             const checked = selected.has(key)
             const plays = playCounts.get(key) || 0
             return (
@@ -438,11 +446,7 @@ export function MobileLocalPage() {
         </div>
       )}
 
-      {currentTrack && (
-        <button type="button" className="qq-locate-btn" onClick={locatePlaying} aria-label="定位正在播放">
-          <QqTarget size={24} />
-        </button>
-      )}
+      {locateTarget && <LocatePlayingButton onClick={locatePlaying} />}
     </div>
   )
 }

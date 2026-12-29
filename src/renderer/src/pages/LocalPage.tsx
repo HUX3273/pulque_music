@@ -30,6 +30,7 @@ import { trackSelectKey } from '@/lib/selection'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
 import { EmptyState } from '@/components/EmptyState'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 type SortKey = 'default' | 'title' | 'artist' | 'duration' | 'recent'
 
@@ -222,7 +223,7 @@ export function LocalPage() {
     if (!selectedTracks.length) return
     let added = 0
     selectedTracks.forEach((t) => {
-      const exists = favorites.some((f) => f.id === t.id && f.source === t.source)
+      const exists = isFavoriteTrack(favorites, t)
       if (!exists) {
         toggleFavorite(t)
         added++

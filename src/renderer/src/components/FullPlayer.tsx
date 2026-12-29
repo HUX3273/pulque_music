@@ -33,6 +33,7 @@ import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { Visualizer } from './Visualizer'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 const RATES = [0.75, 1, 1.25, 1.5]
 
@@ -116,7 +117,7 @@ export function FullPlayer() {
   if (!open) return null
 
   const isFav = currentTrack
-    ? favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+    ? isFavoriteTrack(favorites, currentTrack)
     : false
   const ModeIcon = mode === 'shuffle' ? Shuffle : mode === 'repeat-one' ? Repeat1 : mode === 'repeat-all' ? Repeat : ListOrdered
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2

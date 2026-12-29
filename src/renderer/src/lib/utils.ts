@@ -186,3 +186,16 @@ export function safeError(err: unknown): string {
   const msg = (err as any)?.message || String(err)
   return msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
 }
+
+export function compareVersions(a: string, b: string): number {
+  const pa = String(a || '').split('-')[0].split('.').map((n) => Number(n) || 0)
+  const pb = String(b || '').split('-')[0].split('.').map((n) => Number(n) || 0)
+  const len = Math.max(pa.length, pb.length, 3)
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || 0
+    const y = pb[i] || 0
+    if (x > y) return 1
+    if (x < y) return -1
+  }
+  return 0
+}

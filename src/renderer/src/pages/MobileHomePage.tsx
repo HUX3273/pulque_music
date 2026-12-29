@@ -5,9 +5,12 @@ import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
+import { useDownloadsStore } from '@/store/downloads'
 import { formatCount, safeError, sourceLabel } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
-import { QqClose, QqHeadphones, QqHeart, QqLeaf, QqPlay, QqRefresh } from '@/components/QqIcons'
+import { MarqueeText } from '@/components/MarqueeText'
+import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -76,12 +79,26 @@ export function MobileHomePage() {
   const [tracksByPl, setTracksByPl] = useState<Record<string, Track[]>>({})
   const fetchedRef = useRef<Set<string>>(new Set())
   const navigate = useAppStore((s) => s.navigate)
+  const openComments = useAppStore((s) => s.openComments)
+  const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
+  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const isPlaying = usePlayerStore((s) => s.isPlaying)
+  const currentIndex = usePlayerStore((s) => s.currentIndex)
+  const queue = usePlayerStore((s) => s.queue)
+  const togglePlay = usePlayerStore((s) => s.togglePlay)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const history = useLibraryStore((s) => s.history)
+  const downloadTasks = useDownloadsStore((s) => s.tasks)
+  const [swipeLoading, setSwipeLoading] = useState(false)
+  const [feedDragY, setFeedDragY] = useState(0)
+  const [feedDragging, setFeedDragging] = useState(false)
+  const [feedDir, setFeedDir] = useState<1 | -1>(1)
+  const swipeTouchRef = useRef<{ y: number; t: number } | null>(null)
 
   const load = async (force = false) => {
     if (!force && mobileHomeCache) return
@@ -285,21 +302,48 @@ export function MobileHomePage() {
     }
   }
 
-  const playMood = async (pl: OnlinePlaylist) => {
+  const playMood = async (pl?: OnlinePlaylist) => {
     if (busyId) return
-    setBusyId(pl.id)
+    setBusyId(pl?.id || 'mood')
     try {
-      let tracks = tracksByPl[pl.id]
-      if (!tracks?.length) {
-        const full = await window.pulque.api.playlist(pl.id)
-        tracks = full.tracks || []
-        setTracksByPl((prev) => ({ ...prev, [pl.id]: tracks as Track[] }))
+      const pool: Track[] = []
+      const seen = new Set<string>()
+      const push = (t: Track | undefined | null) => {
+        if (!t) return
+        const key = `${t.source}:${t.id}`
+        if (seen.has(key)) return
+        seen.add(key)
+        pool.push(t)
       }
-      if (!tracks.length) {
-        toast.info('歌单暂无歌曲', pl.name)
+      for (const t of favorites) push(t)
+      for (const h of history) push(h.track)
+      const ids = Array.from(new Set([pl?.id, ...recommended.slice(0, 4).map((p) => p.id)].filter(Boolean) as string[]))
+      const lists = await Promise.all(
+        ids.slice(0, 4).map(async (id) => {
+          const cached = tracksByPl[id]
+          if (cached?.length) return cached
+          try {
+            const full = await window.pulque.api.playlist(id)
+            return full.tracks || []
+          } catch {
+            return [] as Track[]
+          }
+        })
+      )
+      for (const list of lists) for (const t of list) push(t)
+      if (pool.length < 8) {
+        try {
+          const res = await window.pulque.api.search('轻音乐 治愈 华语', 'all', 1, 30)
+          for (const t of res.items || []) push(t)
+        } catch {
+          // ignore fallback search failure
+        }
+      }
+      if (!pool.length) {
+        toast.info('心情电台正在准备中', '请稍后再试，或先去搜索喜欢的歌曲')
         return
       }
-      const queue = seededShuffle(tracks, `mood:${todayKey()}`)
+      const queue = seededShuffle(pool, `mood:${todayKey()}`).slice(0, 50)
       await playAll(queue, 0)
       toast.success('心情电台', `已为你播放今日心情电台 · ${queue.length} 首`)
     } catch (err) {
@@ -307,6 +351,125 @@ export function MobileHomePage() {
     } finally {
       setBusyId(null)
     }
+  }
+
+  const collectSwipePool = (extra: Track[] = []): Track[] => {
+    const pool: Track[] = []
+    const seen = new Set<string>()
+    const push = (t: Track | undefined | null) => {
+      if (!t) return
+      const key = `${t.source}:${t.id}`
+      if (seen.has(key)) return
+      seen.add(key)
+      pool.push(t)
+    }
+    for (const t of favorites) push(t)
+    for (const h of history) push(h.track)
+    for (const t of forYouMix) push(t)
+    for (const t of Object.values(tracksByPl).flat()) push(t)
+    for (const t of extra) push(t)
+    return pool
+  }
+
+  const startSwipe = async () => {
+    if (swipeLoading) return
+    setActiveTab('刷歌')
+    let pool = collectSwipePool()
+    if (pool.length < 8) {
+      setSwipeLoading(true)
+      try {
+        const ids = recommended.slice(0, 4).map((p) => p.id)
+        const lists = await Promise.all(
+          ids.map(async (id) => {
+            const cached = tracksByPl[id]
+            if (cached?.length) return cached
+            try {
+              const full = await window.pulque.api.playlist(id)
+              return full.tracks || []
+            } catch {
+              return [] as Track[]
+            }
+          })
+        )
+        const extra = lists.flat()
+        if (ids.length && lists.length) {
+          setTracksByPl((prev) => {
+            const next = { ...prev }
+            ids.forEach((id, i) => {
+              if (lists[i]?.length) next[id] = lists[i]
+            })
+            return next
+          })
+        }
+        pool = collectSwipePool(extra)
+        if (pool.length < 8) {
+          try {
+            const res = await window.pulque.api.search('热门 华语 流行', 'all', 1, 40)
+            for (const t of res.items || []) {
+              if (!pool.some((p) => p.source === t.source && p.id === t.id)) pool.push(t)
+            }
+          } catch {
+            // ignore
+          }
+        }
+      } finally {
+        setSwipeLoading(false)
+      }
+    }
+    if (!pool.length) {
+      toast.info('暂无歌曲可刷', '请稍后再试或先搜索一些歌曲')
+      return
+    }
+    const shuffled = seededShuffle(pool, `swipe:${Date.now()}`).slice(0, 50)
+    await playAll(shuffled, 0)
+    setFeedDragY(0)
+  }
+
+  const switchSwipe = async (dir: 1 | -1) => {
+    const state = usePlayerStore.getState()
+    const len = state.queue.length
+    if (!len) return
+    setFeedDir(dir)
+    const nextIdx = (state.currentIndex + dir + len) % len
+    await state.jumpTo(nextIdx)
+    setFeedDragY(dir > 0 ? 70 : -70)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => setFeedDragY(0))
+    })
+  }
+
+  const onFeedTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return
+    swipeTouchRef.current = { y: e.touches[0].clientY, t: Date.now() }
+    setFeedDragging(true)
+  }
+
+  const onFeedTouchMove = (e: React.TouchEvent) => {
+    const start = swipeTouchRef.current
+    if (!start) return
+    const dy = e.touches[0].clientY - start.y
+    const limit = window.innerHeight * 0.42
+    setFeedDragY(Math.max(-limit, Math.min(limit, dy)))
+  }
+
+  const onFeedTouchEnd = () => {
+    const start = swipeTouchRef.current
+    swipeTouchRef.current = null
+    setFeedDragging(false)
+    if (!start) return
+    const dy = feedDragY
+    const dt = Date.now() - start.t
+    const threshold = Math.abs(dy) > 80 || (Math.abs(dy) > 36 && dt < 260)
+    if (!threshold) {
+      setFeedDragY(0)
+      return
+    }
+    const dir: 1 | -1 = dy < 0 ? 1 : -1
+    setFeedDir(dir)
+    setFeedDragY(dir > 0 ? -320 : 320)
+    window.setTimeout(() => {
+      switchSwipe(dir).catch(() => undefined)
+    }, 130)
   }
 
   const openPlaylist = (pl: OnlinePlaylist) => {
@@ -324,15 +487,7 @@ export function MobileHomePage() {
       return
     }
     if (tab === '刷歌') {
-      setActiveTab('刷歌')
-      const pool = redTracks.length ? redTracks : forYouTracks
-      if (pool.length) {
-        shufflePlay(pool).catch(() => undefined)
-        toast.success('刷歌模式', '已为你随机播放同频好歌')
-      } else {
-        toast.info('暂无歌曲', '先搜索或收藏一些歌曲吧')
-      }
-      window.setTimeout(() => setActiveTab('推荐'), 1200)
+      startSwipe().catch(() => undefined)
       return
     }
     if (tab === '乐馆') {
@@ -340,11 +495,11 @@ export function MobileHomePage() {
       return
     }
     if (tab === '听书') {
-      navigate({ name: 'local' })
+      navigate({ name: 'listen' })
       return
     }
     if (tab === 'AI作歌') {
-      navigate({ name: 'search' })
+      navigate({ name: 'ai-lab' })
     }
   }
 
@@ -354,6 +509,26 @@ export function MobileHomePage() {
       return
     }
     playAll(redTracks, 0).catch(() => undefined)
+  }
+
+  const feedTrack = currentTrack
+  const feedFav = isFavoriteTrack(favorites, feedTrack)
+  const feedDownloaded = feedTrack
+    ? downloadTasks.some(
+        (task) =>
+          task.status === 'completed' &&
+          ((task.track.source === feedTrack.source && task.track.id === feedTrack.id) ||
+            Boolean(
+              task.resolvedTrack &&
+                task.resolvedTrack.source === feedTrack.source &&
+                task.resolvedTrack.id === feedTrack.id
+            ))
+      )
+    : false
+  const feedCardStyle = {
+    transform: `translate3d(0, ${feedDragY}px, 0) rotate(${feedDragY * 0.015}deg) scale(${Math.max(0.94, 1 - Math.abs(feedDragY) / 2600)})`,
+    opacity: Math.max(0.4, 1 - Math.abs(feedDragY) / 900),
+    transition: feedDragging ? 'none' : 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease'
   }
 
   return (
@@ -371,7 +546,101 @@ export function MobileHomePage() {
         ))}
       </div>
 
-      {loading && !data ? (
+      {activeTab === '刷歌' ? (
+        <div className="qq-swipe-feed">
+          {swipeLoading ? (
+            <div className="qq-swipe-state">
+              <Loader2 size={24} className="spin" />
+              <span>正在准备刷歌队列…</span>
+            </div>
+          ) : !feedTrack ? (
+            <div className="qq-swipe-state">
+              <QqHeadphones size={28} />
+              <span>还没有可刷的歌曲</span>
+              <button type="button" className="qq-swipe-refresh-btn" onClick={() => startSwipe().catch(() => undefined)}>
+                <QqRefresh size={15} />重新加载
+              </button>
+            </div>
+          ) : (
+            <>
+              <div
+                className="qq-swipe-stage"
+                onTouchStart={onFeedTouchStart}
+                onTouchMove={onFeedTouchMove}
+                onTouchEnd={onFeedTouchEnd}
+                onTouchCancel={() => {
+                  swipeTouchRef.current = null
+                  setFeedDragging(false)
+                  setFeedDragY(0)
+                }}
+              >
+                <div className="qq-swipe-card" style={feedCardStyle}>
+                  <div className="qq-swipe-bg">
+                    <Cover src={feedTrack.pic} seed={feedTrack.name} />
+                  </div>
+                  <div className="qq-swipe-shade" />
+                  <div className="qq-swipe-head">
+                    <span className="qq-swipe-badge">沉浸刷歌</span>
+                    <span className="qq-swipe-count">{queue.length ? `${currentIndex + 1} / ${queue.length}` : ''}</span>
+                  </div>
+                  <div className="qq-swipe-cover-wrap">
+                    <Cover src={feedTrack.pic} seed={feedTrack.name} className="qq-swipe-cover" radius={28} />
+                  </div>
+                  <div className="qq-swipe-meta">
+                    <h2><MarqueeText text={feedTrack.name} speed={30} hold={1600} holdStart={700} /></h2>
+                    <p><MarqueeText text={feedTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={700} /></p>
+                    <div className="qq-swipe-tags">
+                      <span>{sourceLabel(feedTrack.source)}</span>
+                      {feedTrack.album ? <span>{feedTrack.album}</span> : null}
+                      {feedTrack.lossless ? <span>无损</span> : null}
+                    </div>
+                  </div>
+                  <div className="qq-swipe-actions">
+                    <button
+                      type="button"
+                      className={feedFav ? 'active' : ''}
+                      onClick={() => toggleFavorite(feedTrack)}
+                      aria-label={feedFav ? '取消喜欢' : '喜欢'}
+                    >
+                      <QqHeart size={25} filled={feedFav} />
+                    </button>
+                    {feedDownloaded ? (
+                      <button type="button" className="downloaded" onClick={() => toast.info('已下载到本地', feedTrack.name)} aria-label="已下载">
+                        <QqDownload size={24} />
+                      </button>
+                    ) : (
+                      <button type="button" onClick={() => openDownloadDialog([feedTrack], feedTrack.name)} aria-label="下载">
+                        <QqDownload size={24} />
+                      </button>
+                    )}
+                    <button type="button" onClick={() => openComments(feedTrack)} aria-label="评论">
+                      <QqComment size={24} />
+                    </button>
+                    <button type="button" onClick={() => openAddToPlaylist([feedTrack])} aria-label="添加到歌单">
+                      <QqPlus size={24} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="qq-swipe-controls">
+                <button type="button" onClick={() => switchSwipe(-1).catch(() => undefined)} aria-label="上一首">
+                  <QqPrev size={26} />
+                </button>
+                <button type="button" className="qq-swipe-play" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
+                  {isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}
+                </button>
+                <button type="button" onClick={() => switchSwipe(1).catch(() => undefined)} aria-label="下一首">
+                  <QqNext size={26} />
+                </button>
+                <button type="button" onClick={() => startSwipe().catch(() => undefined)} aria-label="换一批">
+                  <QqRefresh size={22} />
+                </button>
+              </div>
+              <div className="qq-swipe-hint">上滑切换下一首 · 下滑返回上一首</div>
+            </>
+          )}
+        </div>
+      ) : loading && !data ? (
         <div className="qq-home-skeleton">
           <div className="qq-skel-cards">
             <span /><span /><span />
@@ -455,7 +724,7 @@ export function MobileHomePage() {
               {redColumns.map((col, ci) => (
                 <div key={`col-${ci}`} className="qq-song-col">
                   {col.map((track, idx) => {
-                    const fav = favorites.some((t) => t.id === track.id && t.source === track.source)
+                    const fav = isFavoriteTrack(favorites, track)
                     const globalIdx = ci * 3 + idx
                     return (
                       <div

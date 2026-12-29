@@ -159,7 +159,7 @@ export function LoginModal() {
     <Modal
       open={open}
       onClose={close}
-      title={view === 'account' && configured ? '云账号' : '登录谱雀云账号'}
+      title={view === 'account' && configured ? '云账号' : '登录谱雀音乐云账号'}
       subtitle={
         view === 'account' && configured
           ? '登录后自动同步该账号下的歌单、喜欢、最近播放与设置'

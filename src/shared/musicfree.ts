@@ -4,8 +4,40 @@ import { rankTracks } from './searchRank'
 
 export const MUSICFREE_INDEX_URL = 'https://moro.cn.mt/plugins/index.json'
 export const MUSICFREE_FALLBACK_INDEXES = [
-  'https://raw.githubusercontent.com/Miao-moe/Lumen-Music-Source/main/mf/plugins.json'
+  'https://raw.githubusercontent.com/Miao-moe/Lumen-Music-Source/main/mf/plugins.json',
+  'https://cdn.jsdelivr.net/gh/Miao-moe/Lumen-Music-Source@main/mf/plugins.json'
 ]
+
+const LUMEN_PLUGIN_FILES: Record<string, string> = {
+  酷我: 'lumen-kw.js',
+  酷狗: 'lumen-kg.js',
+  QQ: 'lumen-tx.js',
+  咪咕: 'lumen-mg.js',
+  网易: 'lumen-wy.js'
+}
+
+function githubMirrorUrls(url: string): string[] {
+  const raw = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/i.exec(url)
+  if (raw) return [`https://cdn.jsdelivr.net/gh/${raw[1]}/${raw[2]}@${raw[3]}/${raw[4]}`]
+  const jsdelivr = /^https?:\/\/cdn\.jsdelivr\.net\/gh\/([^/@]+)\/([^/@]+)@([^/]+)\/(.+)$/i.exec(url)
+  if (jsdelivr) return [`https://raw.githubusercontent.com/${jsdelivr[1]}/${jsdelivr[2]}/${jsdelivr[3]}/${jsdelivr[4]}`]
+  return []
+}
+
+function pluginUrlCandidates(info: MusicFreePluginInfo): string[] {
+  const urls = [info.url, ...githubMirrorUrls(info.url)]
+  if (/moro\.cn\.mt/i.test(info.url)) {
+    for (const [keyword, file] of Object.entries(LUMEN_PLUGIN_FILES)) {
+      if (!info.platform.includes(keyword)) continue
+      urls.push(
+        `https://raw.githubusercontent.com/Miao-moe/Lumen-Music-Source/main/mf/${file}`,
+        `https://cdn.jsdelivr.net/gh/Miao-moe/Lumen-Music-Source@main/mf/${file}`
+      )
+      break
+    }
+  }
+  return Array.from(new Set(urls.filter(Boolean)))
+}
 
 export interface MusicFreeHttpRequest {
   url: string
@@ -414,60 +446,102 @@ export class MusicFreeService {
     return this.refreshIndex()
   }
 
+  private parseIndexResponse(text: string): MusicFreePluginInfo[] {
+    try {
+      const data = JSON.parse(text)
+      const rawList: any[] = Array.isArray(data?.plugins) ? data.plugins : []
+      return rawList
+        .map((p) => {
+          const platform = String(p?.platform || p?.name || '').trim()
+          const pluginUrl = String(p?.url || '').trim()
+          if (!platform || !pluginUrl) return null
+          return {
+            name: String(p?.name || platform),
+            platform,
+            version: p?.version ? String(p.version) : undefined,
+            file: String(p?.file || pluginUrl.split('/').pop() || ''),
+            url: pluginUrl,
+            description: p?.description ? String(p.description) : undefined
+          } as MusicFreePluginInfo
+        })
+        .filter((p): p is MusicFreePluginInfo =>
+          Boolean(p && !p.platform.includes('听书') && !String(p.file || '').includes('kwting'))
+        )
+        .sort((a, b) => platformOrder(a.platform) - platformOrder(b.platform))
+    } catch {
+      return []
+    }
+  }
+
+  private fetchIndexFromUrl(url: string): Promise<MusicFreePluginInfo[]> {
+    return this.adapter
+      .request({ url, method: 'GET', timeout: 5000 })
+      .then((res) => {
+        if (res.status < 200 || res.status >= 300) return []
+        return this.parseIndexResponse(res.text)
+      })
+      .catch(() => [] as MusicFreePluginInfo[])
+  }
+
   private refreshIndex(): Promise<MusicFreePluginInfo[]> {
     const pending = (this as any)._indexRefresh as Promise<MusicFreePluginInfo[]> | undefined
     if (pending) return pending
-    const task = (async () => {
+    const task = new Promise<MusicFreePluginInfo[]>((resolve, reject) => {
       const urls = [this.indexUrl, ...MUSICFREE_FALLBACK_INDEXES].filter(
         (u, i, arr) => Boolean(u) && arr.indexOf(u) === i
       )
-      for (const url of urls) {
+      let pendingCount = urls.length
+      let settled = false
+      const finishWithCache = async () => {
+        if (settled) return
         try {
-          const res = await this.adapter.request({ url, method: 'GET', timeout: 5000 })
-          if (res.status < 200 || res.status >= 300) continue
-          const data = JSON.parse(res.text)
-          const rawList: any[] = Array.isArray(data?.plugins) ? data.plugins : []
-          const filtered: MusicFreePluginInfo[] = rawList
-            .map((p) => {
-              const platform = String(p?.platform || p?.name || '').trim()
-              const pluginUrl = String(p?.url || '').trim()
-              if (!platform || !pluginUrl) return null
-              return {
-                name: String(p?.name || platform),
-                platform,
-                version: p?.version ? String(p.version) : undefined,
-                file: String(p?.file || pluginUrl.split('/').pop() || ''),
-                url: pluginUrl,
-                description: p?.description ? String(p.description) : undefined
-              } as MusicFreePluginInfo
-            })
-            .filter((p): p is MusicFreePluginInfo =>
-              Boolean(p && !p.platform.includes('听书') && !String(p.file || '').includes('kwting'))
-            )
-            .sort((a, b) => platformOrder(a.platform) - platformOrder(b.platform))
-          if (filtered.length) {
-            this.index = filtered
-            await this.storage?.set('mf:index', JSON.stringify(filtered))
-            return filtered
+          const cached = await this.storage?.get('mf:index')
+          if (cached) {
+            const list = JSON.parse(cached)
+            if (Array.isArray(list) && list.length) {
+              if (!settled) {
+                settled = true
+                this.index = list
+                resolve(list)
+              }
+              return
+            }
           }
         } catch {
-          // try next subscription url / cache
+          // ignore
+        }
+        if (!settled) {
+          settled = true
+          reject(new Error('MusicFree 音源列表加载失败，请检查网络'))
         }
       }
-      try {
-        const cached = await this.storage?.get('mf:index')
-        if (cached) {
-          const list = JSON.parse(cached)
-          if (Array.isArray(list) && list.length) {
-            this.index = list
-            return list
-          }
-        }
-      } catch {
-        // ignore
+      for (const url of urls) {
+        this.fetchIndexFromUrl(url)
+          .then(async (filtered) => {
+            if (settled) return
+            if (filtered.length) {
+              settled = true
+              this.index = filtered
+              try {
+                await this.storage?.set('mf:index', JSON.stringify(filtered))
+              } catch {
+                // ignore storage errors
+              }
+              resolve(filtered)
+              return
+            }
+            pendingCount -= 1
+            if (pendingCount <= 0) await finishWithCache()
+          })
+          .catch(async () => {
+            pendingCount -= 1
+            if (pendingCount <= 0) await finishWithCache()
+          })
       }
-      throw new Error('MusicFree 音源列表加载失败，请检查网络')
-    })()
+      setTimeout(() => {
+        if (!settled) finishWithCache().catch(() => undefined)
+      }, 7000)
+    })
     ;(this as any)._indexRefresh = task
     task.finally(() => {
       if ((this as any)._indexRefresh === task) (this as any)._indexRefresh = undefined
@@ -517,16 +591,39 @@ export class MusicFreeService {
   }
 
   private fetchPluginCode(info: MusicFreePluginInfo): Promise<string> {
-    return this.adapter
-      .request({ url: info.url, method: 'GET', timeout: 10000 })
-      .then(async (res) => {
-        if (res.status >= 200 && res.status < 300 && res.text) {
-          await this.storage?.set(`mf:plugin:${info.platform}`, res.text)
-          return res.text
+    const candidates = pluginUrlCandidates(info)
+    return new Promise<string>((resolve) => {
+      let pendingCount = candidates.length
+      let settled = false
+      const finish = (code: string) => {
+        if (settled) return
+        settled = true
+        if (code) {
+          Promise.resolve(this.storage?.set(`mf:plugin:${info.platform}`, code))
+            .catch(() => undefined)
+            .then(() => resolve(code))
+          return
         }
-        return ''
-      })
-      .catch(() => '')
+        resolve('')
+      }
+      for (const url of candidates) {
+        this.adapter
+          .request({ url, method: 'GET', timeout: 8000 })
+          .then((res) => {
+            if (res.status >= 200 && res.status < 300 && res.text && res.text.length > 40) {
+              finish(res.text)
+              return
+            }
+            pendingCount -= 1
+            if (pendingCount <= 0) finish('')
+          })
+          .catch(() => {
+            pendingCount -= 1
+            if (pendingCount <= 0) finish('')
+          })
+      }
+      setTimeout(() => finish(''), 8500)
+    })
   }
 
   private async loadPlugin(platform: string): Promise<LoadedPlugin | null> {
@@ -540,14 +637,17 @@ export class MusicFreeService {
       cached = ''
     }
     if (cached) {
-      this.fetchPluginCode(info)
-        .then((fresh) => {
-          if (!fresh || fresh === cached) return
-          const rebuilt = this.buildPlugin(info, fresh)
-          if (rebuilt) this.plugins.set(platform, rebuilt)
-        })
-        .catch(() => undefined)
-      return this.buildPlugin(info, cached)
+      const built = this.buildPlugin(info, cached)
+      if (built) {
+        this.fetchPluginCode(info)
+          .then((fresh) => {
+            if (!fresh || fresh === cached) return
+            const rebuilt = this.buildPlugin(info, fresh)
+            if (rebuilt) this.plugins.set(platform, rebuilt)
+          })
+          .catch(() => undefined)
+        return built
+      }
     }
     const code = await this.fetchPluginCode(info)
     if (!code) return null
@@ -571,13 +671,13 @@ export class MusicFreeService {
     const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
     const results = await Promise.all(
       targets.map(async (info) => {
-        const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 4200, null)
+        const plugin = await withTimeout(this.getPlugin(info.platform).catch(() => null), 8000, null)
         if (!plugin) return [] as Track[]
         const res: any = await withTimeout(
           Promise.resolve()
             .then(() => plugin.api.search(q, 1, 'music'))
             .catch(() => null),
-          3000,
+          4000,
           null
         )
         const items: any[] = Array.isArray(res?.data) ? res.data : []

@@ -55,6 +55,7 @@ export interface PulqueNativePlugin {
   addListener(eventName: string, listener: (data: any) => void): Promise<{ remove: () => void }>
   probeAudio(options: { url: string; headers?: Record<string, string> }): Promise<{ status: number; contentType?: string; contentLength?: string; contentRange?: string; bytesBase64?: string }>
   embedTags(options: { path: string; title: string; artist: string; album?: string; coverUrl?: string; lyric?: string }): Promise<{ cover?: boolean; lyric?: boolean; warning?: string }>
+  saveImage(options: { url?: string; filePath?: string; base64?: string; mime?: string; fileName?: string }): Promise<{ ok: boolean; path?: string; size?: number }>
   webdavRequest(options: {
     url: string
     method: string

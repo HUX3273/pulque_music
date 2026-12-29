@@ -1,12 +1,13 @@
 import { create } from 'zustand'
 import type { HistoryEntry, LibraryData, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { uid } from '@/lib/utils'
-import { favoriteKey, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
+import { dedupeSameTracks, favoriteKey, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
 
 interface LibraryState extends LibraryData {
   hydrated: boolean
   hydrate: (data: Partial<LibraryData> | null) => void
   toggleFavorite: (track: Track) => boolean
+  removeFavorites: (tracks: Track[]) => number
   isFavorite: (trackId: string) => boolean
   createPlaylist: (name: string, description?: string) => UserPlaylist
   renamePlaylist: (id: string, name: string, description?: string, cover?: string | null) => void
@@ -93,7 +94,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawPlaylists = Array.isArray(d.playlists) ? d.playlists : []
     const rawHistory = Array.isArray(d.history) ? d.history : []
     set({
-      favorites: resolveLocalFavorites(rawFavorites, localTracks),
+      favorites: dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks)),
       playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
       history: resolveHistoryLocal(rawHistory, localTracks),
       searchHistory: Array.isArray(d.searchHistory) ? d.searchHistory : [],
@@ -106,20 +107,42 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
   },
   toggleFavorite: (track) => {
-    const exists = get().favorites.some((t) => t.id === track.id && t.source === track.source)
-    const favorites = exists
-      ? get().favorites.filter((t) => !(t.id === track.id && t.source === track.source))
-      : [track, ...get().favorites]
+    const current = get().favorites
+    const matchedList = current.filter((t) => isSameTrack(t, track))
+    const exists = matchedList.length > 0
+    const favorites = exists ? current.filter((t) => !isSameTrack(t, track)) : [track, ...current]
     const now = Date.now()
-    const key = favoriteKey(track)
     const meta = get().syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
-    favoriteMeta[key] = exists
-      ? { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
-      : { addedAt: now }
+    if (exists) {
+      for (const matched of matchedList) {
+        const key = favoriteKey(matched)
+        favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+      }
+    } else {
+      const key = favoriteKey(track)
+      favoriteMeta[key] = { addedAt: now }
+    }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     schedulePersist()
     return !exists
+  },
+  removeFavorites: (tracks) => {
+    if (!tracks.length) return 0
+    const current = get().favorites
+    const removed = current.filter((fav) => tracks.some((track) => isSameTrack(fav, track)))
+    if (!removed.length) return 0
+    const now = Date.now()
+    const meta = get().syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    for (const item of removed) {
+      const key = favoriteKey(item)
+      favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+    }
+    const favorites = current.filter((fav) => !tracks.some((track) => isSameTrack(fav, track)))
+    set({ favorites, syncMeta: { ...meta, favoriteMeta } })
+    schedulePersist()
+    return removed.length
   },
   isFavorite: (trackId) => get().favorites.some((t) => t.id === trackId),
   createPlaylist: (name, description = '') => {
@@ -192,12 +215,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({
       playlists: get().playlists.map((p) => {
         if (p.id !== playlistId) return p
-        const existing = new Set(p.tracks.map((t) => `${t.source}:${t.id}`))
+        const existing = [...p.tracks]
         const fresh: Track[] = []
         for (const t of tracks) {
-          const key = `${t.source}:${t.id}`
-          if (existing.has(key)) continue
-          existing.add(key)
+          if (existing.some((item) => isSameTrack(item, t))) continue
+          if (fresh.some((item) => isSameTrack(item, t))) continue
           fresh.push(t)
         }
         added = fresh.length
@@ -302,7 +324,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     set({
       localTracks: merged,
-      favorites: resolveLocalFavorites(get().favorites, merged),
+      favorites: dedupeSameTracks(resolveLocalFavorites(get().favorites, merged)),
       playlists: resolvePlaylistsLocal(get().playlists, merged),
       history: resolveHistoryLocal(get().history, merged),
       lastScanAt
@@ -378,7 +400,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawPlaylists = Array.isArray(data.playlists) ? data.playlists : get().playlists
     const rawHistory = Array.isArray(data.history) ? data.history : get().history
     set({
-      favorites: resolveLocalFavorites(rawFavorites, localTracks),
+      favorites: dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks)),
       playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
       history: resolveHistoryLocal(rawHistory, localTracks),
       searchHistory: Array.isArray(data.searchHistory) ? data.searchHistory : get().searchHistory,
@@ -499,7 +521,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   applySyncData: (data) => {
     const localTracks = get().localTracks
     set({
-      favorites: resolveLocalFavorites(data.favorites, localTracks),
+      favorites: dedupeSameTracks(resolveLocalFavorites(data.favorites, localTracks)),
       playlists: resolvePlaylistsLocal(data.playlists, localTracks),
       history: resolveHistoryLocal(data.history, localTracks),
       searchHistory: data.searchHistory,

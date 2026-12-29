@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
 import { Modal } from './Modal'
-import { formatBytes } from '@/lib/utils'
+import { compareVersions, formatBytes } from '@/lib/utils'
 
 interface UpdateInfo {
   versionCode: number
@@ -23,7 +23,7 @@ export function MobileUpdateModal({
   const [loading, setLoading] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [error, setError] = useState('')
-  const [currentVersion, setCurrentVersion] = useState('1.7.2')
+  const [currentVersion, setCurrentVersion] = useState('1.7.3')
   const [downloading, setDownloading] = useState(false)
   const [downloadedPath, setDownloadedPath] = useState('')
   const [installError, setInstallError] = useState('')
@@ -39,7 +39,14 @@ export function MobileUpdateModal({
       const version = String(appInfo?.version || '1.2.0')
       setCurrentVersion(version)
       const mobile = appInfo?.platform === 'android'
-      const result = await window.pulque.update.check(mobile ? Number(appInfo?.versionCode || 0) : version)
+      let result: any = await window.pulque.update.check(mobile ? Number(appInfo?.versionCode || 0) : version)
+      if (result) {
+        if (mobile) {
+          if (Number(result.versionCode || 0) <= Number(appInfo?.versionCode || 0)) result = null
+        } else if (compareVersions(String(result.version || result.versionName || ''), version) <= 0) {
+          result = null
+        }
+      }
       setInfo(result)
     } catch (err: any) {
       setError(String(err?.message || err || '检查更新失败'))

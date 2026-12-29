@@ -399,7 +399,7 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">设置</h1>
-          <p className="page-subtitle">{mobile ? '调整播放、下载、外观与云同步，让谱雀更符合你的习惯' : '调整播放、下载、外观与桌面歌词，让谱雀更符合你的习惯'}</p>
+          <p className="page-subtitle">{mobile ? '调整播放、下载、外观与云同步，让谱雀音乐更符合你的习惯' : '调整播放、下载、外观与桌面歌词，让谱雀音乐更符合你的习惯'}</p>
         </div>
         <div className="page-head-actions">
           <button
@@ -464,7 +464,7 @@ export function SettingsPage() {
             <div className="setting-info-box">
               <ShieldCheck size={16} />
               <span>
-                谱雀会优先使用网易云直连解析播放地址；无损 / 超清母带通过 otter-music 代理与 GD 音乐台解析，失败时自动回退到 320K
+                谱雀音乐会优先使用网易云直连解析播放地址；无损 / 超清母带通过 otter-music 代理与 GD 音乐台解析，失败时自动回退到 320K
                 或备用音源，尽量保证每首歌都能播放。
               </span>
             </div>
@@ -731,7 +731,7 @@ export function SettingsPage() {
             <div className="setting-info-box">
               <Info size={16} />
               <span>
-                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成；无损音乐接口（flac.music.hi.cn）用于完整版/无损回退；MusicFree 聚合音源通过标准 MusicFree 插件订阅加载，播放前探测文件头、格式、大小与时长，自动丢弃试听片段、广告音频和错误页面。接口有访问频率限制，谱雀已内置缓存、请求合并与自动重试。
+                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成；无损音乐接口（flac.music.hi.cn）用于完整版/无损回退；MusicFree 聚合音源通过标准 MusicFree 插件订阅加载，播放前探测文件头、格式、大小与时长，自动丢弃试听片段、广告音频和错误页面。接口有访问频率限制，谱雀音乐已内置缓存、请求合并与自动重试。
               </span>
             </div>
           </SectionCard>
@@ -973,16 +973,16 @@ export function SettingsPage() {
             </SettingRow>
           </SectionCard>
 
-          <SectionCard icon={<Info size={20} />} title="关于谱雀" desc="版本信息、快捷键与免责声明">
+          <SectionCard icon={<Info size={20} />} title="关于谱雀音乐" desc="版本信息、快捷键与免责声明">
             <div className="about-hero">
               <Logo size={54} />
               <div>
-                <div className="about-name">谱雀 Pulque Music</div>
+                <div className="about-name">谱雀音乐 Pulque Music</div>
                 <div className="about-version">版本 {info?.version || '1.0.0'} · Windows 桌面音乐播放器与下载器</div>
               </div>
             </div>
             <p className="about-desc">
-              谱雀是一款多音源音乐客户端：Windows 桌面版支持搜索、歌单、排行榜、歌词、评论、无损下载、标签内嵌、本地音乐扫描、桌面歌词、系统托盘与云同步；Android 版支持搜索、播放、歌词、歌单、系统下载管理、本地音乐扫描、云同步与登录。所有功能均围绕真实可用的音乐接口构建，并针对接口限流做了缓存、重试与多音源回退。
+              谱雀音乐是一款多音源音乐客户端：Windows 桌面版支持搜索、歌单、排行榜、歌词、评论、无损下载、标签内嵌、本地音乐扫描、桌面歌词、系统托盘与云同步；Android 版支持搜索、播放、歌词、歌单、系统下载管理、本地音乐扫描、云同步与登录。所有功能均围绕真实可用的音乐接口构建，并针对接口限流做了缓存、重试与多音源回退。
             </p>
             <div className="shortcut-grid">
               <div className="shortcut-title">

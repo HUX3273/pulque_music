@@ -5,6 +5,7 @@ import { useLibraryStore } from '@/store/library'
 import { Cover } from './Cover'
 import { MarqueeText } from './MarqueeText'
 import { setCoverTransitionFrom } from '@/lib/coverTransition'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export function MobileMiniPlayer() {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -19,7 +20,7 @@ export function MobileMiniPlayer() {
 
   if (!currentTrack) return null
   const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
-  const isFav = favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+  const isFav = isFavoriteTrack(favorites, currentTrack)
   const vip = Number(currentTrack.fee || 0) === 1 || Number(currentTrack.fee || 0) === 4
   const artistText = currentTrack.artist.join(' / ') || '未知歌手'
 

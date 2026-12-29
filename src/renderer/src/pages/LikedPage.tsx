@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/EmptyState'
 export function LikedPage() {
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const removeFavorites = useLibraryStore((s) => s.removeFavorites)
   const navigate = useAppStore((s) => s.navigate)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
@@ -57,8 +58,8 @@ export function LikedPage() {
 
   const batchUnlike = () => {
     if (!selectedTracks.length) return
-    selectedTracks.forEach((t) => toggleFavorite(t))
-    toast.success(`已取消喜欢 ${selectedTracks.length} 首歌曲`)
+    const removed = removeFavorites(selectedTracks)
+    toast.success(`已取消喜欢 ${removed} 首歌曲`)
     exitSelection()
   }
 

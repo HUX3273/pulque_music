@@ -106,21 +106,34 @@ export function installMobileShim(): void {
       onMaximized: noop
     },
     app: {
-      info: async () => ({
-        version: '1.7.2',
-        versionCode: 16,
-        platform: 'android',
-        paths: {
-          userData: '应用私有存储',
-          downloads: 'Music/谱雀音乐',
-          music: 'Music',
-          cache: '应用缓存'
+      info: async () => {
+        let nativeInfo: any = null
+        try {
+          nativeInfo = await App.getInfo()
+        } catch {
+          nativeInfo = null
         }
-      }),
+        const version = String(nativeInfo?.version || '1.7.3')
+        const versionCode = Number(nativeInfo?.build || 0) || 18
+        return {
+          version,
+          versionCode,
+          platform: 'android',
+          paths: {
+            userData: '应用私有存储',
+            downloads: 'Music/谱雀音乐',
+            music: 'Music',
+            cache: '应用缓存'
+          }
+        }
+      },
+      saveImage: async (options: { url?: string; filePath?: string; base64?: string; mime?: string; fileName?: string }) => {
+        return PulqueNative.saveImage(options)
+      },
       share: async (options: { title?: string; text?: string; dialogTitle?: string }) => {
         try {
           await Share.share({
-            title: options?.title || '谱雀',
+            title: options?.title || '谱雀音乐',
             text: options?.text || '',
             dialogTitle: options?.dialogTitle || options?.title || '分享'
           })
@@ -196,12 +209,13 @@ export function installMobileShim(): void {
       album: (id: string) => mobileApi.album(id),
       comments: (id: string, limit: number, offset: number) => mobileApi.comments(id, limit, offset),
       lyric: (track: any) => mobileApi.lyric(track),
+      lyricReload: (track: any) => mobileApi.lyric(track, true),
       lyricFast: (track: any) => mobileApi.lyricFast(track),
       pic: (track: any, size: number) => mobileApi.pic(track, size),
       playUrl: (track: any, br: number, forceRefresh = false) => mobileApi.playUrl(track, br, forceRefresh),
       prefetch: (track: any, br: number) => {
         mobileApi.prefetch(track, br).catch(() => undefined)
-        return true
+        return Promise.resolve(true)
       },
       test: () => mobileApi.test(),
       warmupMusicFree: () => {
@@ -333,7 +347,7 @@ export function installMobileShim(): void {
             encoding: Encoding.UTF8
           })
           const { uri } = await Filesystem.getUri({ path: fileName, directory: Directory.Cache })
-          await Share.share({ title: '谱雀备份', text: '谱雀数据备份', files: [uri], dialogTitle: '导出谱雀备份' })
+          await Share.share({ title: '谱雀音乐备份', text: '谱雀音乐数据备份', files: [uri], dialogTitle: '导出谱雀音乐备份' })
           return { ok: true, path: uri }
         } catch (err: any) {
           return { ok: false, error: String(err?.message || err) }

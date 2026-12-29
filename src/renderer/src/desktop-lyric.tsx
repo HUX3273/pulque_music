@@ -8,7 +8,7 @@ const DEFAULT_STATE: DesktopLyricPayload = {
   visible: true,
   locked: false,
   playing: false,
-  current: '谱雀 · 让每一首歌都有归处',
+  current: '谱雀音乐 · 让每一首歌都有归处',
   next: '在搜索页找到喜欢的歌，点击播放',
   translation: '',
   fontSize: 34,
@@ -62,7 +62,7 @@ function DesktopLyric() {
       </div>
       <div className="dl-lines">
         <div className="dl-current" title={state.current}>
-          {state.current || '谱雀 · 让每一首歌都有归处'}
+          {state.current || '谱雀音乐 · 让每一首歌都有归处'}
         </div>
         {state.showTranslation && state.translation && (
           <div className="dl-translation" title={state.translation}>

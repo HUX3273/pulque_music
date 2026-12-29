@@ -30,7 +30,7 @@ interface PlayerState {
   rightTab: RightTab
   fullPlayerOpen: boolean
   fullPlayerClosing: boolean
-  fullPlayerSheet: 'sleep' | 'queue' | null
+  fullPlayerSheet: 'sleep' | 'queue' | 'cover' | null
   desktopLyricVisible: boolean
   desktopLyricLocked: boolean
   hydrate: (data: Partial<PlayerPersist> | null, settings?: Partial<Settings>) => void
@@ -58,7 +58,7 @@ interface PlayerState {
   setRightTab: (tab: RightTab) => void
   setFullPlayerOpen: (open: boolean) => void
   closeFullPlayer: () => void
-  setFullPlayerSheet: (sheet: 'sleep' | 'queue' | null) => void
+  setFullPlayerSheet: (sheet: 'sleep' | 'queue' | 'cover' | null) => void
   setDesktopLyricVisible: (visible: boolean) => void
   setDesktopLyricLocked: (locked: boolean) => void
   sleepTimerEndAt: number | null
@@ -319,7 +319,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
   if (nextIdx >= 0 && nextIdx !== index) {
     const nextTrack = usePlayerStore.getState().queue[nextIdx]
     if (nextTrack && nextTrack.source !== 'local') {
-      window.pulque.api.prefetch(nextTrack, quality).catch(() => undefined)
+      Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
     }
   }
   persistPlayer()

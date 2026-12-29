@@ -9,6 +9,7 @@ import { formatDayLabel, formatDuration, formatRelativeTime } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
 import { BatchBar } from '@/components/BatchBar'
 import { EmptyState } from '@/components/EmptyState'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export function HistoryPage() {
   const history = useLibraryStore((s) => s.history)
@@ -71,7 +72,7 @@ export function HistoryPage() {
     if (!selectedTracks.length) return
     let added = 0
     selectedTracks.forEach((t) => {
-      const exists = favorites.some((f) => f.id === t.id && f.source === t.source)
+      const exists = isFavoriteTrack(favorites, t)
       if (!exists) {
         toggleFavorite(t)
         added++

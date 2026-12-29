@@ -22,7 +22,7 @@ import { usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
 import { sourceLabel } from '@/lib/utils'
-import { isLocalPlaceholder } from '@/lib/localSync'
+import { isLocalPlaceholder, isFavoriteTrack } from '@/lib/localSync'
 
 export interface TrackMenuOptions {
   x: number
@@ -39,7 +39,7 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
   const app = useAppStore.getState()
   const player = usePlayerStore.getState()
   const library = useLibraryStore.getState()
-  const fav = library.favorites.some((t) => t.id === track.id && t.source === track.source)
+  const fav = isFavoriteTrack(library.favorites, track)
   const isLocal = track.source === 'local'
   const placeholder = isLocalPlaceholder(track)
   const items: MenuItem[] = []

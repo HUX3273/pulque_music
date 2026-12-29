@@ -2,6 +2,7 @@ package com.qiyin.music;
 
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
+import android.content.ContentValues;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
@@ -11,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.util.Base64;
 import android.os.Build;
@@ -38,6 +40,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
@@ -895,6 +898,119 @@ public class PulqueNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("音频探测失败：" + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void saveImage(PluginCall call) {
+        try {
+            String url = call.getString("url");
+            String filePath = call.getString("filePath");
+            String base64 = call.getString("base64");
+            String mime = call.getString("mime");
+            String fileName = call.getString("fileName", "pulque-cover");
+            byte[] bytes = null;
+            if (base64 != null && !base64.isEmpty()) {
+                String raw = base64;
+                int comma = raw.indexOf(',');
+                if (raw.startsWith("data:") && comma > 0) raw = raw.substring(comma + 1);
+                bytes = Base64.decode(raw, Base64.DEFAULT);
+            } else if (filePath != null && !filePath.isEmpty()) {
+                File file = new File(filePath);
+                if (!file.exists() || !file.isFile()) {
+                    call.reject("封面文件不存在");
+                    return;
+                }
+                bytes = readAllBytes(file);
+            } else if (url != null && !url.isEmpty()) {
+                bytes = fetchImageBytes(url);
+            }
+            if (bytes == null || bytes.length == 0) {
+                call.reject("无法获取歌曲封面");
+                return;
+            }
+            if (mime == null || mime.isEmpty() || !mime.startsWith("image/")) {
+                mime = guessImageMime(bytes);
+            }
+            String ext = mime.contains("png") ? ".png" : mime.contains("webp") ? ".webp" : ".jpg";
+            String safeName = fileName.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            if (safeName.isEmpty()) safeName = "pulque-cover";
+            String lower = safeName.toLowerCase();
+            if (!lower.endsWith(".jpg") && !lower.endsWith(".jpeg") && !lower.endsWith(".png") && !lower.endsWith(".webp")) {
+                safeName += ext;
+            }
+            String savedPath = saveImageToGallery(bytes, safeName, mime);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", savedPath);
+            ret.put("size", bytes.length);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("保存封面失败：" + e.getMessage());
+        }
+    }
+
+    private String guessImageMime(byte[] bytes) {
+        if (bytes.length >= 3 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8) return "image/jpeg";
+        if (bytes.length >= 8 && (bytes[0] & 0xff) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') return "image/png";
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') return "image/webp";
+        return "image/jpeg";
+    }
+
+    private byte[] fetchImageBytes(String url) {
+        try {
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(12, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build();
+            Request request = new Request.Builder()
+                    .url(url)
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://music.163.com/")
+                    .header("Accept", "image/*,*/*")
+                    .build();
+            Response response = client.newCall(request).execute();
+            if (!response.isSuccessful() || response.body() == null) {
+                response.close();
+                return null;
+            }
+            byte[] data = response.body().bytes();
+            response.close();
+            return data;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String saveImageToGallery(byte[] bytes, String fileName, String mime) throws Exception {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+            values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/谱雀音乐");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri uri = getContext().getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new Exception("无法创建相册文件");
+            OutputStream os = getContext().getContentResolver().openOutputStream(uri);
+            if (os == null) throw new Exception("无法写入相册文件");
+            os.write(bytes);
+            os.flush();
+            os.close();
+            values.clear();
+            values.put(MediaStore.Images.Media.IS_PENDING, 0);
+            getContext().getContentResolver().update(uri, values, null, null);
+            return Environment.DIRECTORY_PICTURES + "/谱雀/" + fileName;
+        }
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "谱雀");
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建相册目录");
+        File out = new File(dir, fileName);
+        FileOutputStream fos = new FileOutputStream(out);
+        fos.write(bytes);
+        fos.flush();
+        fos.close();
+        MediaScannerConnection.scanFile(getContext(), new String[]{out.getAbsolutePath()}, new String[]{mime}, null);
+        return out.getAbsolutePath();
     }
 
     @PluginMethod

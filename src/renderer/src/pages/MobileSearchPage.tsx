@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import { QqClose, QqFlame, QqHistory, QqMore, QqPlay, QqSearch, QqShuffle } from '@/components/QqIcons'
+import { QqClose, QqFlame, QqHistory, QqMore, QqPlay, QqRefresh, QqSearch, QqShuffle } from '@/components/QqIcons'
 import type { ApiSource, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -37,7 +37,7 @@ export function MobileSearchPage() {
 
   const initialQuery = page.name === 'search' ? page.query || '' : ''
   const [query, setQuery] = useState(initialQuery)
-  const [source, setSource] = useState<ApiSource>(page.name === 'search' ? page.source || 'all' : 'all')
+  const [source, setSource] = useState<ApiSource>(page.name === 'search' ? page.source || 'flac' : 'flac')
   const [results, setResults] = useState<Track[]>([])
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -257,6 +257,23 @@ export function MobileSearchPage() {
             <div className="qq-search-empty">
               <QqSearch size={28} />
               <p>没有找到「{searchedQuery}」相关的歌曲</p>
+              {source === 'musicfree' && (
+                <button
+                  type="button"
+                  className="qq-search-retry-btn"
+                  onClick={() => {
+                    try {
+                      ;(window.pulque.api as any).warmupMusicFree?.()
+                    } catch {
+                      // best-effort
+                    }
+                    runSearch(searchedQuery, source, 1, false).catch(() => undefined)
+                  }}
+                >
+                  <QqRefresh size={14} />
+                  重新加载 MusicFree 音源
+                </button>
+              )}
             </div>
           ) : (
             <>

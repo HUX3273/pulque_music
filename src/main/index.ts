@@ -94,7 +94,7 @@ let lyricState: DesktopLyricPayload = {
   visible: false,
   locked: false,
   playing: false,
-  current: '谱雀 · 让每一首歌都有归处',
+  current: '谱雀音乐 · 让每一首歌都有归处',
   next: '在搜索页找到喜欢的歌，点击播放',
   translation: '',
   fontSize: 34,
@@ -239,7 +239,7 @@ function createMainWindow(): void {
     frame: false,
     show: false,
     backgroundColor: '#0a0d12',
-    title: '谱雀',
+    title: '谱雀音乐',
     icon: appIconPath(),
     webPreferences: {
       preload: preloadPath(),
@@ -501,14 +501,14 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '退出谱雀',
+      label: '退出谱雀音乐',
       click: () => quitApp()
     }
   ])
   tray.setContextMenu(menu)
   const tip = playerSync.trackName
-    ? `谱雀 · ${playerSync.trackName}${playerSync.artist ? ` - ${playerSync.artist}` : ''}`
-    : '谱雀 · 让每一首歌都有归处'
+    ? `谱雀音乐 · ${playerSync.trackName}${playerSync.artist ? ` - ${playerSync.artist}` : ''}`
+    : '谱雀音乐 · 让每一首歌都有归处'
   tray.setToolTip(tip)
 }
 
@@ -650,7 +650,7 @@ function registerIpc(): void {
   ipcMain.handle('api:comments', (_event, id: string, limit: number, offset: number) =>
     api.getComments(String(id), Number(limit) || 20, Number(offset) || 0)
   )
-  ipcMain.handle('api:lyric', (_event, track: Track) => api.getLyric(track))
+  ipcMain.handle('api:lyric', (_event, track: Track, force?: boolean) => api.getLyric(track, Boolean(force)))
   ipcMain.handle('api:pic', (_event, track: Track, size: number) => api.getPic(track, Number(size) || 500))
   ipcMain.handle('api:playUrl', (_event, track: Track, br: number, forceRefresh: boolean) =>
     api.getPlayUrl(track, Number(br) || 320, { forceRefresh: Boolean(forceRefresh) })
@@ -921,7 +921,7 @@ function registerIpc(): void {
   ipcMain.handle('backup:export', async (_event, data: BackupData) => {
     const stamp = new Date().toISOString().slice(0, 10)
     const res = await saveDialog({
-      title: '导出谱雀备份',
+      title: '导出谱雀音乐备份',
       defaultPath: path.join(app.getPath('documents'), `pulque-backup-${stamp}.json`),
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
     })
@@ -931,7 +931,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('backup:import', async () => {
     const res = await openDialog({
-      title: '导入谱雀备份',
+      title: '导入谱雀音乐备份',
       properties: ['openFile'],
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
     })

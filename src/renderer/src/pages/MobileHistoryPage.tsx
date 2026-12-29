@@ -14,6 +14,7 @@ import {
   QqPlay,
   QqTrash
 } from '@/components/QqIcons'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 function timeLabel(ts: number): string {
   const diff = Date.now() - ts
@@ -115,7 +116,7 @@ export function MobileHistoryPage() {
         <div className="qq-history-list">
           {history.map((entry) => {
             const track = entry.track
-            const fav = favorites.some((f) => f.id === track.id && f.source === track.source)
+            const fav = isFavoriteTrack(favorites, track)
             return (
               <div
                 key={entry.id}

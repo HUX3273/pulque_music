@@ -10,6 +10,7 @@ export type Page =
   | { name: 'playlist'; id: string; kind: 'online' | 'chart'; title?: string; cover?: string | null }
   | { name: 'charts' }
   | { name: 'square' }
+  | { name: 'listen' }
   | { name: 'playlists' }
   | { name: 'user-playlist'; id: string }
   | { name: 'liked' }

@@ -10,7 +10,7 @@ import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
 import { getLyricWindow } from '@/lib/lrc'
-import { safeError } from '@/lib/utils'
+import { compareVersions, safeError } from '@/lib/utils'
 import { isMobileApp } from '@/lib/platform'
 import { TitleBar } from '@/components/TitleBar'
 import { Sidebar } from '@/components/Sidebar'
@@ -34,6 +34,9 @@ const MobilePlaylistsPage = lazy(() => import('@/pages/MobilePlaylistsPage').the
 const MobileDownloadsPage = lazy(() => import('@/pages/MobileDownloadsPage').then((m) => ({ default: m.MobileDownloadsPage })))
 const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then((m) => ({ default: m.MobileSettingsPage })))
 const MobileHistoryPage = lazy(() => import('@/pages/MobileHistoryPage').then((m) => ({ default: m.MobileHistoryPage })))
+const MobileSquarePage = lazy(() => import('@/pages/MobileSquarePage').then((m) => ({ default: m.MobileSquarePage })))
+const MobileListenPage = lazy(() => import('@/pages/MobileListenPage').then((m) => ({ default: m.MobileListenPage })))
+const MobilePlaylistPage = lazy(() => import('@/pages/MobilePlaylistPage').then((m) => ({ default: m.MobilePlaylistPage })))
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
 const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
 const PlaylistPage = lazy(() => import('@/pages/PlaylistPage').then((m) => ({ default: m.PlaylistPage })))
@@ -52,6 +55,7 @@ import { MobileHomePage } from '@/pages/MobileHomePage'
 import { MobileSearchPage } from '@/pages/MobileSearchPage'
 import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
 import { MobileAiLabPage } from '@/pages/MobileAiLabPage'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export default function App() {
   const page = useAppStore((s) => s.page)
@@ -104,6 +108,11 @@ export default function App() {
         const mobile = info?.platform === 'android'
         const result: any = await window.pulque.update.check(mobile ? Number(info?.versionCode || 0) : String(info?.version || ''))
         if (cancelled || !result) return
+        if (mobile) {
+          if (Number(result.versionCode || 0) <= Number(info?.versionCode || 0)) return
+        } else if (compareVersions(String(result.version || result.versionName || ''), String(info?.version || '')) <= 0) {
+          return
+        }
         const ver = String(result.versionName || result.version || result.versionCode || '')
         const prompted = localStorage.getItem('pulque_update_prompted_version') || ''
         if (!ver || ver === prompted) return
@@ -257,8 +266,8 @@ export default function App() {
       })
       .catch(() => undefined)
     document.title = currentTrack
-      ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · 谱雀`
-      : '谱雀'
+      ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · 谱雀音乐`
+      : '谱雀音乐'
     if ('mediaSession' in navigator) {
       try {
         if (currentTrack) {
@@ -288,7 +297,7 @@ export default function App() {
       playback.stop?.()
       return
     }
-    const isFavorite = favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+    const isFavorite = isFavoriteTrack(favorites, currentTrack)
     playback.updateState?.({
       title: currentTrack.name,
       artist: currentTrack.artist.join(' / ') || '未知歌手',
@@ -392,7 +401,7 @@ export default function App() {
       visible: desktopLyricVisible,
       locked: desktopLyricLocked,
       playing: isPlaying,
-      current: currentTrack ? lyricWindow.current || currentTrack.name : '谱雀 · 让每一首歌都有归处',
+      current: currentTrack ? lyricWindow.current || currentTrack.name : '谱雀音乐 · 让每一首歌都有归处',
       next: currentTrack ? lyricWindow.next || '' : '在搜索页找到喜欢的歌，点击播放',
       translation: lyricWindow.translation || '',
       fontSize: settings.desktopLyricFontSize,
@@ -568,6 +577,12 @@ export default function App() {
         return <MobileSettingsPage />
       case 'history':
         return <MobileHistoryPage />
+      case 'square':
+        return <MobileSquarePage />
+      case 'listen':
+        return <MobileListenPage />
+      case 'playlist':
+        return <MobilePlaylistPage key={`${page.kind}:${page.id}`} id={page.id} kind={page.kind} title={page.title} cover={page.cover} />
       default:
         return renderPage()
     }
@@ -577,7 +592,7 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist'].includes(page.name)
+    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'listen', 'playlist'].includes(page.name)
     const hideMini = page.name === 'settings'
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
     return (

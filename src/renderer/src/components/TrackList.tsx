@@ -6,7 +6,7 @@ import { useAppStore } from '@/store/app'
 import { toast } from '@/store/toast'
 import { openTrackMenu } from '@/lib/menus'
 import { trackSelectKey } from '@/lib/selection'
-import { findLocalTrackForOnline, isLocalPlaceholder } from '@/lib/localSync'
+import { findLocalTrackForOnline, isLocalPlaceholder, isFavoriteTrack } from '@/lib/localSync'
 import { cn, formatDuration, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 
@@ -89,7 +89,7 @@ export function TrackList({
       <div className="track-rows">
         {tracks.map((track, index) => {
           const active = currentTrack?.id === track.id && currentTrack?.source === track.source
-          const fav = favorites.some((t) => t.id === track.id && t.source === track.source)
+          const fav = isFavoriteTrack(favorites, track)
           const isLocal = track.source === 'local'
           const placeholder = isLocalPlaceholder(track)
           const localMatch = !isLocal ? findLocalTrackForOnline(track, localTracks) : null

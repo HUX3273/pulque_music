@@ -101,13 +101,24 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
   }
   return (fav: Track) => {
     if (fav.source !== 'local') return fav
-    return (
+    const direct =
       (fav.fileName && byFile.get(fav.fileName.toLowerCase())) ||
       byMeta.get(metaKey(fav)) ||
       byNameArtist.get(nameArtistKey(fav)) ||
       byId.get(fav.id) ||
       null
-    )
+    if (direct) return direct
+    const artistText = (fav.artist || []).filter(Boolean).join(' / ')
+    if (fav.name && artistText) {
+      const swapped: Track = { ...fav, name: artistText, artist: [fav.name] }
+      return (
+        byMeta.get(metaKey(swapped)) ||
+        byNameArtist.get(nameArtistKey(swapped)) ||
+        byId.get(localSyncId(swapped)) ||
+        null
+      )
+    }
+    return null
   }
 }
 
@@ -208,6 +219,15 @@ let onlineMatchCooldownUntil = 0
 
 export function isOnlineMatchCoolingDown(): boolean {
   return Date.now() < onlineMatchCooldownUntil
+}
+
+export function clearOnlineMatchCache(track?: Track): void {
+  onlineMatchCooldownUntil = 0
+  if (!track) {
+    onlineMatchCache.clear()
+    return
+  }
+  onlineMatchCache.delete(localSyncId(track))
 }
 
 function isUnknownArtistName(value: string): boolean {
@@ -381,4 +401,53 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
     flacPlatform: track.flacPlatform,
     flacSize: track.flacSize
   }
+}
+
+export function isSameTrack(a: Track, b: Track): boolean {
+  if (!a || !b) return false
+  if (a.source === b.source && a.id === b.id) return true
+  if (a.source === 'local' && b.source === 'local') return localSyncId(a) === localSyncId(b)
+  if (a.source === 'local' || b.source === 'local') {
+    const local = a.source === 'local' ? a : b
+    const online = a.source === 'local' ? b : a
+    if (local.online && local.online.source === online.source && String(local.online.id) === String(online.id)) return true
+    if (online.online && online.online.source === local.source && String(online.online.id) === String(local.id)) return true
+    const ln = normalizeText(local.name)
+    const on = normalizeText(online.name)
+    if (!ln || !on) return false
+    if (ln !== on) return false
+    const la = (local.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手')
+    const oa = (online.artist || []).map(normalizeText).filter((x) => x && x !== '未知歌手')
+    const artistMatch =
+      !la.length || !oa.length || la.some((x) => oa.some((y) => x === y || x.includes(y) || y.includes(x)))
+    if (!artistMatch) return false
+    if (local.duration && online.duration) {
+      const diff = Math.abs(local.duration - online.duration)
+      if (diff > 10000) return false
+    }
+    return true
+  }
+  return false
+}
+
+export function findFavoriteMatch(favorites: Track[], track: Track | null | undefined): Track | null {
+  if (!track || !Array.isArray(favorites)) return null
+  return favorites.find((fav) => isSameTrack(fav, track)) || null
+}
+
+export function isFavoriteTrack(favorites: Track[], track: Track | null | undefined): boolean {
+  return Boolean(findFavoriteMatch(favorites, track))
+}
+
+export function dedupeSameTracks(tracks: Track[]): Track[] {
+  const out: Track[] = []
+  for (const track of tracks) {
+    const idx = out.findIndex((item) => isSameTrack(item, track))
+    if (idx < 0) {
+      out.push(track)
+    } else if (!out[idx].filePath && track.filePath) {
+      out[idx] = track
+    }
+  }
+  return out
 }

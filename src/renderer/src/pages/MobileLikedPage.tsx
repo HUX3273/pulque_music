@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -8,6 +8,8 @@ import { toast } from '@/store/toast'
 import { shareText } from '@/lib/share'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { LocatePlayingButton } from '@/components/LocatePlayingButton'
+import { isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
   QqBell,
@@ -43,6 +45,7 @@ export function MobileLikedPage() {
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const removeFavorites = useLibraryStore((s) => s.removeFavorites)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
@@ -50,6 +53,7 @@ export function MobileLikedPage() {
   const syncConfigured = useSyncStore((s) => Boolean(s.status?.configured))
 
   const [tab, setTab] = useState<LikedTab>('songs')
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const [sort, setSort] = useState<SortKey>('default')
   const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
@@ -121,8 +125,8 @@ export function MobileLikedPage() {
 
   const batchUnlike = () => {
     if (!selectedTracks.length) return
-    selectedTracks.forEach((t) => toggleFavorite(t))
-    toast.success(`已取消喜欢 ${selectedTracks.length} 首歌曲`)
+    const removed = removeFavorites(selectedTracks)
+    toast.success(`已取消喜欢 ${removed} 首歌曲`)
     exitSelection()
   }
 
@@ -196,6 +200,21 @@ export function MobileLikedPage() {
     { key: 'artists', label: '歌手', count: artists.length },
     { key: 'playlists', label: '自建歌单', count: playlists.length }
   ]
+
+  const locatePlaying = () => {
+    if (!currentTrack) {
+      toast.info('还没有正在播放的歌曲')
+      return
+    }
+    const target = visibleTracks.find((t) => isSameTrack(t, currentTrack))
+    if (!target) {
+      toast.info('当前歌曲不在收藏列表中', currentTrack.name)
+      return
+    }
+    const el = rowRefs.current[trackKey(target)]
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    else toast.info('当前歌曲不在当前列表中', target.name)
+  }
 
   return (
     <div className="qq-subpage qq-liked">
@@ -300,6 +319,9 @@ export function MobileLikedPage() {
                 return (
                   <div
                     key={key}
+                    ref={(el) => {
+                      rowRefs.current[key] = el
+                    }}
                     className={`qq-track-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
                     onClick={() => {
                       if (selectionMode) toggleSelect(key)
@@ -418,6 +440,8 @@ export function MobileLikedPage() {
           ))}
         </div>
       )}
+
+      {currentTrack && <LocatePlayingButton onClick={locatePlaying} />}
     </div>
   )
 }

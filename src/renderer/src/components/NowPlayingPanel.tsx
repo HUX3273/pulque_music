@@ -29,6 +29,7 @@ import { cn, formatDuration, formatTime, sourceLabel } from '@/lib/utils'
 import { qualityLabel } from '@shared/quality'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export function NowPlayingPanel() {
   const open = usePlayerStore((s) => s.rightPanelOpen)
@@ -99,7 +100,7 @@ export function NowPlayingPanel() {
   const reloadLyrics = useLyricsStore((s) => s.reload)
 
   const isFav = currentTrack
-    ? favorites.some((t) => t.id === currentTrack.id && t.source === currentTrack.source)
+    ? isFavoriteTrack(favorites, currentTrack)
     : false
 
   const style = useMemo(

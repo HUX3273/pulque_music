@@ -162,15 +162,15 @@
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- Windows 已安装版为 1.7.2（新增 MusicFree 聚合音源与主/备订阅自动回退、播放前音频校验过滤试听片段与广告、音源开关、综合搜索超时优化、全界面底部上拉自动加载、本地歌曲网易云评论匹配、播放队列自动定位、迷你播放器与底部导航融合、播放页进出场动效）；Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
-- `Pulque-Music-1.7.2-setup.exe`：Windows 安装版；`Pulque-Music-1.7.2-portable.exe`：Windows 便携版（按需重新生成）。
+- Windows 已安装版为 1.7.3（应用显示名称统一为「谱雀音乐」；默认搜索音源改为无损音乐并支持多关键词并行回退；修复取消喜欢/批量取消喜欢与收藏去重；修复收藏/本地页行号间距与悬浮定位正在播放按钮；首页心情电台修复、刷歌/乐馆/听书/AI作歌功能落地；播放页跟手左右滑动切屏动画与封面长按保存相册；MusicFree 多订阅并行/镜像回退；无歌词页重新匹配歌词；设置页统一底部弹层与二次确认；迷你播放器图标放大 1.4 倍；修复更新误报与本地歌曲已下载/已喜欢状态；歌单加入跨源查重）；Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
+- `Pulque-Music-1.7.3-setup.exe`：Windows 安装版；`Pulque-Music-1.7.3-portable.exe`：Windows 便携版（按需重新生成）。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.7.2-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.7.3-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。

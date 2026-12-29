@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 import { MicVocal, Music2 } from 'lucide-react'
 import type { ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
@@ -11,6 +11,7 @@ interface LyricsViewProps {
   variant?: 'panel' | 'full'
   loading?: boolean
   emptyText?: string
+  emptyAction?: ReactNode
   className?: string
   scrollRatio?: number
   showTranslation?: boolean
@@ -25,6 +26,7 @@ export function LyricsView({
   variant = 'panel',
   loading = false,
   emptyText = '暂无歌词',
+  emptyAction,
   className,
   scrollRatio = 0.5,
   showTranslation = true,
@@ -69,6 +71,7 @@ export function LyricsView({
         </div>
         <p>{emptyText}</p>
         <span>静下心来，享受旋律</span>
+        {emptyAction}
       </div>
     )
   }

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { Check } from 'lucide-react'
 import type { DownloadQuality } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
 import { useAppStore } from '@/store/app'
@@ -9,9 +11,72 @@ import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { syncProviderLabel } from '@/lib/syncProviders'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
-import { Modal } from '@/components/Modal'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
-import { QqCamera, QqChevronRight, QqCloud, QqRefresh } from '@/components/QqIcons'
+import { QqCamera, QqChevronRight, QqClose, QqCloud, QqRefresh } from '@/components/QqIcons'
+
+function BottomSheet({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  footer
+}: {
+  open: boolean
+  onClose: () => void
+  title: string
+  subtitle?: ReactNode
+  children: ReactNode
+  footer?: ReactNode
+}) {
+  if (!open) return null
+  return createPortal(
+    <div
+      className="qq-sheet-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="qq-sheet" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="qq-sheet-grabber" />
+        <div className="qq-sheet-head">
+          <div className="qq-sheet-head-text">
+            <h3>{title}</h3>
+            {subtitle ? <p>{subtitle}</p> : null}
+          </div>
+          <button type="button" className="qq-sheet-close" onClick={onClose} aria-label="关闭">
+            <QqClose size={18} />
+          </button>
+        </div>
+        <div className="qq-sheet-body">{children}</div>
+        {footer ? <div className="qq-sheet-footer">{footer}</div> : null}
+      </div>
+    </div>,
+    document.body
+  )
+}
+
+interface PickSheetOption {
+  value: string
+  label: string
+  desc?: string
+}
+
+interface PickSheetState {
+  title: string
+  subtitle?: string
+  value: string
+  options: PickSheetOption[]
+  onPick: (value: string) => void
+}
+
+interface ConfirmSheetState {
+  title: string
+  message: string
+  confirmText?: string
+  danger?: boolean
+  onConfirm: () => void | Promise<void>
+}
 
 function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -69,8 +134,13 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const syncNow = useSyncStore((s) => s.syncNow)
 
-  const [version, setVersion] = useState('1.7.2')
+  const [version, setVersion] = useState('1.7.3')
   const [profileOpen, setProfileOpen] = useState(false)
+  const [picker, setPicker] = useState<PickSheetState | null>(null)
+  const [confirmSheet, setConfirmSheet] = useState<ConfirmSheetState | null>(null)
+  const [mfUrlOpen, setMfUrlOpen] = useState(false)
+  const [mfUrlValue, setMfUrlValue] = useState('')
+  const [mfUrlError, setMfUrlError] = useState('')
   const profileAvatarRef = useRef<HTMLInputElement | null>(null)
   const lyricCacheCount = useLyricsStore((s) => Object.keys(s.cache).length)
   const enabledSources = {
@@ -86,14 +156,14 @@ export function MobileSettingsPage() {
 
   const displayName = (settings.displayName || '').trim()
   const accountName = syncStatus?.config.username || ''
-  const shownName = displayName || accountName || '谱雀用户'
+  const shownName = displayName || accountName || '谱雀音乐用户'
   const initial = shownName.slice(0, 1).toUpperCase()
 
   useEffect(() => {
     loadSyncStatus().catch(() => undefined)
     window.pulque.app
       .info()
-      .then((info) => setVersion(String(info.version || '1.7.2')))
+      .then((info) => setVersion(String(info.version || '1.7.3')))
       .catch(() => undefined)
   }, [loadSyncStatus])
 
@@ -119,6 +189,36 @@ export function MobileSettingsPage() {
       toast.error('清除缓存失败', safeError(err))
     }
   }
+
+  const openMusicFreeUrl = () => {
+    setMfUrlValue(settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json')
+    setMfUrlError('')
+    setMfUrlOpen(true)
+  }
+
+  const saveMusicFreeUrl = () => {
+    const value = mfUrlValue.trim()
+    if (!/^https?:\/\//i.test(value)) {
+      setMfUrlError('请输入以 http:// 或 https:// 开头的订阅地址')
+      return
+    }
+    update({ musicFreeUrl: value })
+    setMfUrlOpen(false)
+    setMfUrlError('')
+    toast.success('已更新 MusicFree 订阅地址', '下次搜索会加载新的插件列表')
+    try {
+      ;(window.pulque.api as any).warmupMusicFree?.()
+    } catch {
+      // best-effort
+    }
+  }
+
+  const qualityOptions: PickSheetOption[] = QUALITY_OPTIONS.map((q) => ({
+    value: String(q.value),
+    label: q.label,
+    desc: q.desc
+  }))
+  const qualityLabelOf = (value: number) => QUALITY_OPTIONS.find((q) => q.value === value)?.short || QUALITY_OPTIONS[0].short
 
   const syncNowFromProfile = async () => {
     try {
@@ -188,13 +288,7 @@ export function MobileSettingsPage() {
           title="MusicFree 订阅地址"
           sub={settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json'}
           right={<QqChevronRight size={22} />}
-          onClick={() => {
-            const next = window.prompt('MusicFree 插件订阅地址', settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json')
-            if (next && next.trim()) {
-              update({ musicFreeUrl: next.trim() })
-              toast.success('已更新 MusicFree 订阅地址', '下次搜索会加载新的插件列表')
-            }
-          }}
+          onClick={openMusicFreeUrl}
         />
       </div>
 
@@ -208,18 +302,20 @@ export function MobileSettingsPage() {
         <SetRow
           title="歌词字号"
           sub="播放页歌词的显示大小"
-          right={
-            <select
-              className="qq-set-select"
-              value={settings.lyricsFontSize || 21}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => update({ lyricsFontSize: Number(e.target.value) || 21 })}
-            >
-              <option value={16}>小</option>
-              <option value={21}>标准</option>
-              <option value={25}>大</option>
-              <option value={30}>特大</option>
-            </select>
+          right={<><span className="qq-set-value">{({ 16: '小', 21: '标准', 25: '大', 30: '特大' } as Record<number, string>)[settings.lyricsFontSize || 21] || '标准'}</span><QqChevronRight size={22} /></>}
+          onClick={() =>
+            setPicker({
+              title: '歌词字号',
+              subtitle: '调整播放页歌词的显示大小',
+              value: String(settings.lyricsFontSize || 21),
+              options: [
+                { value: '16', label: '小', desc: '适合小屏幕或显示更多歌词行' },
+                { value: '21', label: '标准', desc: '默认字号，清晰易读' },
+                { value: '25', label: '大', desc: '更醒目的歌词显示' },
+                { value: '30', label: '特大', desc: '适合大屏或视力辅助' }
+              ],
+              onPick: (value) => update({ lyricsFontSize: Number(value) || 21 })
+            })
           }
         />
         <SetRow
@@ -231,10 +327,19 @@ export function MobileSettingsPage() {
           title="清除歌词缓存"
           sub={lyricCacheCount ? `已缓存 ${lyricCacheCount} 首歌词` : '暂无歌词缓存'}
           right={<QqChevronRight size={22} />}
-          onClick={() => {
-            useLyricsStore.setState({ cache: {}, errors: {}, loading: {} })
-            toast.success('歌词缓存已清除')
-          }}
+          onClick={() =>
+            setConfirmSheet({
+              title: '清除歌词缓存？',
+              message: lyricCacheCount
+                ? `将清除已缓存的 ${lyricCacheCount} 首歌词，下次播放时会重新匹配歌词。`
+                : '当前暂无歌词缓存，清除后下次播放会重新匹配歌词。',
+              confirmText: '清除缓存',
+              onConfirm: () => {
+                useLyricsStore.setState({ cache: {}, errors: {}, loading: {} })
+                toast.success('歌词缓存已清除')
+              }
+            })
+          }
         />
       </div>
 
@@ -243,49 +348,47 @@ export function MobileSettingsPage() {
         <SetRow
           title="播放音质"
           sub="无损不可用时自动回退并提示"
-          right={
-            <select
-              className="qq-set-select"
-              value={settings.playQuality}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => update({ playQuality: Number(e.target.value) as DownloadQuality })}
-            >
-              {QUALITY_OPTIONS.map((q) => (
-                <option key={q.value} value={q.value}>{q.label}</option>
-              ))}
-            </select>
+          right={<><span className="qq-set-value">{qualityLabelOf(settings.playQuality)}</span><QqChevronRight size={22} /></>}
+          onClick={() =>
+            setPicker({
+              title: '播放音质',
+              subtitle: '播放时优先请求的音质，不可用时自动回退',
+              value: String(settings.playQuality),
+              options: qualityOptions,
+              onPick: (value) => update({ playQuality: Number(value) as DownloadQuality })
+            })
           }
         />
         <SetRow
           title="下载音质"
           sub="下载时默认选中的音质"
-          right={
-            <select
-              className="qq-set-select"
-              value={settings.defaultQuality}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => update({ defaultQuality: Number(e.target.value) as DownloadQuality })}
-            >
-              {QUALITY_OPTIONS.map((q) => (
-                <option key={q.value} value={q.value}>{q.label}</option>
-              ))}
-            </select>
+          right={<><span className="qq-set-value">{qualityLabelOf(settings.defaultQuality)}</span><QqChevronRight size={22} /></>}
+          onClick={() =>
+            setPicker({
+              title: '下载音质',
+              subtitle: '选择下载歌曲时默认使用的音质',
+              value: String(settings.defaultQuality),
+              options: qualityOptions,
+              onPick: (value) => update({ defaultQuality: Number(value) as DownloadQuality })
+            })
           }
         />
         <SetRow
           title="同时下载数量"
           sub="同时进行的下载任务数"
-          right={
-            <select
-              className="qq-set-select"
-              value={settings.downloadConcurrency}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => update({ downloadConcurrency: Number(e.target.value) })}
-            >
-              {[1, 2, 3, 4].map((n) => (
-                <option key={n} value={n}>{n} 个任务</option>
-              ))}
-            </select>
+          right={<><span className="qq-set-value">{settings.downloadConcurrency} 个任务</span><QqChevronRight size={22} /></>}
+          onClick={() =>
+            setPicker({
+              title: '同时下载数量',
+              subtitle: '同时进行的下载任务数，网络较慢时建议降低',
+              value: String(settings.downloadConcurrency),
+              options: [1, 2, 3, 4].map((n) => ({
+                value: String(n),
+                label: `${n} 个任务`,
+                desc: n === 1 ? '逐首下载，最省流量' : n === 2 ? '均衡模式，推荐' : n === 3 ? '快速下载' : '最快，可能占用较多带宽'
+              })),
+              onPick: (value) => update({ downloadConcurrency: Number(value) || 2 })
+            })
           }
         />
         <SetRow
@@ -342,17 +445,31 @@ export function MobileSettingsPage() {
           title="清除接口缓存"
           sub="清除歌单、歌词、封面与播放地址缓存"
           right={<QqChevronRight size={22} />}
-          onClick={() => clearCache().catch(() => undefined)}
+          onClick={() =>
+            setConfirmSheet({
+              title: '清除接口缓存？',
+              message: '将清除歌单、歌词、封面与播放地址缓存，下次请求会重新获取最新数据；不会影响歌单、收藏与本地文件。',
+              confirmText: '清除缓存',
+              onConfirm: clearCache
+            })
+          }
         />
         <SetRow
           title="恢复默认设置"
           sub="歌单、喜欢列表与本地曲库不会受影响"
           right={<QqChevronRight size={22} />}
-          onClick={() => {
-            if (!window.confirm('确定恢复默认设置吗？歌单、喜欢列表与本地曲库不会受影响。')) return
-            reset()
-            toast.success('已恢复默认设置')
-          }}
+          onClick={() =>
+            setConfirmSheet({
+              title: '恢复默认设置？',
+              message: '所有设置将恢复为默认值；歌单、喜欢列表、最近播放与本地曲库不会受影响。',
+              confirmText: '恢复默认',
+              danger: true,
+              onConfirm: () => {
+                reset()
+                toast.success('已恢复默认设置')
+              }
+            })
+          }
         />
       </div>
 
@@ -365,26 +482,25 @@ export function MobileSettingsPage() {
           onClick={checkUpdate}
         />
         <SetRow
-          title="谱雀 Pulque Music"
+          title="谱雀音乐 Pulque Music"
           sub="Android 移动端 · 为音乐而生的播放器与下载器"
           right={<span className="qq-set-value">v{version}</span>}
         />
       </div>
 
-      <div className="qq-set-footer">谱雀 Pulque Music · v{version}</div>
+      <div className="qq-set-footer">谱雀音乐 Pulque Music · v{version}</div>
 
-      <Modal
+      <BottomSheet
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         title="个人资料"
         subtitle={syncStatus?.configured ? '头像、用户名与云账号信息会随云同步到其他设备' : '登录云账号后可跨设备同步头像与自定义用户名'}
-        width={440}
         footer={
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => setProfileOpen(false)}>关闭</button>
+            <button type="button" className="qq-sheet-btn secondary" onClick={() => setProfileOpen(false)}>关闭</button>
             <button
               type="button"
-              className="btn btn-primary"
+              className="qq-sheet-btn primary"
               onClick={() => {
                 setProfileOpen(false)
                 openLogin()
@@ -455,7 +571,106 @@ export function MobileSettingsPage() {
             </div>
           )}
         </div>
-      </Modal>
+      </BottomSheet>
+
+      <BottomSheet
+        open={Boolean(picker)}
+        onClose={() => setPicker(null)}
+        title={picker?.title || ''}
+        subtitle={picker?.subtitle}
+      >
+        {picker && (
+          <div className="qq-sheet-options">
+            {picker.options.map((opt) => {
+              const active = picker.value === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={cn('qq-sheet-option', active && 'active')}
+                  onClick={() => {
+                    picker.onPick(opt.value)
+                    setPicker(null)
+                  }}
+                >
+                  <span className="qq-sheet-option-text">
+                    <strong>{opt.label}</strong>
+                    {opt.desc ? <em>{opt.desc}</em> : null}
+                  </span>
+                  {active && <Check size={20} />}
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </BottomSheet>
+
+      <BottomSheet
+        open={Boolean(confirmSheet)}
+        onClose={() => setConfirmSheet(null)}
+        title={confirmSheet?.title || ''}
+        footer={
+          <>
+            <button type="button" className="qq-sheet-btn secondary" onClick={() => setConfirmSheet(null)}>取消</button>
+            <button
+              type="button"
+              className={cn('qq-sheet-btn', confirmSheet?.danger ? 'danger' : 'primary')}
+              onClick={() => {
+                const action = confirmSheet?.onConfirm
+                setConfirmSheet(null)
+                Promise.resolve(action?.()).catch(() => undefined)
+              }}
+            >
+              {confirmSheet?.confirmText || '确定'}
+            </button>
+          </>
+        }
+      >
+        <p className="qq-sheet-message">{confirmSheet?.message}</p>
+      </BottomSheet>
+
+      <BottomSheet
+        open={mfUrlOpen}
+        onClose={() => {
+          setMfUrlOpen(false)
+          setMfUrlError('')
+        }}
+        title="MusicFree 订阅地址"
+        subtitle="支持标准 MusicFree 插件订阅 index.json"
+        footer={
+          <>
+            <button
+              type="button"
+              className="qq-sheet-btn secondary"
+              onClick={() => {
+                setMfUrlOpen(false)
+                setMfUrlError('')
+              }}
+            >
+              取消
+            </button>
+            <button type="button" className="qq-sheet-btn primary" onClick={saveMusicFreeUrl}>
+              保存并加载
+            </button>
+          </>
+        }
+      >
+        <label className="qq-sheet-field">
+          <span>订阅地址</span>
+          <input
+            value={mfUrlValue}
+            onChange={(e) => {
+              setMfUrlValue(e.target.value)
+              if (mfUrlError) setMfUrlError('')
+            }}
+            placeholder="https://moro.cn.mt/plugins/index.json"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+          />
+          {mfUrlError ? <em className="qq-sheet-error">{mfUrlError}</em> : null}
+        </label>
+      </BottomSheet>
     </div>
   )
 }

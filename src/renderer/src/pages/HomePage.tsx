@@ -143,7 +143,7 @@ export function HomePage() {
     <div className="page home-page">
       <div className="page-head">
         <div>
-          <h1 className="page-greeting">{getGreeting()}，欢迎回到谱雀</h1>
+          <h1 className="page-greeting">{getGreeting()}，欢迎回到谱雀音乐</h1>
           <p className="page-subtitle">{dateText} · 让每一首歌，都有归处</p>
         </div>
         <button

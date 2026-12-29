@@ -56,6 +56,7 @@ const api = {
     comments: (id: string, limit: number, offset: number) =>
       ipcRenderer.invoke('api:comments', id, limit, offset),
     lyric: (track: Track) => ipcRenderer.invoke('api:lyric', track),
+    lyricReload: (track: Track) => ipcRenderer.invoke('api:lyric', track, true),
     pic: (track: Track, size: number) => ipcRenderer.invoke('api:pic', track, size),
     playUrl: (track: Track, br: number, forceRefresh = false) =>
       ipcRenderer.invoke('api:playUrl', track, br, forceRefresh),

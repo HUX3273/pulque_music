@@ -1,5 +1,5 @@
 appId: com.pulque.music
-productName: 谱雀
+productName: 谱雀音乐
 copyright: Copyright © 2026 Pulque Music
 directories:
   output: release
@@ -30,7 +30,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 谱雀
+  shortcutName: 谱雀音乐
   installerIcon: resources/icon.ico
   uninstallerIcon: resources/icon.ico
   installerHeaderIcon: resources/icon.ico

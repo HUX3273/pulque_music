@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { Track } from '@shared/types'
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { matchOnlineTrackDetailed } from '@/lib/localSync'
+import { clearOnlineMatchCache, matchOnlineTrackDetailed } from '@/lib/localSync'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -36,7 +36,7 @@ interface LyricsState {
   cache: Record<string, ParsedLyrics>
   loading: Record<string, boolean>
   errors: Record<string, string>
-  fetch: (track: Track) => Promise<void>
+  fetch: (track: Track, force?: boolean) => Promise<void>
   reload: (track: Track) => Promise<void>
   get: (track: Track | null | undefined) => ParsedLyrics | null
   isLoading: (track: Track | null | undefined) => boolean
@@ -47,19 +47,23 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   cache: {},
   loading: {},
   errors: {},
-  fetch: async (track) => {
+  fetch: async (track, force = false) => {
     const key = lyricKey(track)
     const state = get()
-    if (state.cache[key] || state.loading[key]) return
+    if (!force && (state.cache[key] || state.loading[key])) return
     set({ loading: { ...state.loading, [key]: true }, errors: { ...state.errors, [key]: '' } })
     try {
       const api = window.pulque.api as any
       const fetchOnlineLyric = async (onlineTrack: Track) => {
+        if (force && typeof api.lyricReload === 'function') {
+          return await withTimeout(api.lyricReload(onlineTrack), 10000, { lyric: '', tlyric: '' })
+        }
         const fastSupported = onlineTrack.source === 'netease' || onlineTrack.source === 'musicfree'
         if (fastSupported && typeof api.lyricFast === 'function') {
-          return await withTimeout(api.lyricFast(onlineTrack), 5000, { lyric: '', tlyric: '' })
+          const fast = await withTimeout(api.lyricFast(onlineTrack), 3500, { lyric: '', tlyric: '' })
+          if (fast?.lyric) return fast
         }
-        return await withTimeout(api.lyric(onlineTrack), 8000, { lyric: '', tlyric: '' })
+        return await withTimeout(api.lyric(onlineTrack), 9000, { lyric: '', tlyric: '' })
       }
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {
@@ -76,7 +80,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         const res = await fetchOnlineLyric(track)
         return parseLyrics(res?.lyric || '', res?.tlyric || '')
       })()
-      const parsed = await withTimeout(work, 9000, null as ParsedLyrics | null)
+      const parsed = await withTimeout(work, force ? 14000 : 10000, null as ParsedLyrics | null)
       if (!parsed) {
         set((s) => ({
           cache: { ...s.cache, [key]: parseLyrics('') },
@@ -99,12 +103,13 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   },
   reload: async (track) => {
     const key = lyricKey(track)
+    if (track.source === 'local') clearOnlineMatchCache(track)
     set((s) => {
       const cache = { ...s.cache }
       delete cache[key]
-      return { cache, errors: { ...s.errors, [key]: '' } }
+      return { cache, loading: { ...s.loading, [key]: false }, errors: { ...s.errors, [key]: '' } }
     })
-    await get().fetch(track)
+    await get().fetch(track, true)
   },
   get: (track) => {
     if (!track) return null

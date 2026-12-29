@@ -396,7 +396,7 @@ export function MobileLibraryPage() {
           </div>
           <div className="qq-member-row">
             <div className="qq-member-left">
-              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录谱雀云账号 ›'}</div>
+              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录谱雀音乐云账号 ›'}</div>
               <div className="qq-member-sub">
                 {status?.configured ? `歌单、收藏与设置跨设备同步 · ${lastSyncText}` : '跨设备同步歌单、收藏与设置'}
                 <button
