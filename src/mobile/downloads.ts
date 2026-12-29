@@ -121,7 +121,7 @@ function startPolling(): void {
 }
 
 function stopPollingIfIdle(): void {
-  if (tasks.some((t) => ACTIVE.has(t.status) && t.nativeId)) return
+  if (tasks.some((t) => t.nativeId && (ACTIVE.has(t.status) || t.status === 'paused'))) return
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
@@ -205,12 +205,17 @@ async function reconcile(): Promise<void> {
     } else if (info.status === 'paused') {
       const reason = info.reason || 0
       const waitingRetry = reason === 1006 || reason === 1007 || reason === 1008
-      if (waitingRetry) {
+      if (info.totalBytes > 0 && info.receivedBytes >= info.totalBytes) {
+        task.receivedBytes = info.totalBytes
+        task.totalBytes = info.totalBytes
+        markCompleted(task)
+        changed = true
+      } else if (waitingRetry) {
         task.status = 'queued'
         task.error = '网络波动，等待系统重试…'
       } else {
-        task.status = 'paused'
-        task.error = undefined
+        task.status = 'queued'
+        task.error = '系统下载暂停，等待恢复…'
       }
       if (prevStatus !== task.status) changed = true
     } else if (info.status === 'successful') {
@@ -254,10 +259,16 @@ async function runTask(task: MobileTask): Promise<void> {
     const resolved = await mobileApi.playUrl(task.track, task.quality, true)
     if (task.status !== 'resolving') return
     if (resolved.trial) throw new Error('该歌曲仅提供试听片段，无法下载完整版')
+    task.resolvedTrack = resolved.resolvedTrack
     const ext = guessExt(resolved)
     const base = sanitizeFileName(`${(task.track.artist || []).join('、') || '未知歌手'} - ${task.track.name}`)
     const headers: Record<string, string> = {
-      Referer: task.track.source === 'joox' ? 'https://www.joox.com/' : 'https://music.163.com/'
+      Referer:
+        task.track.source === 'joox'
+          ? 'https://www.joox.com/'
+          : task.track.source === 'flac'
+            ? 'https://www.kuwo.cn/'
+            : 'https://music.163.com/'
     }
     const enqueued = await PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
     if (task.status !== 'resolving') {

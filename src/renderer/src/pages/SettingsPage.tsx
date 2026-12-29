@@ -205,7 +205,7 @@ export function SettingsPage() {
       else toast.error('连接测试失败', res.message)
     } catch (err) {
       const msg = safeError(err)
-      setTestResult({ ok: false, netease: false, joox: false, latencyMs: 0, message: msg })
+      setTestResult({ ok: false, netease: false, joox: false, flac: false, latencyMs: 0, message: msg })
       toast.error('连接测试失败', msg)
     } finally {
       setTesting(false)
@@ -642,6 +642,10 @@ export function SettingsPage() {
                     {testResult.joox ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
                     Joox 代理
                   </span>
+                  <span className={testResult.flac ? 'ok' : 'fail'}>
+                    {testResult.flac ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
+                    无损音乐接口
+                  </span>
                   <span className="latency">{testResult.latencyMs} ms</span>
                 </div>
                 <p>{testResult.message}</p>
@@ -656,7 +660,7 @@ export function SettingsPage() {
             <div className="setting-info-box">
               <Info size={16} />
               <span>
-                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成。接口有访问频率限制，谱雀已内置缓存、请求合并与自动重试。
+                元数据来自网易云音乐公开接口；Joox 音源与备用无损解析通过 otter-music 与 GD 音乐台（music.gdstudio.xyz）代理完成；无损音乐接口（flac.music.hi.cn）用于完整版/无损回退，内置歌曲 ID、时长、格式与文件大小校验，会自动丢弃过短试听片段和无关广告音频并重试。接口有访问频率限制，谱雀已内置缓存、请求合并与自动重试。
               </span>
             </div>
           </SectionCard>

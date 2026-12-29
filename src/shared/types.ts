@@ -1,5 +1,5 @@
-export type MusicSource = 'netease' | 'joox' | 'local';
-export type ApiSource = 'all' | 'netease' | 'joox';
+export type MusicSource = 'netease' | 'joox' | 'flac' | 'local';
+export type ApiSource = 'all' | 'netease' | 'joox' | 'flac';
 export type PlayMode = 'order' | 'repeat-all' | 'repeat-one' | 'shuffle';
 export type DownloadQuality = 128 | 192 | 320 | 740 | 999;
 export type DownloadStatus =
@@ -25,6 +25,11 @@ export interface Track {
   albumId?: string;
   artistIds?: string[];
   fee?: number;
+  flacTime?: number;
+  flacSign?: string;
+  flacPlatform?: string;
+  flacSize?: number;
+  flacSizes?: { flac?: number; mp3_320?: number; mp3_128?: number };
   filePath?: string;
   fileName?: string;
   format?: string;
@@ -39,6 +44,10 @@ export interface Track {
     lyric_id?: string;
     url_id?: string;
     pic?: string | null;
+    flacTime?: number;
+    flacSign?: string;
+    flacPlatform?: string;
+    flacSize?: number;
   };
 }
 
@@ -156,6 +165,7 @@ export interface PlayUrlResult {
   trial?: boolean;
   fallback?: boolean;
   fallbackFrom?: string;
+  resolvedTrack?: Track;
   expiresAt: number;
 }
 
@@ -175,6 +185,7 @@ export interface DownloadTask {
   error?: string;
   fallback?: boolean;
   trial?: boolean;
+  resolvedTrack?: Track;
   createdAt: number;
   completedAt?: number;
   tagError?: string;
@@ -289,6 +300,7 @@ export interface ApiTestResult {
   ok: boolean;
   netease: boolean;
   joox: boolean;
+  flac?: boolean;
   latencyMs: number;
   message: string;
 }

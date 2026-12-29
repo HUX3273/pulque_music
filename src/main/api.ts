@@ -20,6 +20,16 @@ import type {
   Track
 } from '@shared/types'
 import { qualityLabel } from '@shared/quality'
+import {
+  FLAC_BASE,
+  FLAC_PLATFORM,
+  flacMinBytes,
+  flacQualityPlan,
+  parseFlacSize,
+  splitArtistString,
+  validateFlacUrlData,
+  type FlacUrlData
+} from '@shared/flac'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -76,6 +86,13 @@ function artistKey(artists: string[]): string {
 
 function trackKey(track: Pick<Track, 'name' | 'artist'>): string {
   return `${normalizeText(track.name)}|${artistKey(track.artist || [])}`
+}
+
+function sourceName(source: MusicSource): string {
+  if (source === 'netease') return '网易云'
+  if (source === 'joox') return 'Joox'
+  if (source === 'flac') return '无损音乐'
+  return '本地'
 }
 
 function stripTrack(track: Track): Track {
@@ -382,6 +399,258 @@ export class MusicApi {
     }
   }
 
+  private async flacPost(act: string, params: Record<string, string | number | undefined>): Promise<any> {
+    const body = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      body.append(key, value === undefined || value === null ? '' : String(value))
+    }
+    const data = await this.fetchJson<any>(
+      `${FLAC_BASE}/ajax.php?act=${encodeURIComponent(act)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          Accept: 'application/json, text/plain, */*'
+        },
+        body: body.toString()
+      },
+      12_000
+    )
+    if (!data || typeof data !== 'object') throw new ApiError('无损音乐接口返回异常')
+    if (Number(data.code) !== 0) throw new ApiError(String(data.msg || '无损音乐接口请求失败'))
+    return data.data
+  }
+
+  private mapFlacTrack(item: any, platform: 'kuwo' | 'myhkw' = 'kuwo'): Track | null {
+    if (!item || item.id === undefined || item.id === null) return null
+    const minfo: any[] = Array.isArray(item.minfo) ? item.minfo : []
+    const best =
+      minfo.find((m) => String(m.format || '').toLowerCase() === 'flac') ||
+      minfo.find((m) => Number(m.bitrate) >= 320) ||
+      minfo[0]
+    const sizes: { flac?: number; mp3_320?: number; mp3_128?: number } = {}
+    for (const m of minfo) {
+      const fmt = String(m.format || '').toLowerCase()
+      const br = String(m.bitrate || '')
+      const bytes = parseFlacSize(m.size)
+      if (!bytes) continue
+      if (fmt === 'flac') sizes.flac = bytes
+      else if (fmt === 'mp3' && br === '320') sizes.mp3_320 = bytes
+      else if (fmt === 'mp3' && br === '128') sizes.mp3_128 = bytes
+    }
+    const sizeBytes = parseFlacSize(best?.size)
+    const durationSec = Number(item.duration || 0)
+    const artists = splitArtistString(String(item.artist || ''))
+    const mediaId = String(item.media_id || item.id)
+    return {
+      id: String(item.id),
+      name: String(item.name || '未知歌曲'),
+      artist: artists.length ? artists : ['未知歌手'],
+      album: String(item.album_name || item.album || ''),
+      pic: toHttps(item.pic_url) || null,
+      source: 'flac',
+      url_id: platform === 'myhkw' ? mediaId : String(item.id),
+      lyric_id: String(item.id),
+      duration: durationSec > 0 ? durationSec * 1000 : 0,
+      fee: 0,
+      format: best?.format ? String(best.format).toLowerCase() : undefined,
+      bitrate: best?.bitrate ? Number(best.bitrate) || undefined : undefined,
+      lossless: String(best?.format || '').toLowerCase() === 'flac',
+      flacTime: Number(item.time || 0),
+      flacSign: String(item.sign || ''),
+      flacPlatform: platform,
+      flacSize: sizeBytes,
+      flacSizes: Object.keys(sizes).length ? sizes : undefined
+    }
+  }
+
+  private async searchFlacMyhkw(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    const data = await this.flacPost('search', { platform: 'myhkw', type: 'kw', keyword, page, size: limit })
+    const list: any[] = Array.isArray(data?.list) ? data.list : []
+    const items = list.map((t) => this.mapFlacTrack(t, 'myhkw')).filter(Boolean) as Track[]
+    return { items, hasMore: list.length >= limit, total: Number(data?.total) || undefined, source: 'flac' }
+  }
+
+  private async searchFlac(keyword: string, page: number, limit: number): Promise<SearchResult> {
+    try {
+      const data = await this.flacPost('search', { platform: FLAC_PLATFORM, keyword, page, size: limit })
+      const list: any[] = Array.isArray(data?.list) ? data.list : []
+      const items = list.map((t) => this.mapFlacTrack(t, 'kuwo')).filter(Boolean) as Track[]
+      if (items.length || page > 1) {
+        return { items, hasMore: list.length >= limit, total: Number(data?.total) || undefined, source: 'flac' }
+      }
+    } catch {
+      // fall through to myhkw
+    }
+    return this.searchFlacMyhkw(keyword, page, limit)
+  }
+
+  private async verifyFlacAudioUrl(url: string, minBytes: number): Promise<string | null> {
+    try {
+      const res = await fetch(url, {
+        method: 'HEAD',
+        headers: { 'User-Agent': UA, Accept: '*/*' },
+        signal: AbortSignal.timeout(8000),
+        redirect: 'follow'
+      })
+      const type = (res.headers.get('content-type') || '').toLowerCase()
+      if (type && (type.includes('text/html') || type.includes('application/json'))) return '音频地址返回了网页或文本'
+      const len = Number(res.headers.get('content-length') || 0)
+      if (len > 0) return len < minBytes ? '音频文件过小，疑似试听片段或广告' : null
+    } catch {
+      // fall through to range probe
+    }
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { 'User-Agent': UA, Accept: '*/*', Range: 'bytes=0-1' },
+        signal: AbortSignal.timeout(8000),
+        redirect: 'follow'
+      })
+      const type = (res.headers.get('content-type') || '').toLowerCase()
+      await res.body?.cancel().catch(() => undefined)
+      if (type && (type.includes('text/html') || type.includes('application/json'))) return '音频地址返回了网页或文本'
+      const cr = res.headers.get('content-range') || ''
+      const m = /\/(\d+)$/.exec(cr)
+      const total = m ? Number(m[1]) : Number(res.headers.get('content-length') || 0)
+      if (total > 0 && total < minBytes) return '音频文件过小，疑似试听片段或广告'
+    } catch {
+      // metadata validation already passed; network probe is best-effort
+    }
+    return null
+  }
+
+  private async resolveFlacUrl(track: Track, br: number, forceRefresh = false): Promise<PlayUrlResult | null> {
+    const id = track.url_id || track.id
+    const key = `url:v1:flac:${id}:${br}`
+    if (!forceRefresh) {
+      const hit = this.cache.get<PlayUrlResult>(key)
+      if (hit && hit.expiresAt > Date.now() + 45_000) return hit
+    }
+    let current: Track = { ...track }
+    let signRefreshed = false
+    const ensureSign = async (force = false) => {
+      if (signRefreshed) return
+      if (!force && current.flacTime && current.flacSign && current.flacPlatform) return
+      signRefreshed = true
+      try {
+        const res = await this.searchFlac(`${current.name} ${current.artist?.[0] || ''}`.trim(), 1, 8)
+        const match = res.items.find(
+          (t) =>
+            t.id === current.id ||
+            (normalizeText(t.name) === normalizeText(current.name) &&
+              (t.artist || []).some((a) => (current.artist || []).some((b) => normalizeText(a) === normalizeText(b))))
+        )
+        if (match?.flacTime && match.flacSign) {
+          current = { ...current, ...match, id: current.id, url_id: match.url_id || current.url_id }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    await ensureSign()
+    const plan = flacQualityPlan(br)
+    for (const attempt of plan) {
+      const attempts = attempt.format === 'mp3' && attempt.bitrate === '128' ? 3 : 4
+      for (let i = 0; i < attempts; i++) {
+        if (i > 0) await sleep(120)
+        try {
+          const data = (await this.flacPost('getUrl', {
+            platform: current.flacPlatform || FLAC_PLATFORM,
+            songid: current.url_id || current.id,
+            format: attempt.format,
+            bitrate: attempt.bitrate,
+            time: current.flacTime || '',
+            sign: current.flacSign || ''
+          })) as FlacUrlData
+          const expected = {
+            songid: String(current.url_id || current.id),
+            durationMs: current.duration,
+            format: attempt.format,
+            bitrate: attempt.bitrate,
+            sizeBytes:
+              attempt.format === 'flac'
+                ? current.flacSizes?.flac
+                : attempt.bitrate === '320'
+                  ? current.flacSizes?.mp3_320
+                  : current.flacSizes?.mp3_128
+          }
+          const metaErr = validateFlacUrlData(data, expected)
+          if (metaErr) {
+            await ensureSign(true)
+            continue
+          }
+          const url = String(data.url)
+          const contentErr = await this.verifyFlacAudioUrl(url, flacMinBytes(expected))
+          if (contentErr) continue
+          const actualBr = attempt.format === 'flac' ? 740 : Number(data.bitrate || attempt.bitrate) || Number(attempt.bitrate)
+          const result: PlayUrlResult = {
+            url,
+            streamUrl: this.streamUrl(url),
+            br: actualBr,
+            size: current.flacSize,
+            type: String(data.format || attempt.format),
+            source: 'flac',
+            quality: qualityLabel(actualBr),
+            fallback: attempt.format !== 'flac' && br >= 740,
+            expiresAt: Date.now() + 8 * 60_000
+          }
+          this.cache.set(key, result, 8 * 60_000)
+          return result
+        } catch {
+          await ensureSign(true)
+          continue
+        }
+      }
+    }
+    try {
+      const res = await this.searchFlacMyhkw(`${current.name} ${current.artist?.[0] || ''}`.trim(), 1, 8)
+      const match = res.items.find(
+        (t) =>
+          normalizeText(t.name) === normalizeText(current.name) &&
+          (!current.artist?.length || (t.artist || []).some((a) => current.artist.some((b) => normalizeText(a) === normalizeText(b))))
+      )
+      if (match) {
+        const data = (await this.flacPost('getUrl', {
+          platform: 'myhkw',
+          songid: match.url_id || match.id,
+          format: 'mp3',
+          bitrate: '',
+          time: match.flacTime || '',
+          sign: match.flacSign || ''
+        })) as FlacUrlData
+        const expected = {
+          songid: String(match.url_id || match.id),
+          durationMs: current.duration,
+          format: 'mp3' as const,
+          bitrate: '320',
+          sizeBytes: current.flacSizes?.mp3_320
+        }
+        if (!validateFlacUrlData(data, expected)) {
+          const url = String(data.url)
+          if (!(await this.verifyFlacAudioUrl(url, flacMinBytes(expected)))) {
+            const result: PlayUrlResult = {
+              url,
+              streamUrl: this.streamUrl(url),
+              br: 320,
+              size: current.flacSize,
+              type: 'mp3',
+              source: 'flac',
+              quality: qualityLabel(320),
+              fallback: true,
+              expiresAt: Date.now() + 8 * 60_000
+            }
+            this.cache.set(key, result, 8 * 60_000)
+            return result
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null
+  }
+
   private async searchNetease(keyword: string, page: number, limit: number): Promise<SearchResult> {
     try {
       return await this.neSearch(keyword, page, limit)
@@ -431,22 +700,25 @@ export class MusicApi {
   ): Promise<SearchResult> {
     const q = keyword.trim()
     if (!q) return { items: [], hasMore: false, source }
-    const key = `search:v2:${source}:${normalizeText(q)}:${page}:${limit}`
+    const key = `search:v3:${source}:${normalizeText(q)}:${page}:${limit}`
     return this.cached(key, 5 * 60_000, async () => {
       if (source === 'netease') return this.searchNetease(q, page, limit)
       if (source === 'joox') return this.searchJoox(q, page, limit)
-      const [ne, joox] = await Promise.allSettled([
+      if (source === 'flac') return this.searchFlac(q, page, limit)
+      const [ne, joox, flac] = await Promise.allSettled([
         this.searchNetease(q, page, limit),
-        this.searchJoox(q, page, limit)
+        this.searchJoox(q, page, limit),
+        this.searchFlac(q, page, limit)
       ])
-      if (ne.status === 'rejected' && joox.status === 'rejected') {
+      if (ne.status === 'rejected' && joox.status === 'rejected' && flac.status === 'rejected') {
         throw new Error(`搜索失败：${(ne.reason as Error)?.message || '网络异常'}`)
       }
       const neItems = ne.status === 'fulfilled' ? ne.value.items : []
       const jooxItems = joox.status === 'fulfilled' ? joox.value.items : []
+      const flacItems = flac.status === 'fulfilled' ? flac.value.items : []
       const seen = new Set(neItems.map((t) => trackKey(t)))
       const merged = [...neItems]
-      for (const item of jooxItems) {
+      for (const item of [...jooxItems, ...flacItems]) {
         const k = trackKey(item)
         if (!seen.has(k)) {
           seen.add(k)
@@ -455,12 +727,14 @@ export class MusicApi {
       }
       const total =
         (ne.status === 'fulfilled' ? ne.value.total || 0 : 0) +
-        (joox.status === 'fulfilled' ? joox.value.items.length : 0)
+        (joox.status === 'fulfilled' ? joox.value.items.length : 0) +
+        (flac.status === 'fulfilled' ? flac.value.items.length : 0)
       return {
         items: merged,
         hasMore:
           (ne.status === 'fulfilled' && ne.value.hasMore) ||
-          (joox.status === 'fulfilled' && joox.value.hasMore),
+          (joox.status === 'fulfilled' && joox.value.hasMore) ||
+          (flac.status === 'fulfilled' && flac.value.hasMore),
         total: total || undefined,
         source: 'all'
       }
@@ -745,6 +1019,31 @@ export class MusicApi {
           return { lyric: '', tlyric: '' }
         }
       }
+      if (track.source === 'flac') {
+        try {
+          const data = await this.flacPost('getLyric', {
+            platform: track.flacPlatform || FLAC_PLATFORM,
+            songid: track.url_id || track.id,
+            time: track.flacTime || '',
+            sign: track.flacSign || ''
+          })
+          const lyric = typeof data === 'string' ? data : data?.lyric || ''
+          if (lyric) return { lyric, tlyric: '' }
+        } catch {
+          // fall through to netease search
+        }
+        try {
+          const res = await this.searchNetease(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
+          const match = res.items.find((t) => normalizeText(t.name) === normalizeText(track.name))
+          if (match) {
+            const data = await this.neLyric(match.id)
+            if (data.lyric) return data
+          }
+        } catch {
+          // ignore
+        }
+        return { lyric: '', tlyric: '' }
+      }
       try {
         const data = await this.otterGet({ types: 'lyric', source: 'joox', id })
         return { lyric: data?.lyric || '', tlyric: data?.tlyric || '' }
@@ -782,6 +1081,16 @@ export class MusicApi {
         try {
           const data = await this.gdGet({ types: 'pic', source: 'netease', id, size })
           return toHttps(data?.url)
+        } catch {
+          return null
+        }
+      }
+      if (track.source === 'flac') {
+        if (track.pic) return toHttps(track.pic)
+        try {
+          const res = await this.searchFlac(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
+          const match = res.items.find((t) => t.id === track.id) || res.items[0]
+          return match?.pic || null
         } catch {
           return null
         }
@@ -1014,34 +1323,51 @@ export class MusicApi {
 
   private async fallbackSearch(
     track: Track,
-    target: 'netease' | 'joox',
+    target: 'netease' | 'joox' | 'flac',
     br: number,
     forceRefresh: boolean
   ): Promise<PlayUrlResult | null> {
     const query = `${track.name} ${track.artist?.[0] || ''}`.trim()
     if (!query) return null
     try {
-      const res = target === 'netease' ? await this.searchNetease(query, 1, 8) : await this.searchJoox(query, 1, 8)
+      const res =
+        target === 'netease'
+          ? await this.searchNetease(query, 1, 8)
+          : target === 'joox'
+            ? await this.searchJoox(query, 1, 8)
+            : await this.searchFlac(query, 1, 8)
       const nameKey = normalizeText(track.name)
       const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
-      const match =
-        res.items.find((c) => {
-          const cn = normalizeText(c.name)
-          const ca = (c.artist || []).map(normalizeText)
-          const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
-          const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
-          return nameOk && artistOk
-        }) || res.items.find((c) => normalizeText(c.name) === nameKey)
-      if (!match) return null
+      const score = (c: Track) => {
+        const cn = normalizeText(c.name)
+        const ca = (c.artist || []).map(normalizeText)
+        const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
+        const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
+        if (!nameOk || !artistOk) return -1
+        let sc = cn === nameKey ? 5 : 2
+        const durDiff = track.duration && c.duration ? Math.abs(track.duration - c.duration) : 0
+        if (track.duration && c.duration) {
+          if (durDiff > 15000) return -1
+          if (durDiff <= 1500) sc += 4
+          else if (durDiff <= 5000) sc += 2
+        }
+        if (target === 'flac' && c.lossless) sc += 2
+        return sc
+      }
+      const match = [...res.items].sort((a, b) => score(b) - score(a))[0]
+      if (!match || score(match) < 0) return null
       const resolved =
         target === 'netease'
           ? await this.resolveNeteaseUrl(match, Math.min(br, 320), forceRefresh)
-          : await this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
+          : target === 'joox'
+            ? await this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
+            : await this.resolveFlacUrl(match, br, forceRefresh)
       if (!resolved) return null
       return {
         ...resolved,
         fallback: true,
-        fallbackFrom: track.source === 'netease' ? '网易云' : 'Joox'
+        fallbackFrom: sourceName(track.source),
+        resolvedTrack: match
       }
     } catch {
       return null
@@ -1071,10 +1397,20 @@ export class MusicApi {
     let result: PlayUrlResult | null = null
     if (track.source === 'netease') {
       result = await this.resolveNeteaseUrl(track, br, force)
+      const vipOnly = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
+      if (vipOnly || !result || result.trial || (br >= 740 && result.br < 740)) {
+        const flac = await this.fallbackSearch(track, 'flac', br, force)
+        if (flac) return flac
+      }
       if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
-    } else {
+    } else if (track.source === 'joox') {
       result = await this.resolveJooxUrl(track, br, force)
+      if (!result) result = await this.fallbackSearch(track, 'flac', br, force)
       if (!result) result = await this.fallbackSearch(track, 'netease', br, force)
+    } else if (track.source === 'flac') {
+      result = await this.resolveFlacUrl(track, br, force)
+      if (!result) result = await this.fallbackSearch(track, 'netease', br, force)
+      if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
     }
     if (!result) {
       throw new Error('暂时没有找到可用的播放地址，请稍后重试或切换音质')
@@ -1108,18 +1444,24 @@ export class MusicApi {
         jooxOk = false
       }
     }
+    let flacOk = false
+    try {
+      const res = await this.searchFlac('周杰伦', 1, 1)
+      flacOk = Boolean(res.items.length)
+    } catch {
+      flacOk = false
+    }
     const latencyMs = Date.now() - started
-    const ok = neteaseOk
+    const ok = neteaseOk || flacOk
     return {
       ok,
       netease: neteaseOk,
       joox: jooxOk,
+      flac: flacOk,
       latencyMs,
       message: ok
-        ? jooxOk
-          ? '网易云与 Joox 音源均可用'
-          : '网易云音源可用；Joox 音源当前可能受限，播放时会自动回退'
-        : '网易云接口连接失败，请检查网络或代理设置'
+        ? `网易云${neteaseOk ? '可用' : '受限'}、Joox${jooxOk ? '可用' : '受限'}、无损音乐${flacOk ? '可用' : '受限'}；播放/下载遇到会员或试听限制时会自动回退到可用音源`
+        : '接口连接失败，请检查网络或代理设置'
     }
   }
 

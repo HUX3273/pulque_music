@@ -128,6 +128,7 @@ async function serveRemoteStream(request: Request, target: string): Promise<Resp
   if (range) headers.Range = range
   if (parsed.hostname.endsWith('music.126.net')) headers.Referer = 'https://music.163.com/'
   if (parsed.hostname.includes('joox.com')) headers.Referer = 'https://www.joox.com/'
+  if (parsed.hostname.includes('kuwo.cn')) headers.Referer = 'https://www.kuwo.cn/'
 
   try {
     const upstream = await net.fetch(parsed.toString(), {

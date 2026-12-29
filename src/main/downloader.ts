@@ -289,6 +289,7 @@ export class DownloadManager extends EventEmitter {
       if (resolved.trial) {
         throw new Error('该歌曲仅提供试听片段，无法下载完整版')
       }
+      task.resolvedTrack = resolved.resolvedTrack
 
       const dir = settings.downloadDir
       await fs.promises.mkdir(dir, { recursive: true })
@@ -321,7 +322,12 @@ export class DownloadManager extends EventEmitter {
         'User-Agent': UA,
         Accept: '*/*',
         'Accept-Encoding': 'identity',
-        Referer: task.track.source === 'joox' ? 'https://www.joox.com/' : 'https://music.163.com/'
+        Referer:
+          task.track.source === 'joox'
+            ? 'https://www.joox.com/'
+            : task.track.source === 'flac'
+              ? 'https://www.kuwo.cn/'
+              : 'https://music.163.com/'
       }
       if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`
 
@@ -329,6 +335,7 @@ export class DownloadManager extends EventEmitter {
       if ([401, 403, 410].includes(streamResult.res.statusCode || 0)) {
         streamResult.res.resume()
         resolved = await this.api.getPlayUrl(task.track, task.quality, { forceRefresh: true })
+        task.resolvedTrack = resolved.resolvedTrack
         streamResult = await requestStream(resolved.url, headers)
       }
       const { res, req } = streamResult

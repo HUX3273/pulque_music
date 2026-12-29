@@ -98,6 +98,7 @@ export function formatPublishDate(ts?: number): string {
 export function sourceLabel(source: MusicSource): string {
   if (source === 'netease') return '网易云'
   if (source === 'joox') return 'Joox'
+  if (source === 'flac') return '无损音乐'
   return '本地'
 }
 

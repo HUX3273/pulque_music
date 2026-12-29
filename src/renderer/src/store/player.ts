@@ -251,6 +251,17 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
     }
   }
   if (requestId !== playRequestId) return
+  if (res.resolvedTrack && (res.resolvedTrack.source !== track.source || res.resolvedTrack.id !== track.id)) {
+    const resolvedTrack = res.resolvedTrack
+    useLibraryStore.getState().replaceTrack(track, resolvedTrack)
+    const prev = usePlayerStore.getState()
+    const queue = prev.queue.map((t, i) =>
+      i === index || (t.source === track.source && t.id === track.id) ? resolvedTrack : t
+    )
+    track = resolvedTrack
+    usePlayerStore.setState({ queue, currentTrack: resolvedTrack, duration: resolvedTrack.duration || prev.duration })
+    persistPlayer()
+  }
   usePlayerStore.setState({ playSource: res })
 
   try {

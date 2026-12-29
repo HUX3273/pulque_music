@@ -20,7 +20,7 @@ import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
-import { cn, safeError } from '@/lib/utils'
+import { cn, safeError, sourceLabel } from '@/lib/utils'
 import { TrackList } from '@/components/TrackList'
 import { TrackRowsSkeleton } from '@/components/Skeleton'
 import { EmptyState } from '@/components/EmptyState'
@@ -41,9 +41,10 @@ const HOT_SEARCHES = [
 ]
 
 const SOURCE_OPTIONS: { value: ApiSource; label: string; desc: string }[] = [
-  { value: 'all', label: '综合搜索', desc: '网易云 + Joox' },
+  { value: 'all', label: '综合搜索', desc: '网易云 + Joox + 无损音乐' },
   { value: 'netease', label: '网易云', desc: '曲库最全' },
-  { value: 'joox', label: 'Joox', desc: '备用音源' }
+  { value: 'joox', label: 'Joox', desc: '备用音源' },
+  { value: 'flac', label: '无损音乐', desc: '完整版 / 无损回退' }
 ]
 
 const SUGGEST_ICONS: Record<string, typeof Music2> = {
@@ -374,7 +375,7 @@ export function SearchPage() {
               {!loading && !error && (
                 <p>
                   共找到 {total ?? results.length} 首歌曲
-                  {source === 'all' ? ' · 综合搜索' : source === 'netease' ? ' · 网易云' : ' · Joox'}
+                  {source === 'all' ? ' · 综合搜索' : ` · ${sourceLabel(source)}`}
                 </p>
               )}
             </div>

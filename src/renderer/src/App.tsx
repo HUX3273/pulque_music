@@ -146,6 +146,13 @@ export default function App() {
   useEffect(() => {
     const offChanged = window.pulque.downloads.onChanged((tasks) => {
       useDownloadsStore.getState().setTasks(tasks)
+      const lib = useLibraryStore.getState()
+      for (const task of tasks) {
+        const resolved = task.resolvedTrack
+        if (resolved && (resolved.source !== task.track.source || resolved.id !== task.track.id)) {
+          lib.replaceTrack(task.track, resolved)
+        }
+      }
     })
     const offCompleted = window.pulque.downloads.onCompleted((task) => {
       toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
@@ -496,11 +503,13 @@ export default function App() {
   }
 
   if (isMobileApp()) {
+    const qqRoot = page.name === 'home' || page.name === 'library'
+    const isSearchPage = page.name === 'search'
     return (
-      <div className="app-shell mobile-shell">
-        <MobileHeader />
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}`}>
+        {!isSearchPage && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
-          <div className="mobile-page-wrap">{renderMobilePage()}</div>
+          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}`}>{renderMobilePage()}</div>
         </main>
         <MobileMiniPlayer />
         <MobileNav />

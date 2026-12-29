@@ -154,9 +154,17 @@ export function DownloadsPage() {
     )
     if (!ok) return
     try {
+      const deletedPaths = new Set<string>()
       for (const task of selectedTasks) {
         const deleteFile = task.status === 'completed' && Boolean(task.filePath)
         await useDownloadsStore.getState().remove(task.id, deleteFile)
+        if (deleteFile && task.filePath) deletedPaths.add(task.filePath)
+      }
+      if (deletedPaths.size) {
+        const lib = useLibraryStore.getState()
+        for (const t of lib.localTracks) {
+          if (t.filePath && deletedPaths.has(t.filePath)) lib.removeLocalTrack(t.id, true)
+        }
       }
       toast.success(`已删除 ${withFiles.length} 个本地文件`, '对应的下载记录已移除')
       exitSelection()
@@ -203,6 +211,12 @@ export function DownloadsPage() {
     }
     try {
       await useDownloadsStore.getState().remove(task.id, deleteFile)
+      if (deleteFile && task.filePath) {
+        const lib = useLibraryStore.getState()
+        for (const t of lib.localTracks) {
+          if (t.filePath === task.filePath) lib.removeLocalTrack(t.id, true)
+        }
+      }
       toast.success(deleteFile ? '已删除下载记录和本地文件' : '已删除下载记录', task.track.name)
     } catch (err) {
       toast.error('操作失败', safeError(err))

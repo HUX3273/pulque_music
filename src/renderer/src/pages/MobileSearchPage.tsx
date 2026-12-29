@@ -1,24 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { Flame, History, Loader2, Play, Search, Shuffle, X } from 'lucide-react'
+import { Flame, History, Loader2, MoreVertical, Play, Search, Shuffle, X } from 'lucide-react'
 import type { ApiSource, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
-import { cn, safeError } from '@/lib/utils'
-import { TrackList } from '@/components/TrackList'
+import { cn, formatDuration, safeError, sourceLabel } from '@/lib/utils'
+import { openTrackMenu } from '@/lib/menus'
+import { Cover } from '@/components/Cover'
 
 const HOT_SEARCHES = ['爱久见人心', '晴天', '起风了', '夜曲', '稻香', '光年之外', '演员', '孤勇者', '后来', '小幸运', '海阔天空', '富士山下']
 const SOURCES: { value: ApiSource; label: string }[] = [
   { value: 'all', label: '综合' },
   { value: 'netease', label: '网易云' },
-  { value: 'joox', label: 'Joox' }
+  { value: 'joox', label: 'Joox' },
+  { value: 'flac', label: '无损音乐' }
 ]
 
 export function MobileSearchPage() {
   const page = useAppStore((s) => s.page)
   const navigate = useAppStore((s) => s.navigate)
+  const back = useAppStore((s) => s.back)
+  const historyIndex = useAppStore((s) => s.historyIndex)
   const playAll = usePlayerStore((s) => s.playAll)
+  const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
   const searchHistory = useLibraryStore((s) => s.searchHistory)
   const addSearchHistory = useLibraryStore((s) => s.addSearchHistory)
@@ -111,34 +116,60 @@ export function MobileSearchPage() {
     if (searchedQuery) runSearch(searchedQuery, src, 1, false).catch(() => undefined)
   }
 
+  const cancel = () => {
+    if (historyIndex > 0) back()
+    else navigate({ name: 'home' })
+  }
+
+  const clearInput = () => {
+    setQuery('')
+    setSearched(false)
+    setResults([])
+    setSearchedQuery('')
+    inputRef.current?.focus()
+  }
+
+  const openMore = (e: React.MouseEvent, track: Track) => {
+    e.stopPropagation()
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    openTrackMenu(track, {
+      x: rect.right - 4,
+      y: rect.bottom + 4,
+      list: results,
+      onPlay: () => playTrack(track, results).catch(() => undefined)
+    })
+  }
+
   return (
-    <div className="mobile-page mobile-search">
-      <div className="mobile-search-bar">
-        <Search size={18} />
-        <input
-          ref={inputRef}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索歌曲、歌手或专辑"
-          enterKeyHint="search"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') submit()
-          }}
-        />
-        {query && (
-          <button type="button" className="mobile-search-clear" onClick={() => { setQuery(''); setSearched(false); setResults([]); setSearchedQuery('') }} aria-label="清空">
-            <X size={16} />
-          </button>
-        )}
-        <button type="button" className="mobile-search-submit" onClick={() => submit()}>搜索</button>
+    <div className="mobile-page qq-search-page">
+      <div className="qq-search-top">
+        <div className="qq-search-input">
+          <Search size={18} />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索歌曲、歌手或专辑"
+            enterKeyHint="search"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit()
+            }}
+          />
+          {query && (
+            <button type="button" className="qq-search-clear" onClick={clearInput} aria-label="清空">
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        <button type="button" className="qq-search-cancel" onClick={cancel}>取消</button>
       </div>
 
-      <div className="mobile-source-chips">
+      <div className="qq-search-chips">
         {SOURCES.map((s) => (
           <button
             key={s.value}
             type="button"
-            className={cn('mobile-chip', source === s.value && 'active')}
+            className={cn('qq-search-chip', source === s.value && 'active')}
             onClick={() => changeSource(s.value)}
           >
             {s.label}
@@ -147,61 +178,95 @@ export function MobileSearchPage() {
       </div>
 
       {!searched && (
-        <>
+        <div className="qq-search-idle">
           {searchHistory.length > 0 && (
-            <section className="mobile-section">
-              <div className="mobile-section-head">
-                <h2><History size={17} /> 搜索历史</h2>
+            <section className="qq-search-block">
+              <div className="qq-search-block-head">
+                <h2><History size={16} />搜索历史</h2>
                 <button type="button" onClick={clearSearchHistory}>清空</button>
               </div>
-              <div className="mobile-chip-wrap">
+              <div className="qq-search-history">
                 {searchHistory.map((k) => (
-                  <span key={k} className="mobile-history-chip">
+                  <span key={k} className="qq-history-chip">
                     <button type="button" onClick={() => pickKeyword(k)}>{k}</button>
-                    <button type="button" onClick={() => removeSearchHistory(k)} aria-label="删除"><X size={12} /></button>
+                    <button type="button" onClick={() => removeSearchHistory(k)} aria-label="删除"><X size={11} /></button>
                   </span>
                 ))}
               </div>
             </section>
           )}
-          <section className="mobile-section">
-            <div className="mobile-section-head">
-              <h2><Flame size={17} /> 热门搜索</h2>
+          <section className="qq-search-block">
+            <div className="qq-search-block-head">
+              <h2><Flame size={16} />热门搜索</h2>
             </div>
-            <div className="mobile-hot-grid">
+            <div className="qq-hot-grid">
               {HOT_SEARCHES.map((k, i) => (
-                <button key={k} type="button" className="mobile-hot-item" onClick={() => pickKeyword(k)}>
-                  <span className={cn('mobile-hot-rank', i < 3 && 'top')}>{i + 1}</span>
+                <button key={k} type="button" className="qq-hot-item" onClick={() => pickKeyword(k)}>
+                  <span className={cn('qq-hot-rank', i < 3 && 'top')}>{i + 1}</span>
                   <span>{k}</span>
                 </button>
               ))}
             </div>
           </section>
-        </>
+        </div>
       )}
 
       {searched && (
-        <section className="mobile-section mobile-search-results">
-          <div className="mobile-section-head">
-            <h2>{loading ? '搜索中…' : `搜索结果${total ? ` · ${total} 首` : ''}`}</h2>
+        <div className="qq-search-results">
+          <div className="qq-search-result-head">
+            <h2>{loading ? '搜索中…' : `搜索结果${total ? ` · ${total} 首` : results.length ? ` · ${results.length} 首` : ''}`}</h2>
             {results.length > 0 && (
-              <div className="mobile-section-actions">
-                <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}><Play size={14} />播放</button>
-                <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}><Shuffle size={14} />随机</button>
+              <div className="qq-search-result-actions">
+                <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}><Play size={13} fill="currentColor" />播放</button>
+                <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}><Shuffle size={13} />随机</button>
               </div>
             )}
           </div>
+
           {loading ? (
-            <div className="mobile-home-loading"><Loader2 size={22} className="spin" /><span>正在搜索 {searchedQuery}…</span></div>
+            <div className="qq-search-loading">
+              <Loader2 size={22} className="spin" />
+              <span>正在搜索 {searchedQuery}…</span>
+            </div>
           ) : results.length === 0 ? (
-            <div className="mobile-empty"><Search size={28} /><p>没有找到「{searchedQuery}」相关的歌曲</p></div>
+            <div className="qq-search-empty">
+              <Search size={28} />
+              <p>没有找到「{searchedQuery}」相关的歌曲</p>
+            </div>
           ) : (
             <>
-              <TrackList tracks={results} showAlbum={false} showSource list={results} />
+              <div className="qq-search-list">
+                {results.map((track) => {
+                  const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
+                  return (
+                    <div
+                      key={`${track.source}:${track.id}`}
+                      className="qq-search-row"
+                      onClick={() => playTrack(track, results).catch(() => undefined)}
+                    >
+                      <Cover src={track.pic} seed={track.name} className="qq-search-cover" />
+                      <div className="qq-search-info">
+                        <div className="qq-search-title-line">
+                          <span className="qq-search-title">{track.name}</span>
+                          {vip && <span className="qq-vip-tag">VIP</span>}
+                          <span className={`qq-source-tag source-${track.source}`}>{sourceLabel(track.source)}</span>
+                        </div>
+                        <div className="qq-search-artist">{track.artist.join(' / ') || '未知歌手'}</div>
+                      </div>
+                      <div className="qq-search-right">
+                        <span className="qq-search-duration">{formatDuration(track.duration || 0)}</span>
+                        <button type="button" className="qq-search-more" onClick={(e) => openMore(e, track)} aria-label="更多操作">
+                          <MoreVertical size={18} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
               {hasMore && (
                 <button
                   type="button"
-                  className="btn btn-secondary mobile-load-more"
+                  className="qq-search-more-btn"
                   disabled={loadingMore}
                   onClick={() => runSearch(searchedQuery, source, pageNum + 1, true).catch(() => undefined)}
                 >
@@ -211,7 +276,7 @@ export function MobileSearchPage() {
               )}
             </>
           )}
-        </section>
+        </div>
       )}
     </div>
   )

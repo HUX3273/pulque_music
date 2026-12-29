@@ -15,6 +15,7 @@ interface LibraryState extends LibraryData {
   addToPlaylist: (playlistId: string, tracks: Track[]) => number
   removeFromPlaylist: (playlistId: string, trackId: string) => void
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
+  replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
   enrichLocalTrack: (oldTrack: Track, patch: Partial<Track>) => void
   importPlaylist: (online: OnlinePlaylist) => string
   addHistory: (track: Track) => void
@@ -27,7 +28,7 @@ interface LibraryState extends LibraryData {
   addLocalFolder: (folder: string) => void
   removeLocalFolder: (folder: string) => void
   addLocalFiles: (files: string[]) => void
-  removeLocalTrack: (trackId: string) => void
+  removeLocalTrack: (trackId: string, removeFromCollections?: boolean) => void
   replaceAll: (data: Partial<LibraryData>) => void
   touchSettings: () => void
   applySyncData: (data: {
@@ -325,11 +326,49 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ localFiles: merged })
     schedulePersist()
   },
-  removeLocalTrack: (trackId) => {
-    const track = get().localTracks.find((t) => t.id === trackId)
+  removeLocalTrack: (trackId, removeFromCollections = false) => {
+    const state = get()
+    const track = state.localTracks.find((t) => t.id === trackId)
+    const targetSyncId = track ? localSyncId(track) : null
+    const matches = (t: Track) =>
+      t.id === trackId ||
+      Boolean(track?.filePath && t.filePath === track.filePath) ||
+      Boolean(t.source === 'local' && targetSyncId && localSyncId(t) === targetSyncId)
+    if (!removeFromCollections) {
+      set({
+        localTracks: state.localTracks.filter((t) => t.id !== trackId),
+        localFiles: track?.filePath ? state.localFiles.filter((f) => f !== track.filePath) : state.localFiles
+      })
+      schedulePersist()
+      return
+    }
+    const now = Date.now()
+    const removedFavorites = state.favorites.filter(matches)
+    const favorites = state.favorites.filter((t) => !matches(t))
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    for (const fav of removedFavorites) {
+      const key = favoriteKey(fav)
+      favoriteMeta[key] = { addedAt: favoriteMeta[key]?.addedAt || 0, removedAt: now }
+    }
+    const playlists = state.playlists.map((p) => {
+      const removed = p.tracks.filter(matches)
+      if (!removed.length) return p
+      const tracks = p.tracks.filter((t) => !matches(t))
+      const cover =
+        p.cover && removed.some((t) => t.pic === p.cover) && !tracks.some((t) => t.pic === p.cover)
+          ? null
+          : p.cover
+      return { ...p, tracks, cover, updatedAt: now }
+    })
+    const history = state.history.filter((h) => !matches(h.track))
     set({
-      localTracks: get().localTracks.filter((t) => t.id !== trackId),
-      localFiles: track?.filePath ? get().localFiles.filter((f) => f !== track.filePath) : get().localFiles
+      localTracks: state.localTracks.filter((t) => t.id !== trackId),
+      localFiles: track?.filePath ? state.localFiles.filter((f) => f !== track.filePath) : state.localFiles,
+      favorites,
+      playlists,
+      history,
+      syncMeta: removedFavorites.length ? { ...meta, favoriteMeta } : meta
     })
     schedulePersist()
   },
@@ -406,6 +445,56 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta } })
     schedulePersist()
+  },
+  replaceTrack: (oldTrack, newTrack) => {
+    if (!oldTrack || !newTrack) return false
+    if (oldTrack.source === newTrack.source && oldTrack.id === newTrack.id) return false
+    const same = (t: Track) =>
+      t.source === oldTrack.source && (t.id === oldTrack.id || Boolean(oldTrack.url_id && t.url_id === oldTrack.url_id))
+    const state = get()
+    const now = Date.now()
+    let changed = false
+    const favorites = state.favorites.map((t) => {
+      if (!same(t)) return t
+      changed = true
+      return newTrack
+    })
+    const playlists = state.playlists.map((p) => {
+      let pChanged = false
+      const oldPics = new Set<string>()
+      const newPics = new Set<string>()
+      const tracks = p.tracks.map((t) => {
+        if (!same(t)) {
+          if (t.pic) newPics.add(t.pic)
+          return t
+        }
+        pChanged = true
+        changed = true
+        if (t.pic) oldPics.add(t.pic)
+        if (newTrack.pic) newPics.add(newTrack.pic)
+        return newTrack
+      })
+      if (!pChanged) return p
+      const cover = p.cover && oldPics.has(p.cover) && !newPics.has(p.cover) ? newTrack.pic || null : p.cover
+      return { ...p, tracks, cover, updatedAt: now }
+    })
+    const history = state.history.map((entry) => {
+      if (!same(entry.track)) return entry
+      changed = true
+      return { ...entry, track: newTrack }
+    })
+    if (!changed) return false
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const oldFavKey = favoriteKey(oldTrack)
+    const newFavKey = favoriteKey(newTrack)
+    if (favoriteMeta[oldFavKey]) {
+      favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+      delete favoriteMeta[oldFavKey]
+    }
+    set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta } })
+    schedulePersist()
+    return true
   },
   applySyncData: (data) => {
     const localTracks = get().localTracks

@@ -1,23 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronRight,
-  Download,
+  CircleArrowDown,
   FolderOpen,
-  GripVertical,
   Heart,
-  History,
-  LayoutList,
   ListMusic,
+  Play,
   Plus,
-  RefreshCw,
-  Settings,
-  TrendingUp,
+  ShoppingBag,
   UserRound
 } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore, activeDownloadCount } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
+import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
@@ -34,72 +31,185 @@ export function MobileLibraryPage() {
   const reorderPlaylists = useLibraryStore((s) => s.reorderPlaylists)
   const tasks = useDownloadsStore((s) => s.tasks)
   const status = useSyncStore((s) => s.status)
+  const playAll = usePlayerStore((s) => s.playAll)
   const [createOpen, setCreateOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [name, setName] = useState('')
+  const [tab, setTab] = useState<'created' | 'collected'>('created')
   const [dragId, setDragId] = useState<string | null>(null)
-  const [dragOrder, setDragOrder] = useState<string[]>([])
+  const [dragTarget, setDragTarget] = useState<number | null>(null)
+  const [dragOffset, setDragOffset] = useState(0)
+  const [settling, setSettling] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const dragRef = useRef<{ id: string; startY: number; active: boolean; timer: number | null; order: string[]; lastOver: string } | null>(null)
+  const dragRef = useRef<{
+    id: string
+    startY: number
+    pointerY: number
+    active: boolean
+    timer: number | null
+    order: string[]
+    fromIndex: number
+    targetIndex: number
+    centers: number[]
+    step: number
+    grabOffset: number
+    rowHeight: number
+    raf: number | null
+  } | null>(null)
   const justDraggedRef = useRef(false)
-  const active = activeDownloadCount(tasks)
+  const settleTimerRef = useRef<number | null>(null)
+
+  const activeDownloads = activeDownloadCount(tasks)
   const completed = tasks.filter((t) => t.status === 'completed').length
   const username = status?.config.username || ''
   const initial = username ? username.slice(0, 1).toUpperCase() : ''
+  const totalPlays = history.reduce((sum, h) => sum + (h.playCount || 1), 0)
+  const todayStart = new Date()
+  todayStart.setHours(0, 0, 0, 0)
+  const todayPlays = history
+    .filter((h) => h.playedAt >= todayStart.getTime())
+    .reduce((sum, h) => sum + (h.playCount || 1), 0)
+  const lastSyncText = status?.config.lastSyncAt
+    ? `上次同步 ${new Date(status.config.lastSyncAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+    : '尚未同步'
 
-  const displayPlaylists = useMemo(() => {
-    if (!dragId || !dragOrder.length) return playlists
-    const map = new Map(playlists.map((p) => [p.id, p]))
-    return dragOrder.map((id) => map.get(id)).filter(Boolean) as typeof playlists
-  }, [playlists, dragId, dragOrder])
+  useEffect(() => {
+    const onOpenUpdate = () => setUpdateOpen(true)
+    window.addEventListener('pulque:open-update', onOpenUpdate)
+    return () => window.removeEventListener('pulque:open-update', onOpenUpdate)
+  }, [])
 
-  const moveDragOver = (overId: string) => {
+  const dragOffsets = useMemo(() => {
+    const map = new Map<string, number>()
     const d = dragRef.current
-    if (!d || !d.active || overId === d.id || overId === d.lastOver) return
-    const from = d.order.indexOf(d.id)
-    const to = d.order.indexOf(overId)
-    if (from < 0 || to < 0) return
-    const next = [...d.order]
-    next.splice(from, 1)
-    next.splice(to, 0, d.id)
-    d.order = next
-    d.lastOver = overId
-    setDragOrder(next)
+    if (!dragId || !d || !d.active || dragTarget === null) return map
+    for (let i = 0; i < d.order.length; i++) {
+      const id = d.order[i]
+      if (id === dragId) map.set(id, dragOffset)
+      else if (dragTarget > d.fromIndex && i > d.fromIndex && i <= dragTarget) map.set(id, -d.step)
+      else if (dragTarget < d.fromIndex && i >= dragTarget && i < d.fromIndex) map.set(id, d.step)
+      else map.set(id, 0)
+    }
+    return map
+  }, [dragId, dragTarget, dragOffset, playlists])
+
+  const applyPointer = (clientY: number) => {
+    const d = dragRef.current
+    if (!d || !d.active) return
+    const offset = clientY - d.startY
+    const draggedCenter = clientY - d.grabOffset + d.rowHeight / 2
+    let target = 0
+    for (let i = 0; i < d.centers.length; i++) {
+      if (i === d.fromIndex) continue
+      if (d.centers[i] < draggedCenter) target++
+    }
+    target = Math.max(0, Math.min(d.order.length - 1, target))
+    d.targetIndex = target
+    setDragOffset(offset)
+    setDragTarget(target)
   }
 
-  const finishDrag = () => {
+  const schedulePointer = (clientY: number) => {
+    const d = dragRef.current
+    if (!d || !d.active) return
+    d.pointerY = clientY
+    if (d.raf) return
+    d.raf = window.requestAnimationFrame(() => {
+      const cur = dragRef.current
+      if (!cur || !cur.active) return
+      cur.raf = null
+      applyPointer(cur.pointerY)
+    })
+  }
+
+  const finishDrag = (commit = true) => {
     const d = dragRef.current
     if (!d) return
     if (d.timer) window.clearTimeout(d.timer)
-    if (d.active) {
-      justDraggedRef.current = true
-      window.setTimeout(() => {
-        justDraggedRef.current = false
-      }, 220)
-      reorderPlaylists(d.order)
-      setDragId(null)
-      setDragOrder([])
-    }
+    if (d.raf) window.cancelAnimationFrame(d.raf)
     dragRef.current = null
+    if (!d.active) return
+    justDraggedRef.current = true
+    window.setTimeout(() => {
+      justDraggedRef.current = false
+    }, 260)
+    const from = d.fromIndex
+    const to = d.targetIndex
+    if (commit && to !== from && to >= 0) {
+      const next = [...d.order]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
+      setSettling(true)
+      reorderPlaylists(next)
+      setDragId(null)
+      setDragTarget(null)
+      setDragOffset(0)
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null
+        setSettling(false)
+      }, 60)
+      try {
+        navigator.vibrate?.(8)
+      } catch {
+        // ignore
+      }
+    } else {
+      setDragId(null)
+      setDragTarget(null)
+      setDragOffset(0)
+    }
   }
 
   const startLongPress = (id: string, startY: number, isTouch: boolean) => {
     if (dragRef.current?.timer) window.clearTimeout(dragRef.current.timer)
+    if (dragRef.current?.raf) window.cancelAnimationFrame(dragRef.current.raf)
     const timer = window.setTimeout(() => {
       const d = dragRef.current
       if (!d || d.active) return
+      const el = listRef.current
+      if (!el) return
+      const rowEls = Array.from(el.querySelectorAll<HTMLElement>('[data-playlist-id]'))
+      const ids = rowEls.map((node) => node.dataset.playlistId || '').filter(Boolean)
+      const fromIndex = ids.indexOf(id)
+      if (fromIndex < 0) return
+      const rects = rowEls.map((node) => node.getBoundingClientRect())
+      const centers = rects.map((r) => r.top + r.height / 2)
+      const rowHeight = rects[fromIndex].height
+      const gap = rects.length > 1 ? Math.max(0, rects[1].top - rects[0].bottom) : 8
       d.active = true
-      d.order = useLibraryStore.getState().playlists.map((p) => p.id)
-      d.lastOver = id
+      d.order = ids
+      d.fromIndex = fromIndex
+      d.targetIndex = fromIndex
+      d.centers = centers
+      d.rowHeight = rowHeight
+      d.step = rowHeight + gap
+      d.grabOffset = Math.max(0, Math.min(rowHeight, startY - rects[fromIndex].top))
+      d.pointerY = startY
       setDragId(id)
-      setDragOrder(d.order)
+      setDragTarget(fromIndex)
+      setDragOffset(0)
       try {
-        navigator.vibrate?.(10)
+        navigator.vibrate?.(12)
       } catch {
         // ignore
       }
     }, 450)
-    dragRef.current = { id, startY, active: false, timer, order: [], lastOver: id }
+    dragRef.current = {
+      id,
+      startY,
+      pointerY: startY,
+      active: false,
+      timer,
+      order: [],
+      fromIndex: -1,
+      targetIndex: -1,
+      centers: [],
+      step: 0,
+      grabOffset: 0,
+      rowHeight: 0,
+      raf: null
+    }
     if (isTouch) return
     const onMove = (ev: MouseEvent) => {
       const d = dragRef.current
@@ -112,11 +222,11 @@ export function MobileLibraryPage() {
         }
         return
       }
-      const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-playlist-id]') as HTMLElement | null
-      if (target?.dataset.playlistId) moveDragOver(target.dataset.playlistId)
+      ev.preventDefault()
+      schedulePointer(ev.clientY)
     }
     const onUp = () => {
-      finishDrag()
+      finishDrag(true)
       cleanup()
     }
     const cleanup = () => {
@@ -134,6 +244,7 @@ export function MobileLibraryPage() {
       const d = dragRef.current
       if (!d) return
       const t = e.touches[0]
+      if (!t) return
       if (!d.active) {
         if (Math.abs(t.clientY - d.startY) > 10) {
           if (d.timer) window.clearTimeout(d.timer)
@@ -142,17 +253,25 @@ export function MobileLibraryPage() {
         return
       }
       e.preventDefault()
-      const target = document.elementFromPoint(t.clientX, t.clientY)?.closest('[data-playlist-id]') as HTMLElement | null
-      if (target?.dataset.playlistId) moveDragOver(target.dataset.playlistId)
+      schedulePointer(t.clientY)
     }
-    const onTouchEnd = () => finishDrag()
+    const onTouchEnd = () => finishDrag(true)
+    const onTouchCancel = () => finishDrag(false)
     el.addEventListener('touchmove', onTouchMove, { passive: false })
     el.addEventListener('touchend', onTouchEnd)
-    el.addEventListener('touchcancel', onTouchEnd)
+    el.addEventListener('touchcancel', onTouchCancel)
     return () => {
       el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('touchend', onTouchEnd)
-      el.removeEventListener('touchcancel', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchCancel)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (dragRef.current?.timer) window.clearTimeout(dragRef.current.timer)
+      if (dragRef.current?.raf) window.cancelAnimationFrame(dragRef.current.raf)
+      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
     }
   }, [])
 
@@ -166,111 +285,232 @@ export function MobileLibraryPage() {
     navigate({ name: 'user-playlist', id: pl.id })
   }
 
+  const playPlaylist = async (playlistId: string) => {
+    const pl = playlists.find((p) => p.id === playlistId)
+    if (!pl) return
+    if (!pl.tracks.length) {
+      toast.info('歌单暂无歌曲', pl.name)
+      return
+    }
+    try {
+      await playAll(pl.tracks, 0)
+      toast.success('开始播放', `${pl.name} · ${pl.tracks.length} 首`)
+    } catch {
+      toast.error('播放歌单失败')
+    }
+  }
+
+  const recentCards = useMemo(() => {
+    const cards: { key: string; title: string; sub: string; cover?: string | null; seed: string; onClick: () => void; playable?: boolean }[] = []
+    cards.push({
+      key: 'history',
+      title: '已播歌曲',
+      sub: `${history.length}首`,
+      cover: history[0]?.track.pic || null,
+      seed: '已播歌曲',
+      onClick: () => navigate({ name: 'history' }),
+      playable: history.length > 0
+    })
+    cards.push({
+      key: 'downloads',
+      title: '下载',
+      sub: `${completed}个`,
+      cover: tasks.find((t) => t.status === 'completed' && t.track.pic)?.track.pic || null,
+      seed: '下载',
+      onClick: () => navigate({ name: 'downloads' }),
+      playable: completed > 0
+    })
+    for (const pl of playlists.slice(0, 3)) {
+      cards.push({
+        key: pl.id,
+        title: pl.name,
+        sub: `${pl.tracks.length}首`,
+        cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || null,
+        seed: pl.name,
+        onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
+        playable: pl.tracks.length > 0
+      })
+    }
+    return cards.slice(0, 6)
+  }, [history, completed, tasks, playlists, navigate])
+
+  const quickStats = [
+    { key: 'fav', label: `收藏 ${favorites.length}`, icon: Heart, onClick: () => navigate({ name: 'liked' }), dot: false },
+    { key: 'local', label: `本地 ${localTracks.length}`, icon: CircleArrowDown, onClick: () => navigate({ name: 'local' }), dot: localTracks.length > 0 },
+    { key: 'playlists', label: `歌单 ${playlists.length}`, icon: ListMusic, onClick: () => navigate({ name: 'playlists' }), dot: false },
+    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, icon: ShoppingBag, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
+  ]
+
   return (
-    <div className="mobile-page mobile-library">
-      <button type="button" className="mobile-account-card" onClick={openLogin}>
-        <span className="mobile-account-avatar">{initial || <UserRound size={22} />}</span>
-        <span className="mobile-account-text">
-          <strong>{status?.configured ? username : '登录云账号'}</strong>
-          <em>{status?.configured ? '云同步已开启 · 点击管理' : '跨设备同步歌单、喜欢与设置'}</em>
-        </span>
-        <ChevronRight size={18} />
-      </button>
-
-      <div className="mobile-quick-grid mobile-library-quick">
-        <button type="button" className="mobile-quick-item" onClick={() => navigate({ name: 'liked' })}>
-          <span className="mobile-quick-icon accent"><Heart size={22} /></span>
-          <span>我喜欢</span>
-          <em>{favorites.length}</em>
+    <div className="mobile-page qq-mine">
+      <div className="qq-profile-wrap">
+        <button type="button" className="qq-profile-avatar" onClick={openLogin} aria-label="账号">
+          {initial || <UserRound size={32} />}
         </button>
-        <button type="button" className="mobile-quick-item" onClick={() => navigate({ name: 'history' })}>
-          <span className="mobile-quick-icon"><History size={22} /></span>
-          <span>最近播放</span>
-          <em>{history.length}</em>
-        </button>
-        <button type="button" className="mobile-quick-item" onClick={() => navigate({ name: 'local' })}>
-          <span className="mobile-quick-icon"><FolderOpen size={22} /></span>
-          <span>本地音乐</span>
-          <em>{localTracks.length}</em>
-        </button>
-        <button type="button" className="mobile-quick-item" onClick={() => navigate({ name: 'downloads' })}>
-          <span className="mobile-quick-icon"><Download size={22} /></span>
-          <span>下载管理</span>
-          <em>{active > 0 ? `${active} 进行中` : completed > 0 ? `${completed} 已完成` : '0'}</em>
-        </button>
-      </div>
-
-      <section className="mobile-section">
-        <div className="mobile-section-head">
-          <h2>我的歌单</h2>
-          <div className="mobile-section-actions">
-            <button type="button" onClick={() => setCreateOpen(true)}><Plus size={15} />新建</button>
-            <button type="button" onClick={() => navigate({ name: 'playlists' })}>全部</button>
+        <div className="qq-profile-card">
+          <div className="qq-profile-main" onClick={openLogin}>
+            <div className="qq-profile-info">
+              <div className="qq-profile-name">
+                {status?.configured ? username : '登录云账号'}
+                {status?.configured && <span className="qq-verify">♪</span>}
+              </div>
+              <div className="qq-profile-badges">
+                <span className="qq-badge renew">{status?.configured ? '云同步已开启' : '云同步未开启'}</span>
+                <span className="qq-badge vip">{playlists.length} 歌单</span>
+                <span className="qq-badge medal">{favorites.length} 收藏</span>
+              </div>
+            </div>
+            <div className="qq-profile-right">
+              <div className="qq-today-pill"><span>今日</span><em>{todayPlays} 首</em></div>
+              <div className="qq-claim">{status?.configured ? '管理账号 ›' : '去登录 ›'}</div>
+            </div>
+          </div>
+          <div className="qq-member-row">
+            <div className="qq-member-left">
+              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录谱雀云账号 ›'}</div>
+              <div className="qq-member-sub">
+                {status?.configured ? `歌单、收藏与设置跨设备同步 · ${lastSyncText}` : '跨设备同步歌单、收藏与设置'}
+                <button
+                  type="button"
+                  className="qq-member-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    openLogin()
+                  }}
+                >
+                  {status?.configured ? '管理' : '去登录'}
+                </button>
+              </div>
+            </div>
+            <div className="qq-listen-days">
+              <strong className={String(totalPlays).length > 2 ? 'small' : ''}>{totalPlays}</strong>
+              <span>累计播放</span>
+            </div>
           </div>
         </div>
-        <div className="mobile-playlist-rows" ref={listRef}>
-          {displayPlaylists.map((pl) => (
-            <div
-              key={pl.id}
-              data-playlist-id={pl.id}
-              className={`mobile-playlist-row${dragId === pl.id ? ' dragging' : ''}`}
-              onClick={() => {
-                if (justDraggedRef.current) return
-                navigate({ name: 'user-playlist', id: pl.id })
-              }}
-              onTouchStart={(e) => startLongPress(pl.id, e.touches[0].clientY, true)}
-              onMouseDown={(e) => {
-                if (e.button === 0) startLongPress(pl.id, e.clientY, false)
-              }}
-            >
-              <Cover src={pl.cover || pl.tracks.find((t) => t.pic)?.pic} seed={pl.name} size={48} radius={12} />
-              <div className="mobile-playlist-row-info">
-                <div className="mobile-playlist-row-name">{pl.name}</div>
-                <div className="mobile-playlist-row-meta">{pl.tracks.length} 首歌曲</div>
-              </div>
-              <GripVertical size={16} className="mobile-playlist-row-grip" />
-              <ChevronRight size={17} />
-            </div>
-          ))}
-          <button type="button" className="mobile-playlist-row mobile-playlist-row-add" onClick={() => setCreateOpen(true)}>
-            <span className="mobile-playlist-row-add-icon"><Plus size={20} /></span>
-            <div className="mobile-playlist-row-info">
-              <div className="mobile-playlist-row-name">新建歌单</div>
-              <div className="mobile-playlist-row-meta">创建一个新的音乐收藏夹</div>
-            </div>
-            <ChevronRight size={17} />
+      </div>
+
+      <div className="qq-stats">
+        {quickStats.map((s) => {
+          const Icon = s.icon
+          return (
+            <button key={s.key} type="button" className="qq-stat" onClick={s.onClick}>
+              <span className="qq-stat-icon">
+                <Icon size={25} fill={s.key === 'fav' ? 'currentColor' : 'none'} strokeWidth={s.key === 'fav' ? 0 : 1.9} />
+                {s.dot && <i className="qq-red-dot" />}
+              </span>
+              <span className="qq-stat-label">{s.label}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      <section className="qq-recent-section">
+        <div className="qq-mine-head">
+          <h2>最近播放</h2>
+          <button type="button" onClick={() => navigate({ name: 'history' })} aria-label="最近播放">
+            <ChevronRight size={20} />
           </button>
+        </div>
+        <div className="qq-recent-scroll">
+          {recentCards.map((c) => (
+            <button key={c.key} type="button" className="qq-recent-card" onClick={c.onClick}>
+              <div className="qq-recent-cover">
+                <Cover src={c.cover} seed={c.seed} className="qq-recent-cover-inner" />
+                {c.playable && (
+                  <span className="qq-recent-play">
+                    <Play size={13} fill="currentColor" />
+                  </span>
+                )}
+              </div>
+              <div className="qq-recent-title">{c.title}</div>
+              <div className="qq-recent-sub">{c.sub}</div>
+            </button>
+          ))}
         </div>
       </section>
 
-      <section className="mobile-section">
-        <div className="mobile-menu-list">
-          <button type="button" className="mobile-menu-item" onClick={() => navigate({ name: 'charts' })}>
-            <span className="mobile-menu-icon"><TrendingUp size={19} /></span>
-            <span>排行榜</span>
-            <ChevronRight size={17} />
+      <section className="qq-playlists-section">
+        <div className="qq-pl-tabs">
+          <button type="button" className={`qq-pl-tab${tab === 'created' ? ' active' : ''}`} onClick={() => setTab('created')}>
+            自建歌单 {playlists.length}
           </button>
-          <button type="button" className="mobile-menu-item" onClick={() => navigate({ name: 'square' })}>
-            <span className="mobile-menu-icon"><LayoutList size={19} /></span>
-            <span>歌单广场</span>
-            <ChevronRight size={17} />
+          <button type="button" className={`qq-pl-tab${tab === 'collected' ? ' active' : ''}`} onClick={() => setTab('collected')}>
+            收藏歌单 0
           </button>
-          <button type="button" className="mobile-menu-item" onClick={() => navigate({ name: 'playlists' })}>
-            <span className="mobile-menu-icon"><ListMusic size={19} /></span>
-            <span>管理全部歌单</span>
-            <ChevronRight size={17} />
-          </button>
-          <button type="button" className="mobile-menu-item" onClick={() => setUpdateOpen(true)}>
-            <span className="mobile-menu-icon"><RefreshCw size={19} /></span>
-            <span>检查更新</span>
-            <ChevronRight size={17} />
-          </button>
-          <button type="button" className="mobile-menu-item" onClick={() => navigate({ name: 'settings' })}>
-            <span className="mobile-menu-icon"><Settings size={19} /></span>
-            <span>设置</span>
-            <ChevronRight size={17} />
-          </button>
+          <div className="qq-pl-actions">
+            <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><Plus size={22} /></button>
+            <button type="button" onClick={() => navigate({ name: 'square' })} aria-label="导入歌单"><FolderOpen size={20} /></button>
+            <button type="button" onClick={() => navigate({ name: 'playlists' })} aria-label="管理全部歌单"><ChevronRight size={22} /></button>
+          </div>
         </div>
+
+        {tab === 'created' ? (
+          <div className={`qq-pl-list${settling ? ' settling' : ''}`} ref={listRef}>
+            {playlists.map((pl) => {
+              const isDragging = dragId === pl.id
+              const offset = dragOffsets.get(pl.id) || 0
+              const style = dragId
+                ? {
+                    transform: `translate3d(0, ${offset}px, 0)${isDragging ? ' scale(1.02)' : ''}`,
+                    transition: isDragging ? 'none' : undefined,
+                    zIndex: isDragging ? 6 : undefined
+                  }
+                : undefined
+              const meta = pl.description || pl.tracks.slice(0, 2).map((t) => t.artist[0]).filter(Boolean).join(' · ') || '暂无歌曲'
+              return (
+                <div
+                  key={pl.id}
+                  data-playlist-id={pl.id}
+                  className={`qq-pl-row${isDragging ? ' dragging' : ''}`}
+                  style={style}
+                  onClick={() => {
+                    if (justDraggedRef.current) return
+                    navigate({ name: 'user-playlist', id: pl.id })
+                  }}
+                  onTouchStart={(e) => startLongPress(pl.id, e.touches[0].clientY, true)}
+                  onMouseDown={(e) => {
+                    if (e.button === 0) startLongPress(pl.id, e.clientY, false)
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  <div className="qq-pl-cover">
+                    <Cover src={pl.cover || pl.tracks.find((t) => t.pic)?.pic} seed={pl.name} className="qq-pl-cover-inner" />
+                    <button
+                      type="button"
+                      className="qq-pl-play"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        playPlaylist(pl.id).catch(() => undefined)
+                      }}
+                      aria-label="播放歌单"
+                    >
+                      <Play size={13} fill="currentColor" />
+                    </button>
+                  </div>
+                  <div className="qq-pl-info">
+                    <div className="qq-pl-name">{pl.name}</div>
+                    <div className="qq-pl-meta">{pl.tracks.length}首 · {meta}</div>
+                  </div>
+                </div>
+              )
+            })}
+            {playlists.length === 0 && (
+              <button type="button" className="qq-pl-empty" onClick={() => setCreateOpen(true)}>
+                <span><Plus size={22} /></span>
+                <strong>创建第一个歌单</strong>
+                <em>收藏你喜欢的音乐，随时想听就听</em>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="qq-pl-empty qq-collected-empty">
+            <span><ListMusic size={22} /></span>
+            <strong>暂无收藏歌单</strong>
+            <em>去歌单广场发现更多好音乐</em>
+            <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
+          </div>
+        )}
       </section>
 
       <Modal

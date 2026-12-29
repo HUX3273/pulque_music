@@ -249,6 +249,10 @@ export async function matchOnlineTrack(localTrack: Track): Promise<Track | null>
       const joox = await window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null)
       best = pickBestOnlineMatch(localTrack, joox?.items || [])
     }
+    if (!best) {
+      const flac = await window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null)
+      best = pickBestOnlineMatch(localTrack, flac?.items || [])
+    }
     onlineMatchCache.set(key, best)
     return best
   } catch {
@@ -264,6 +268,10 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
     id: track.id,
     lyric_id: track.lyric_id,
     url_id: track.url_id,
-    pic: track.pic || null
+    pic: track.pic || null,
+    flacTime: track.flacTime,
+    flacSign: track.flacSign,
+    flacPlatform: track.flacPlatform,
+    flacSize: track.flacSize
   }
 }
