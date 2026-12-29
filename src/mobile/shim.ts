@@ -102,8 +102,8 @@ export function installMobileShim(): void {
     },
     app: {
       info: async () => ({
-        version: '1.3.0',
-        versionCode: 5,
+        version: '1.3.1',
+        versionCode: 6,
         platform: 'android',
         paths: {
           userData: '应用私有存储',

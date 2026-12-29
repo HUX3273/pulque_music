@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronRight,
   Download,
   FolderOpen,
+  GripVertical,
   Heart,
   History,
   LayoutList,
@@ -30,15 +31,130 @@ export function MobileLibraryPage() {
   const history = useLibraryStore((s) => s.history)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const createPlaylist = useLibraryStore((s) => s.createPlaylist)
+  const reorderPlaylists = useLibraryStore((s) => s.reorderPlaylists)
   const tasks = useDownloadsStore((s) => s.tasks)
   const status = useSyncStore((s) => s.status)
   const [createOpen, setCreateOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [name, setName] = useState('')
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dragOrder, setDragOrder] = useState<string[]>([])
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const dragRef = useRef<{ id: string; startY: number; active: boolean; timer: number | null; order: string[]; lastOver: string } | null>(null)
+  const justDraggedRef = useRef(false)
   const active = activeDownloadCount(tasks)
   const completed = tasks.filter((t) => t.status === 'completed').length
   const username = status?.config.username || ''
   const initial = username ? username.slice(0, 1).toUpperCase() : ''
+
+  const displayPlaylists = useMemo(() => {
+    if (!dragId || !dragOrder.length) return playlists
+    const map = new Map(playlists.map((p) => [p.id, p]))
+    return dragOrder.map((id) => map.get(id)).filter(Boolean) as typeof playlists
+  }, [playlists, dragId, dragOrder])
+
+  const moveDragOver = (overId: string) => {
+    const d = dragRef.current
+    if (!d || !d.active || overId === d.id || overId === d.lastOver) return
+    const from = d.order.indexOf(d.id)
+    const to = d.order.indexOf(overId)
+    if (from < 0 || to < 0) return
+    const next = [...d.order]
+    next.splice(from, 1)
+    next.splice(to, 0, d.id)
+    d.order = next
+    d.lastOver = overId
+    setDragOrder(next)
+  }
+
+  const finishDrag = () => {
+    const d = dragRef.current
+    if (!d) return
+    if (d.timer) window.clearTimeout(d.timer)
+    if (d.active) {
+      justDraggedRef.current = true
+      window.setTimeout(() => {
+        justDraggedRef.current = false
+      }, 220)
+      reorderPlaylists(d.order)
+      setDragId(null)
+      setDragOrder([])
+    }
+    dragRef.current = null
+  }
+
+  const startLongPress = (id: string, startY: number, isTouch: boolean) => {
+    if (dragRef.current?.timer) window.clearTimeout(dragRef.current.timer)
+    const timer = window.setTimeout(() => {
+      const d = dragRef.current
+      if (!d || d.active) return
+      d.active = true
+      d.order = useLibraryStore.getState().playlists.map((p) => p.id)
+      d.lastOver = id
+      setDragId(id)
+      setDragOrder(d.order)
+      try {
+        navigator.vibrate?.(10)
+      } catch {
+        // ignore
+      }
+    }, 450)
+    dragRef.current = { id, startY, active: false, timer, order: [], lastOver: id }
+    if (isTouch) return
+    const onMove = (ev: MouseEvent) => {
+      const d = dragRef.current
+      if (!d) return
+      if (!d.active) {
+        if (Math.abs(ev.clientY - d.startY) > 10) {
+          if (d.timer) window.clearTimeout(d.timer)
+          dragRef.current = null
+          cleanup()
+        }
+        return
+      }
+      const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-playlist-id]') as HTMLElement | null
+      if (target?.dataset.playlistId) moveDragOver(target.dataset.playlistId)
+    }
+    const onUp = () => {
+      finishDrag()
+      cleanup()
+    }
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const onTouchMove = (e: TouchEvent) => {
+      const d = dragRef.current
+      if (!d) return
+      const t = e.touches[0]
+      if (!d.active) {
+        if (Math.abs(t.clientY - d.startY) > 10) {
+          if (d.timer) window.clearTimeout(d.timer)
+          dragRef.current = null
+        }
+        return
+      }
+      e.preventDefault()
+      const target = document.elementFromPoint(t.clientX, t.clientY)?.closest('[data-playlist-id]') as HTMLElement | null
+      if (target?.dataset.playlistId) moveDragOver(target.dataset.playlistId)
+    }
+    const onTouchEnd = () => finishDrag()
+    el.addEventListener('touchmove', onTouchMove, { passive: false })
+    el.addEventListener('touchend', onTouchEnd)
+    el.addEventListener('touchcancel', onTouchEnd)
+    return () => {
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
+    }
+  }, [])
 
   const submitCreate = () => {
     const n = name.trim()
@@ -92,14 +208,27 @@ export function MobileLibraryPage() {
             <button type="button" onClick={() => navigate({ name: 'playlists' })}>全部</button>
           </div>
         </div>
-        <div className="mobile-playlist-rows">
-          {playlists.map((pl) => (
-            <div key={pl.id} className="mobile-playlist-row" onClick={() => navigate({ name: 'user-playlist', id: pl.id })}>
+        <div className="mobile-playlist-rows" ref={listRef}>
+          {displayPlaylists.map((pl) => (
+            <div
+              key={pl.id}
+              data-playlist-id={pl.id}
+              className={`mobile-playlist-row${dragId === pl.id ? ' dragging' : ''}`}
+              onClick={() => {
+                if (justDraggedRef.current) return
+                navigate({ name: 'user-playlist', id: pl.id })
+              }}
+              onTouchStart={(e) => startLongPress(pl.id, e.touches[0].clientY, true)}
+              onMouseDown={(e) => {
+                if (e.button === 0) startLongPress(pl.id, e.clientY, false)
+              }}
+            >
               <Cover src={pl.cover || pl.tracks.find((t) => t.pic)?.pic} seed={pl.name} size={48} radius={12} />
               <div className="mobile-playlist-row-info">
                 <div className="mobile-playlist-row-name">{pl.name}</div>
                 <div className="mobile-playlist-row-meta">{pl.tracks.length} 首歌曲</div>
               </div>
+              <GripVertical size={16} className="mobile-playlist-row-grip" />
               <ChevronRight size={17} />
             </div>
           ))}

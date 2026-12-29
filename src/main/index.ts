@@ -40,8 +40,13 @@ if (process.env.QIYIN_USER_DATA) {
   try {
     const newDir = app.getPath('userData')
     const oldDir = path.join(app.getPath('appData'), 'qiyin-music')
-    if (!fs.existsSync(newDir) && fs.existsSync(oldDir)) {
-      fs.cpSync(oldDir, newDir, { recursive: true })
+    const marker = path.join(newDir, '.migrated-from-qiyin')
+    const oldHasData = fs.existsSync(path.join(oldDir, 'settings.json')) || fs.existsSync(path.join(oldDir, 'library.json'))
+    const newHasData = fs.existsSync(path.join(newDir, 'library.json')) || fs.existsSync(path.join(newDir, 'syncSecrets.json'))
+    if (!fs.existsSync(marker) && oldHasData && !newHasData) {
+      fs.mkdirSync(newDir, { recursive: true })
+      fs.cpSync(oldDir, newDir, { recursive: true, force: true })
+      fs.writeFileSync(marker, new Date().toISOString())
     }
   } catch {
     // ignore

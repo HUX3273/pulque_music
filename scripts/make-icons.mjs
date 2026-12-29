@@ -77,7 +77,7 @@ async function roundedIcon(srcPath, size, round = false) {
 }
 
 async function adaptiveForeground(logoBuf, size) {
-  const target = Math.round(size * 0.61)
+  const target = Math.round(size * 0.43)
   const logo = await sharp(logoBuf).resize({ width: target, height: target, fit: 'inside' }).png().toBuffer()
   return sharp({ create: { width: size, height: size, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
     .composite([{ input: logo, gravity: 'center' }])
@@ -89,12 +89,12 @@ async function adaptiveBackground(srcPath, size) {
   return sharp(srcPath).resize(size, size).png().toBuffer()
 }
 
-// Windows / Electron icons
-await fs.promises.writeFile(path.join(out, 'icon.png'), await sharp(lightSource).resize(512, 512).png().toBuffer())
-await fs.promises.writeFile(path.join(out, 'icon-dark.png'), await sharp(darkSource).resize(512, 512).png().toBuffer())
+// Windows / Electron icons (rounded corners to match the desktop icon style)
+await fs.promises.writeFile(path.join(out, 'icon.png'), await roundedIcon(lightSource, 512, false))
+await fs.promises.writeFile(path.join(out, 'icon-dark.png'), await roundedIcon(darkSource, 512, false))
 const icoSizes = [16, 24, 32, 48, 64, 128, 256]
 for (const [name, src] of [['icon.ico', lightSource], ['icon-dark.ico', darkSource]]) {
-  const pngs = await Promise.all(icoSizes.map((size) => sharp(src).resize(size, size).png().toBuffer()))
+  const pngs = await Promise.all(icoSizes.map((size) => roundedIcon(src, size, false)))
   await fs.promises.writeFile(path.join(out, name), await pngToIco(pngs))
 }
 
