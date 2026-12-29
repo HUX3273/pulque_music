@@ -33,6 +33,7 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'showRightPanel',
   'autoResumeDownloads',
   'avatar',
+  'displayName',
   'aiLabEnabled',
   'aiBaseUrl',
   'aiModel'

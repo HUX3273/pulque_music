@@ -35,13 +35,14 @@ export function MobileMiniPlayer() {
       <div className="qq-mini-cover">
         <Cover src={currentTrack.pic} seed={currentTrack.name} className="qq-mini-cover-inner" />
         <svg className="qq-mini-ring" viewBox="0 0 100 100" aria-hidden="true">
-          <rect x="3" y="3" width="94" height="94" rx="20" fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="5" />
-          <rect
-            x="3"
-            y="3"
-            width="94"
-            height="94"
-            rx="20"
+          <path
+            d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
+            fill="none"
+            stroke="rgba(255,255,255,0.18)"
+            strokeWidth="5"
+          />
+          <path
+            d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
             fill="none"
             stroke="#1ed760"
             strokeWidth="5"

@@ -1367,7 +1367,7 @@ export class MusicApi {
         ...resolved,
         fallback: true,
         fallbackFrom: sourceName(track.source),
-        resolvedTrack: match
+        resolvedTrack: { ...match, pic: track.pic || match.pic, album: track.album || match.album }
       }
     } catch {
       return null
@@ -1396,11 +1396,15 @@ export class MusicApi {
     const force = Boolean(options.forceRefresh)
     let result: PlayUrlResult | null = null
     if (track.source === 'netease') {
-      result = await this.resolveNeteaseUrl(track, br, force)
-      const vipOnly = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
-      if (vipOnly || !result || result.trial || (br >= 740 && result.br < 740)) {
+      const id = track.url_id || track.id
+      const direct = br < 740 ? await this.neDirectUrl(id, br).catch(() => null) : null
+      if (direct && !direct.trial) {
+        result = this.toPlayUrl(direct, br, 'netease')
+        this.cache.set(`url:netease:${id}:${br}`, result, 8 * 60_000)
+      } else {
         const flac = await this.fallbackSearch(track, 'flac', br, force)
         if (flac) return flac
+        result = await this.resolveNeteaseUrl(track, br, force)
       }
       if (!result) result = await this.fallbackSearch(track, 'joox', br, force)
     } else if (track.source === 'joox') {

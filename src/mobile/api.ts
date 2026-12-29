@@ -991,9 +991,20 @@ export class MobileMusicApi {
   }
 
   private async neDirectUrl(id: string, brKbps: number): Promise<UrlCandidate | null> {
-    const data = await this.neGet(
-      `/api/song/enhance/player/url?id=${encodeURIComponent(id)}&ids=${encodeURIComponent(`[${id}]`)}&br=${brKbps * 1000}`
+    const res = await this.fetchWithRetry(
+      `${NETEASE_BASE}/api/song/enhance/player/url?id=${encodeURIComponent(id)}&ids=${encodeURIComponent(`[${id}]`)}&br=${brKbps * 1000}`,
+      {
+        headers: {
+          Referer: 'https://music.163.com/',
+          Origin: 'https://music.163.com',
+          Cookie: 'os=pc; appver=2.9.7'
+        },
+        timeout: 6000
+      },
+      1
     )
+    if (res.status >= 400) throw new Error(`网易云接口错误（HTTP ${res.status}）`)
+    const data = res.data
     const item = data?.data?.[0]
     if (!item?.url) return null
     return {
@@ -1150,7 +1161,12 @@ export class MobileMusicApi {
             ? await this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
             : await this.resolveFlacUrl(match, br, forceRefresh)
       if (!resolved) return null
-      return { ...resolved, fallback: true, fallbackFrom: sourceName(track.source), resolvedTrack: match }
+      return {
+        ...resolved,
+        fallback: true,
+        fallbackFrom: sourceName(track.source),
+        resolvedTrack: { ...match, pic: track.pic || match.pic, album: track.album || match.album }
+      }
     } catch {
       return null
     }
@@ -1173,11 +1189,15 @@ export class MobileMusicApi {
     }
     let result: PlayUrlResult | null = null
     if (track.source === 'netease') {
-      result = await this.resolveNeteaseUrl(track, br, forceRefresh)
-      const vipOnly = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
-      if (vipOnly || !result || result.trial || (br >= 740 && result.br < 740)) {
+      const id = track.url_id || track.id
+      const direct = br < 740 ? await this.neDirectUrl(id, br).catch(() => null) : null
+      if (direct && !direct.trial) {
+        result = this.toPlayUrl(direct, br, 'netease')
+        this.cache.set(`url:netease:${id}:${br}`, result, 8 * 60_000)
+      } else {
         const flac = await this.fallbackSearch(track, 'flac', br, forceRefresh)
         if (flac) return flac
+        result = await this.resolveNeteaseUrl(track, br, forceRefresh)
       }
       if (!result) result = await this.fallbackSearch(track, 'joox', br, forceRefresh)
     } else if (track.source === 'joox') {

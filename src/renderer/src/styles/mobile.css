@@ -4321,3 +4321,89 @@
 .mobile-shell .mobile-nav-item.ai-tab > span:last-child {
   margin-top: calc(var(--u) * 2);
 }
+
+/* Mobile compact capsule toast */
+.mobile-shell .toast-stack {
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  left: 0;
+  right: 0;
+  width: auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  pointer-events: none;
+}
+.mobile-shell .toast {
+  width: auto;
+  max-width: min(82vw, 340px);
+  padding: 6px 14px 6px 10px;
+  border-radius: 999px;
+  align-items: center;
+  gap: 6px;
+  background: rgba(24, 24, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px);
+  overflow: hidden;
+  animation: mobileToastIn 0.2s ease;
+}
+.mobile-shell .toast:not(:last-child) {
+  display: none;
+}
+.mobile-shell .toast-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: transparent;
+  flex-shrink: 0;
+}
+.mobile-shell .toast-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.mobile-shell .toast-success .toast-icon {
+  color: #1ed760;
+}
+.mobile-shell .toast-error .toast-icon {
+  color: #ff8a8a;
+}
+.mobile-shell .toast-warning .toast-icon {
+  color: #f6b545;
+}
+.mobile-shell .toast-info .toast-icon {
+  color: #8bbdff;
+}
+.mobile-shell .toast-body {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-shell .toast-title {
+  display: inline;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.mobile-shell .toast-message {
+  display: inline;
+  margin: 0 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-2);
+}
+.mobile-shell .toast-close,
+.mobile-shell .toast-progress {
+  display: none;
+}
+@keyframes mobileToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

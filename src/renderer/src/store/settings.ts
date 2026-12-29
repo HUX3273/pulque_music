@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reduceMotion: false,
   autoResumeDownloads: true,
   avatar: '',
+  displayName: '',
   aiLabEnabled: true,
   aiBaseUrl: 'https://opencode.ai/zen/v1',
   aiApiKey: 'public',

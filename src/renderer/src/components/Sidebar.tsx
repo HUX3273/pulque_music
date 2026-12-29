@@ -23,6 +23,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { activeDownloadCount, useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
+import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
 import { cn } from '@/lib/utils'
 import { Cover } from './Cover'
@@ -47,6 +48,8 @@ export function Sidebar() {
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen)
   const tasks = useDownloadsStore((s) => s.tasks)
   const syncStatus = useSyncStore((s) => s.status)
+  const avatar = useSettingsStore((s) => s.settings.avatar || '')
+  const displayName = useSettingsStore((s) => (s.settings.displayName || '').trim())
   const openLogin = useAppStore((s) => s.openLogin)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
@@ -253,11 +256,17 @@ export function Sidebar() {
         </button>
         <button type="button" className={cn('account-card', syncStatus?.configured && 'logged-in')} onClick={openLogin}>
           <div className="account-card-avatar">
-            {syncStatus?.configured ? (syncStatus.config.username || '云').slice(0, 1).toUpperCase() : <LogIn size={16} />}
+            {avatar && syncStatus?.configured ? (
+              <img src={avatar} alt="头像" />
+            ) : syncStatus?.configured ? (
+              (displayName || syncStatus.config.username || '云').slice(0, 1).toUpperCase()
+            ) : (
+              <LogIn size={16} />
+            )}
           </div>
           <div className="account-card-text">
             <div className="account-card-title">
-              {syncStatus?.configured ? `已登录 · ${syncStatus.config.username}` : '登录云账号'}
+              {syncStatus?.configured ? `已登录 · ${displayName || syncStatus.config.username}` : '登录云账号'}
             </div>
             <div className="account-card-sub">
               {syncStatus?.configured ? '云同步已开启 · 点击管理' : '跨设备同步歌单与设置'}

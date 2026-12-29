@@ -217,6 +217,7 @@ export interface Settings {
   reduceMotion: boolean;
   autoResumeDownloads: boolean;
   avatar?: string;
+  displayName?: string;
   aiLabEnabled?: boolean;
   aiBaseUrl?: string;
   aiApiKey?: string;

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  Camera,
   CheckCircle2,
   Cloud,
   CloudUpload,
@@ -17,10 +18,12 @@ import {
 import type { SyncConfigInput, SyncProvider } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSyncStore } from '@/store/sync'
+import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { SYNC_PROVIDERS, syncProviderLabel } from '@/lib/syncProviders'
 import { isMobileApp } from '@/lib/platform'
+import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { Modal } from './Modal'
 
 export function LoginModal() {
@@ -33,6 +36,10 @@ export function LoginModal() {
   const saveConfig = useSyncStore((s) => s.saveConfig)
   const syncNow = useSyncStore((s) => s.syncNow)
   const logout = useSyncStore((s) => s.logout)
+  const avatar = useSettingsStore((s) => s.settings.avatar || '')
+  const displayNameRaw = useSettingsStore((s) => s.settings.displayName || '')
+  const updateSettings = useSettingsStore((s) => s.update)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null)
 
   const mobile = isMobileApp()
   const [view, setView] = useState<'form' | 'account'>('form')
@@ -134,8 +141,19 @@ export function LoginModal() {
   }
 
   const configured = Boolean(status?.configured)
-  const accountName = status?.config.username || '云账号'
+  const displayName = displayNameRaw.trim()
+  const accountName = displayName || status?.config.username || '云账号'
   const initial = accountName.slice(0, 1).toUpperCase()
+
+  const handleAvatarFile = (file: File | undefined) => {
+    if (!file) return
+    fileToAvatarDataUrl(file)
+      .then((dataUrl) => {
+        updateSettings({ avatar: dataUrl })
+        toast.success('头像已更新', '会随云同步到其他设备')
+      })
+      .catch((err) => toast.error('头像处理失败', safeError(err)))
+  }
 
   return (
     <Modal
@@ -179,7 +197,20 @@ export function LoginModal() {
       {view === 'account' && configured ? (
         <div className="login-account">
           <div className="login-account-head">
-            <div className="login-avatar">{initial}</div>
+            <button type="button" className="login-avatar login-avatar-btn" onClick={() => avatarInputRef.current?.click()} title="更换头像">
+              {avatar ? <img src={avatar} alt="头像" /> : initial}
+              <span className="login-avatar-cam"><Camera size={12} /></span>
+            </button>
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/*"
+              className="login-avatar-input"
+              onChange={(e) => {
+                handleAvatarFile(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
             <div className="login-account-text">
               <div className="login-account-name">{accountName}</div>
               <div className="login-account-sub">
@@ -191,6 +222,15 @@ export function LoginModal() {
               <CheckCircle2 size={14} />
               云同步已开启
             </span>
+          </div>
+          <div className="login-name-row">
+            <span>自定义用户名</span>
+            <input
+              value={displayNameRaw}
+              onChange={(e) => updateSettings({ displayName: e.target.value.slice(0, 24) })}
+              placeholder={status?.config.username || '例如：小谱'}
+              maxLength={24}
+            />
           </div>
           <div className="login-info-grid">
             <div className="login-info-row">

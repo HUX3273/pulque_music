@@ -8,8 +8,10 @@ import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
+import { safeError } from '@/lib/utils'
 import { Modal } from '@/components/Modal'
 import { MobileUpdateModal } from '@/components/MobileUpdateModal'
+import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { QqBag, QqCamera, QqChevronRight, QqDownloadCircle, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 
 export function MobileLibraryPage() {
@@ -24,6 +26,7 @@ export function MobileLibraryPage() {
   const tasks = useDownloadsStore((s) => s.tasks)
   const status = useSyncStore((s) => s.status)
   const avatar = useSettingsStore((s) => s.settings.avatar || '')
+  const displayName = useSettingsStore((s) => (s.settings.displayName || '').trim())
   const updateSettings = useSettingsStore((s) => s.update)
   const playAll = usePlayerStore((s) => s.playAll)
   const [createOpen, setCreateOpen] = useState(false)
@@ -57,7 +60,8 @@ export function MobileLibraryPage() {
   const activeDownloads = activeDownloadCount(tasks)
   const completed = tasks.filter((t) => t.status === 'completed').length
   const username = status?.config.username || ''
-  const initial = username ? username.slice(0, 1).toUpperCase() : ''
+  const shownName = displayName || username
+  const initial = shownName ? shownName.slice(0, 1).toUpperCase() : ''
   const totalPlays = history.reduce((sum, h) => sum + (h.playCount || 1), 0)
   const todayStart = new Date()
   todayStart.setHours(0, 0, 0, 0)
@@ -346,37 +350,12 @@ export function MobileLibraryPage() {
 
   const handleAvatarFile = (file: File | undefined) => {
     if (!file) return
-    if (!file.type.startsWith('image/')) {
-      toast.error('头像格式不支持', '请选择图片文件')
-      return
-    }
-    const reader = new FileReader()
-    reader.onload = () => {
-      const img = new Image()
-      img.onload = () => {
-        try {
-          const size = 256
-          const canvas = document.createElement('canvas')
-          canvas.width = size
-          canvas.height = size
-          const ctx = canvas.getContext('2d')
-          if (!ctx) return
-          const side = Math.min(img.width, img.height)
-          const sx = (img.width - side) / 2
-          const sy = (img.height - side) / 2
-          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size)
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.86)
-          updateSettings({ avatar: dataUrl })
-          toast.success('头像已更新', '会随云同步到其他设备')
-        } catch {
-          toast.error('头像处理失败')
-        }
-      }
-      img.onerror = () => toast.error('头像读取失败')
-      img.src = String(reader.result || '')
-    }
-    reader.onerror = () => toast.error('头像读取失败')
-    reader.readAsDataURL(file)
+    fileToAvatarDataUrl(file)
+      .then((dataUrl) => {
+        updateSettings({ avatar: dataUrl })
+        toast.success('头像已更新', '会随云同步到其他设备')
+      })
+      .catch((err) => toast.error('头像处理失败', safeError(err)))
   }
 
   return (
@@ -400,7 +379,7 @@ export function MobileLibraryPage() {
           <div className="qq-profile-main" onClick={openLogin}>
             <div className="qq-profile-info">
               <div className="qq-profile-name">
-                {status?.configured ? username : '登录云账号'}
+                {status?.configured ? shownName : displayName || '登录云账号'}
                 {status?.configured && <span className="qq-verify">♪</span>}
               </div>
               <div className="qq-profile-badges">

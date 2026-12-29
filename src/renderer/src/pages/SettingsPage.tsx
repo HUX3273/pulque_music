@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   Cloud,
@@ -37,6 +37,7 @@ import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { isMobileApp } from '@/lib/platform'
 import { Logo } from '@/components/Logo'
 import { SYNC_PROVIDERS } from '@/lib/syncProviders'
+import { fileToAvatarDataUrl } from '@/lib/avatar'
 
 function Toggle({
   checked,
@@ -111,6 +112,7 @@ export function SettingsPage() {
   const settings = useSettingsStore((s) => s.settings)
   const update = useSettingsStore((s) => s.update)
   const reset = useSettingsStore((s) => s.reset)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
   const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
   const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
@@ -691,6 +693,55 @@ export function SettingsPage() {
                   {syncStatus?.hasPassphrase ? ' · 同步密码已安全保存' : ' · 未设置同步密码'}
                 </div>
               </div>
+            </div>
+
+            <div className="sync-avatar-row">
+              <div className="sync-avatar-preview">
+                {settings.avatar ? <img src={settings.avatar} alt="头像" /> : (syncStatus?.config.username || '谱').slice(0, 1).toUpperCase()}
+              </div>
+              <div className="sync-avatar-text">
+                <strong>账号头像</strong>
+                <span>登录后上传图片，自动居中裁剪为 256×256 JPEG，并随云同步到手机与电脑</span>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => avatarInputRef.current?.click()}>
+                上传头像
+              </button>
+              {settings.avatar && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => update({ avatar: '' })}>
+                  移除
+                </button>
+              )}
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/*"
+                className="sync-avatar-input"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!file) return
+                  fileToAvatarDataUrl(file)
+                    .then((dataUrl) => {
+                      update({ avatar: dataUrl })
+                      toast.success('头像已更新', '会随云同步到其他设备')
+                    })
+                    .catch((err) => toast.error('头像处理失败', safeError(err)))
+                }}
+              />
+            </div>
+
+            <div className="sync-name-row">
+              <div className="sync-name-text">
+                <strong>自定义用户名</strong>
+                <span>显示在侧边栏、登录账号与我的页面，留空则显示云账号名，并随云同步到其他设备</span>
+              </div>
+              <input
+                className="sync-name-input"
+                value={settings.displayName || ''}
+                onChange={(e) => update({ displayName: e.target.value.slice(0, 24) })}
+                placeholder={syncStatus?.config.username || '例如：小谱'}
+                maxLength={24}
+              />
             </div>
 
             <div className="sync-provider-grid">
