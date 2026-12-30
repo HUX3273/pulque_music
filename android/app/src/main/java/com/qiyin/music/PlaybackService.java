@@ -782,6 +782,11 @@ public class PlaybackService extends Service {
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_TRANSPORT)
+                // 桌面歌词开关放在动作列表首位（展开通知栏后位于左下角），图标与应用内 QQ 歌词按钮一致
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_stat_lyrics),
+                        lyricState.visible ? "关闭桌面歌词" : "开启桌面歌词",
+                        servicePendingIntent(ACTION_LYRIC, 17)).build())
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(this, android.R.drawable.ic_media_previous), "上一首",
                         servicePendingIntent(ACTION_PREV, 11)).build())
@@ -798,13 +803,10 @@ public class PlaybackService extends Service {
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(this, R.drawable.ic_stat_queue), "播放队列",
                         servicePendingIntent(ACTION_QUEUE, 16)).build())
-                .addAction(new Notification.Action.Builder(
-                        Icon.createWithResource(this, R.drawable.ic_stat_lyrics),
-                        lyricState.visible ? "关闭桌面歌词" : "桌面歌词",
-                        servicePendingIntent(ACTION_LYRIC, 17)).build())
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(mediaSession.getSessionToken())
-                        .setShowActionsInCompactView(0, 1, 2));
+                        // 折叠态仍保持标准的 上一首 / 播放暂停 / 下一首 三键
+                        .setShowActionsInCompactView(1, 2, 3));
         if (coverBitmap != null) {
             builder.setLargeIcon(coverBitmap);
         }

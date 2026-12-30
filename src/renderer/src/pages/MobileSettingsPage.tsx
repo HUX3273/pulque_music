@@ -418,30 +418,6 @@ export function MobileSettingsPage() {
           }
         />
         <SetRow
-          title="背景透明度"
-          sub="毛玻璃背景的可见程度"
-          right={
-            <>
-              <span className="qq-set-value">{Math.round((Number(settings.desktopLyricOpacity) || 0.92) * 100)}%</span>
-              <QqChevronRight size={22} />
-            </>
-          }
-          onClick={() =>
-            setPicker({
-              title: '背景透明度',
-              subtitle: '调节悬浮歌词毛玻璃底色深浅',
-              value: String(Number(settings.desktopLyricOpacity) || 0.92),
-              options: [
-                { value: '0.6', label: '半透明', desc: '更轻量，减少遮挡' },
-                { value: '0.75', label: '通透', desc: '兼顾清晰与背景可见' },
-                { value: '0.88', label: '标准', desc: '默认观感' },
-                { value: '0.96', label: '不透明', desc: '文字对比度最高' }
-              ],
-              onPick: (value) => update({ desktopLyricOpacity: Math.max(0.45, Math.min(1, Number(value) || 0.92)) })
-            })
-          }
-        />
-        <SetRow
           title="显示翻译"
           sub="在悬浮歌词中显示当前行的双语翻译"
           right={<Switch checked={settings.desktopLyricShowTranslation !== false} onChange={(v) => update({ desktopLyricShowTranslation: v })} />}

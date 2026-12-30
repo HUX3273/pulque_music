@@ -30,7 +30,8 @@ import android.widget.TextView;
 
 /**
  * Android 悬浮桌面歌词窗口：
- * - 深色毛玻璃质感圆角卡片 + 逐字卡拉 OK 高亮 + 翻译 + 下一句
+ * - 无底色、无边框的纯文字悬浮：逐字卡拉 OK 高亮 + 翻译 + 下一句（文字自带柔和阴影）
+ * - 窗口宽度随歌词收缩，透明区域不会遮挡或拦截其他应用的点击
  * - 点击展开/自动收起工具栏（上一首/播放暂停/下一首/翻译/字号/锁定/关闭）
  * - 拖拽跟手、边缘吸附、位置记忆、弹簧入场/退场、锁定时点击穿透
  */
@@ -211,13 +212,14 @@ public class DesktopLyricOverlay {
                 : WindowManager.LayoutParams.TYPE_PHONE;
         windowParams.format = PixelFormat.TRANSLUCENT;
         windowParams.gravity = Gravity.TOP | Gravity.START;
-        windowParams.width = Math.max(dp(220), screenWidth - dp(24));
+        // 只包住歌词文字本身：透明区域不占屏幕、不拦截其他应用的触摸
+        windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
         windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
         windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
         int defaultY = (int) (screenHeight * 0.66f);
-        windowParams.x = savedX >= 0 ? clamp(savedX, 0, Math.max(0, screenWidth - windowParams.width)) : dp(12);
+        windowParams.x = savedX >= 0 ? clamp(savedX, 0, Math.max(0, screenWidth - dp(260))) : dp(12);
         windowParams.y = savedY >= 0 ? clamp(savedY, dp(36), Math.max(dp(36), screenHeight - dp(160))) : defaultY;
         applyLockFlags();
         root.setAlpha(0f);
@@ -311,29 +313,27 @@ public class DesktopLyricOverlay {
         windowWidth();
         root = new FrameLayout(context);
         root.setPadding(dp(2), dp(2), dp(2), dp(2));
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{blendAlpha(0xF2141924, opacity), blendAlpha(0xEA080B11, opacity)});
-        bg.setCornerRadius(dp(22));
-        bg.setStroke(dp(1), 0x2EFFFFFF);
-        root.setBackground(bg);
-        root.setElevation(dp(16));
+        // 纯文字悬浮：去掉灰色毛玻璃底色、描边外框与投影，只保留带阴影的文字
+        root.setBackground(null);
+        root.setElevation(0f);
         root.setClipToPadding(false);
 
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(14), dp(6), dp(14), dp(10));
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        column.setPadding(dp(10), dp(6), dp(10), dp(8));
 
         toolbar = new LinearLayout(context);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        // 控制栏只在用户点按歌词时临时展开，用轻量半透明底保证图标在任意壁纸上可见
         GradientDrawable tbBg = new GradientDrawable();
-        tbBg.setColor(0x52000000);
+        tbBg.setColor(0x66000000);
         tbBg.setCornerRadius(dp(16));
         toolbar.setBackground(tbBg);
         toolbar.setPadding(dp(4), 0, dp(4), 0);
         toolbar.setAlpha(0f);
-        toolbar.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        toolbar.setLayoutParams(new LinearLayout.LayoutParams(dp(272), 0));
         toolbar.setClipToPadding(false);
 
         toolbar.addView(makeToolbarIcon(R.drawable.ic_dl_font_dec, "缩小字号", new View.OnClickListener() {
@@ -407,11 +407,12 @@ public class DesktopLyricOverlay {
         FrameLayout contentWrap = new FrameLayout(context);
         LinearLayout lines = new LinearLayout(context);
         lines.setOrientation(LinearLayout.VERTICAL);
+        lines.setGravity(Gravity.CENTER_HORIZONTAL);
         lines.setPadding(dp(8), dp(2), dp(8), dp(2));
 
         currentView = new KaraokeTextView(context);
         currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
-        lines.addView(currentView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        lines.addView(currentView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         translationView = new TextView(context);
         translationView.setMaxLines(1);
@@ -421,7 +422,7 @@ public class DesktopLyricOverlay {
         translationView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         translationView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         translationView.setPadding(0, dp(1), 0, 0);
-        LinearLayout.LayoutParams transLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams transLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lines.addView(translationView, transLp);
 
         nextView = new TextView(context);
@@ -432,11 +433,11 @@ public class DesktopLyricOverlay {
         nextView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         nextView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         nextView.setPadding(0, dp(2), 0, 0);
-        lines.addView(nextView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        lines.addView(nextView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         contentWrap.addView(lines);
-        column.addView(contentWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(contentWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
@@ -463,10 +464,10 @@ public class DesktopLyricOverlay {
                             dragging = true;
                             hideToolbar();
                             root.animate().scaleX(1.018f).scaleY(1.018f).setDuration(140).start();
-                            root.setElevation(dp(26));
                         }
                         if (dragging) {
-                            int maxX = Math.max(0, screenWidth - windowParams.width);
+                            int dragWidth = root.getWidth() > 0 ? root.getWidth() : windowParams.width;
+                            int maxX = Math.max(0, screenWidth - dragWidth);
                             windowParams.x = clamp(startX + (int) dx, 0, maxX);
                             windowParams.y = clamp(startY + (int) dy, dp(24), Math.max(dp(24), screenHeight - dp(120)));
                             try {
@@ -479,7 +480,6 @@ public class DesktopLyricOverlay {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL: {
                         root.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(new OvershootInterpolator(1.4f)).start();
-                        root.setElevation(dp(16));
                         if (dragging) {
                             snapToEdge();
                             host.hostOnPositionChanged(windowParams.x, windowParams.y);
@@ -496,9 +496,10 @@ public class DesktopLyricOverlay {
 
     private void snapToEdge() {
         if (root == null || windowParams == null) return;
-        int maxX = Math.max(0, screenWidth - windowParams.width);
+        int snapWidth = root.getWidth() > 0 ? root.getWidth() : dp(260);
+        int maxX = Math.max(0, screenWidth - snapWidth);
         int margin = dp(8);
-        int targetX = windowParams.x + windowParams.width / 2 < screenWidth / 2 ? margin : Math.max(0, maxX - margin);
+        int targetX = windowParams.x + snapWidth / 2 < screenWidth / 2 ? margin : Math.max(0, maxX - margin);
         ValueAnimator animator = ValueAnimator.ofInt(windowParams.x, targetX);
         animator.setDuration(240);
         animator.setInterpolator(new DecelerateInterpolator(1.6f));
@@ -668,12 +669,7 @@ public class DesktopLyricOverlay {
 
     private void applyColorsAndSize() {
         if (root == null) return;
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{blendAlpha(0xF2141924, opacity), blendAlpha(0xEA080B11, opacity)});
-        bg.setCornerRadius(dp(22));
-        bg.setStroke(dp(1), 0x2EFFFFFF);
-        root.setBackground(bg);
+        // 纯文字模式不绘制任何底色/描边，避免遮挡下方其他应用内容
         if (currentView != null) {
             currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
             currentView.setProgressColor(highlightColor);
