@@ -9,6 +9,7 @@ import type {
   ArtistDetail,
   CommentItem,
   CommentsResult,
+  CoverCandidate,
   DownloadQuality,
   HomeData,
   LyricResult,
@@ -36,7 +37,7 @@ import {
   type FlacUrlData
 } from '@shared/flac'
 import { toSimplified } from '@shared/tradSimp'
-import { coverQualityScore, pickCoverFromCandidates, upgradeNeteaseCover } from '@shared/cover'
+import { coverQualityScore, describeCoverResolution, isSameSongForCover, pickCoverFromCandidates, upgradeMusicSourceCover, upgradeNeteaseCover } from '@shared/cover'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -1534,6 +1535,111 @@ export class MusicApi {
   }
 
   /** 多源高质量封面（显示与下载共用）：自身封面 + 网易云/无损/Joox 同曲检索按画质打分取最优 */
+  /**
+   * 手动换封面：返回当前音源原图 + 其他音源（网易云/无损/JOOX）同曲可选封面。
+   */
+  async coverCandidates(track: Track, size = 1000): Promise<CoverCandidate[]> {
+    const result: CoverCandidate[] = []
+    const push = (
+      raw: string | null | undefined,
+      source: string,
+      sourceLabel: string,
+      base: number,
+      upgrade: boolean
+    ) => {
+      let u = toHttps(raw)
+      if (!u) return
+      if (!/^https?:\/\//i.test(u) && !u.startsWith('data:')) return
+      if (upgrade && u.includes('126.net')) u = upgradeNeteaseCover(u, size)
+      if (result.some((c) => c.url === u)) return
+      const score = coverQualityScore(u, base)
+      if (score < 0) return
+      const resolution = describeCoverResolution(u)
+      result.push({ url: u, source, sourceLabel, score, ...(resolution ? { resolution } : {}) })
+    }
+    push(
+      track.pic,
+      'current',
+      '当前音源',
+      track.source === 'netease' ? 96 : track.source === 'joox' ? 66 : track.source === 'flac' ? 58 : 50,
+      false
+    )
+    const query = `${track.name || ''} ${(track.artist || [])[0] || ''}`.trim()
+    if (!query) {
+      result.sort((a, b) => b.score - a.score)
+      return result
+    }
+    const key = `covercands:v2:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${size}`
+    const others = await this.cached(key, 12 * 60 * 60_000, async () => {
+      const list: CoverCandidate[] = []
+      const add = (u: string, source: string, sourceLabel: string, score: number) => {
+        if (list.some((c) => c.url === u)) return
+        const resolution = describeCoverResolution(u)
+        list.push({ url: u, source, sourceLabel, score, ...(resolution ? { resolution } : {}) })
+      }
+      const collect = (
+        items: Track[],
+        source: string,
+        sourceLabel: string,
+        base: number,
+        upgrade: boolean,
+        max: number
+      ) => {
+        const scored: { url: string; score: number }[] = []
+        for (const c of items) {
+          if (!c.pic || !isSameSongForCover(track, c)) continue
+          let u = toHttps(c.pic)
+          if (!u || (!/^https?:\/\//i.test(u) && !u.startsWith('data:'))) continue
+          if (upgrade) u = upgradeMusicSourceCover(u, size)
+          const score = coverQualityScore(u, base)
+          if (score < 0) continue
+          if (!scored.some((x) => x.url === u)) scored.push({ url: u, score })
+        }
+        scored.sort((a, b) => b.score - a.score)
+        for (const item of scored.slice(0, max)) add(item.url, source, sourceLabel, item.score)
+      }
+      const collectMusicFree = (items: Track[], max: number) => {
+        const scored: { url: string; score: number; label: string }[] = []
+        for (const c of items) {
+          if (!c.pic || !isSameSongForCover(track, c)) continue
+          const u = upgradeMusicSourceCover(toHttps(c.pic), size)
+          if (!u || !/^https?:\/\//i.test(u)) continue
+          const score = coverQualityScore(u, 56)
+          if (score < 0) continue
+          if (!scored.some((x) => x.url === u)) {
+            scored.push({ url: u, score, label: c.mfPlatform || 'MusicFree' })
+          }
+        }
+        scored.sort((a, b) => b.score - a.score)
+        for (const item of scored.slice(0, max)) add(item.url, 'musicfree', item.label, item.score)
+      }
+      const empty = (source: ApiSource): SearchResult => ({ items: [] as Track[], hasMore: false, source })
+      const neP = withTimeout(this.searchNetease(query, 1, 10).catch(() => empty('netease')), 4200, empty('netease'))
+      const flP = this.isSourceEnabled('flac')
+        ? withTimeout(this.searchFlac(query, 1, 10).catch(() => empty('flac')), 3800, empty('flac'))
+        : Promise.resolve(empty('flac'))
+      const jxP = this.isSourceEnabled('joox')
+        ? withTimeout(this.searchJoox(query, 1, 10).catch(() => empty('joox')), 4200, empty('joox'))
+        : Promise.resolve(empty('joox'))
+      const mfP = this.isSourceEnabled('musicfree')
+        ? withTimeout(this.musicFree.search(query, 24).catch(() => [] as Track[]), 9000, [] as Track[])
+        : Promise.resolve([] as Track[])
+      const [ne, fl, jx, mf] = await Promise.all([neP, flP, jxP, mfP])
+      collect(ne.items, 'netease', '网易云音乐', 100, true, 2)
+      collect(fl.items, 'flac', '无损音乐', 62, true, 2)
+      collect(jx.items, 'joox', 'JOOX', 74, true, 2)
+      collectMusicFree(mf, 6)
+      list.sort((a, b) => b.score - a.score)
+      return list
+    })
+    for (const c of Array.isArray(others) ? others : []) {
+      if (!c?.url || result.some((x) => x.url === c.url)) continue
+      result.push(c)
+    }
+    result.sort((a, b) => b.score - a.score)
+    return result
+  }
+
   async bestCover(track: Track, size = 1000): Promise<string | null> {
     if (track.pic && (track.pic.startsWith('pulque://') || track.pic.startsWith('qiyin://'))) return track.pic
     if (track.source === 'local' && !track.name) return track.pic || null

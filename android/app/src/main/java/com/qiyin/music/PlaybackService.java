@@ -16,10 +16,12 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import androidx.annotation.Nullable;
@@ -64,11 +66,58 @@ public class PlaybackService extends Service {
     private Bitmap coverBitmap;
     private BroadcastReceiver noisyReceiver;
     private OkHttpClient httpClient;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    /**
+     * 锁屏/切到后台时保持 CPU 与 Wi-Fi 不休眠，避免 WebView 的 HTML5 音频被系统挂起
+     * （表现为一黑屏就断、一亮屏又续播）。暂停/停止时立即释放，避免额外耗电。
+     */
+    private void setSustainedPlayback(boolean active) {
+        try {
+            if (wakeLock != null) {
+                if (active) {
+                    if (!wakeLock.isHeld()) wakeLock.acquire();
+                } else if (wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (wifiLock != null) {
+                if (active) {
+                    if (!wifiLock.isHeld()) wifiLock.acquire();
+                } else if (wifiLock.isHeld()) {
+                    wifiLock.release();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
         createChannel();
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PulqueMusic:Playback");
+                wakeLock.setReferenceCounted(false);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                @SuppressWarnings("deprecation")
+                int mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "PulqueMusic:Streaming");
+                wifiLock.setReferenceCounted(false);
+            }
+        } catch (Exception ignored) {
+        }
         httpClient = new OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
@@ -277,6 +326,7 @@ public class PlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             playing = false;
             isPlaying = false;
+            setSustainedPlayback(false);
             if (mediaSession != null) mediaSession.setActive(false);
             stopForeground(true);
             stopSelf();
@@ -287,6 +337,7 @@ public class PlaybackService extends Service {
             baseTimeMs = SystemClock.elapsedRealtime();
             isPlaying = intent.getBooleanExtra("isPlaying", isPlaying);
             playing = isPlaying;
+            setSustainedPlayback(isPlaying);
             updateSession();
             return START_STICKY;
         }
@@ -304,10 +355,12 @@ public class PlaybackService extends Service {
             basePositionMs = Math.max(0, intent.getLongExtra("position", 0));
             baseTimeMs = SystemClock.elapsedRealtime();
             playing = isPlaying;
+            setSustainedPlayback(isPlaying);
         } else if (ACTION_PLAY.equals(action)) {
             isPlaying = true;
             baseTimeMs = SystemClock.elapsedRealtime();
             playing = true;
+            setSustainedPlayback(true);
             updateSession();
             startForeground(NOTIFICATION_ID, buildNotification());
             sendAction("play");
@@ -316,6 +369,7 @@ public class PlaybackService extends Service {
             basePositionMs = currentPosition();
             isPlaying = false;
             playing = false;
+            setSustainedPlayback(false);
             updateSession();
             startForeground(NOTIFICATION_ID, buildNotification());
             sendAction("pause");
@@ -349,6 +403,7 @@ public class PlaybackService extends Service {
     @Override
     public void onDestroy() {
         playing = false;
+        setSustainedPlayback(false);
         if (noisyReceiver != null) {
             try {
                 unregisterReceiver(noisyReceiver);

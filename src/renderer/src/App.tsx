@@ -201,7 +201,9 @@ export default function App() {
         state.playlists !== prev.playlists ||
         state.history !== prev.history ||
         state.searchHistory !== prev.searchHistory ||
-        state.syncMeta !== prev.syncMeta
+        state.syncMeta !== prev.syncMeta ||
+        state.coverOverrides !== prev.coverOverrides ||
+        state.sourceOverrides !== prev.sourceOverrides
       ) {
         useSyncStore.getState().scheduleAutoSync()
       }

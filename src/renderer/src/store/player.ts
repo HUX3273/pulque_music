@@ -9,6 +9,9 @@ import { toast } from './toast'
 
 export type RightTab = 'lyrics' | 'queue' | 'info'
 
+// 锁屏/切后台时被系统挂起而中断的播放：保持“播放中”状态，回到前台后自动续播
+let backgroundInterrupted = false
+
 interface PlayerState {
   hydrated: boolean
   queue: Track[]
@@ -666,6 +669,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       i === index || (t.source === prev.source && t.id === prev.id) ? track : t
     )
     useLibraryStore.getState().replaceTrack(prev, track)
+    // 手动换源也作为云数据记录：其他端同步后同一首歌自动沿用用户选定的音源
+    useLibraryStore.getState().setSourceOverride(prev, track)
     const isCurrent = s.currentIndex === index
     usePlayerStore.setState({
       queue,
@@ -834,14 +839,19 @@ audioEngine.onWaiting = () => {
   if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isBuffering: true })
 }
 audioEngine.onPlaying = () => {
+  backgroundInterrupted = false
   usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
 }
-audioEngine.onPause = () => {
+audioEngine.onPause = (unexpected) => {
   const s = usePlayerStore.getState()
-  if (!s.isLoading) {
-    usePlayerStore.setState({ isPlaying: false })
-    persistPlayer()
+  if (s.isLoading) return
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  if (unexpected && hidden && s.isPlaying) {
+    backgroundInterrupted = true
+    return
   }
+  usePlayerStore.setState({ isPlaying: false })
+  persistPlayer()
 }
 audioEngine.onCanPlay = () => {
   usePlayerStore.setState({ isBuffering: false })
@@ -854,4 +864,21 @@ if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
     if (usePlayerStore.getState().hydrated) persistPlayer(true)
   })
+}
+
+if (typeof document !== 'undefined') {
+  const resumeAfterBackground = () => {
+    if (document.visibilityState !== 'visible' || !backgroundInterrupted) return
+    backgroundInterrupted = false
+    const s = usePlayerStore.getState()
+    if (!s.isPlaying || !s.currentTrack) return
+    if (audioEngine.audio.paused) {
+      audioEngine.play().catch(() => {
+        backgroundInterrupted = true
+      })
+    }
+  }
+  document.addEventListener('visibilitychange', resumeAfterBackground)
+  window.addEventListener('focus', resumeAfterBackground)
+  window.addEventListener('resume', resumeAfterBackground)
 }

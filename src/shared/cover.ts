@@ -82,6 +82,30 @@ export function pickCoverFromCandidates(
   return best
 }
 
+/** 跨端同步/手动覆盖用的歌曲身份键：只跟歌名+首位歌手有关，换音源后依然指向同一首歌 */
+export function songIdentityKey(track: Pick<Track, 'name' | 'artist'> | null | undefined): string {
+  if (!track) return ''
+  const name = normName(track.name)
+  const artist = normName((track.artist || [])[0] || '')
+  if (!name && !artist) return ''
+  return `${name}|${artist}`
+}
+
+/** 从封面 URL 粗略推断分辨率文案，仅用于手动换封面面板展示 */
+export function describeCoverResolution(url: string | null | undefined): string {
+  if (!url) return ''
+  const m = String(url).match(/param=(\d+)y(\d+)/i)
+  if (m) {
+    const n = Math.min(Number(m[1]), Number(m[2]))
+    if (n > 0) return `${n}×${n}`
+  }
+  const size = String(url).match(/(?:^|[\/_\-=R])(\d{3,4})x\1(?:[\/_\-.?&]|M|$)/i)
+  if (size) return `${size[1]}×${size[1]}`
+  if (/(1000|1200|1400|2000|3000)/.test(String(url))) return '高清原图'
+  if (/\.(png|webp)(\?|$)/i.test(String(url))) return '高清原图'
+  return ''
+}
+
 /** 网易云封面 URL 升采样到指定尺寸（不改动非网易云 URL） */
 export function upgradeNeteaseCover(url: string, size = 1000): string {
   try {
@@ -94,4 +118,21 @@ export function upgradeNeteaseCover(url: string, size = 1000): string {
     // ignore
   }
   return url
+}
+
+/** 其他音源封面升采样：QQ 音乐 / 酷我 / 酷狗常见缩略图地址换成更大尺寸（失败时保持原地址） */
+export function upgradeMusicSourceCover(url: string | null | undefined, size = 1000): string {
+  const raw = String(url || '')
+  if (!raw) return ''
+  if (raw.includes('126.net')) return upgradeNeteaseCover(raw, size)
+  let out = raw
+  if (/(?:gtimg\.cn|y\.qq\.com)/i.test(out)) {
+    const px = Math.min(Math.max(size || 800, 500), 800)
+    out = out.replace(/([TR]\d+R)\d+x\d+(M000)/i, `$1${px}x${px}$2`)
+  } else if (/kuwo\.cn/i.test(out)) {
+    out = out.replace(/\/albumcover\/(?:120|240|300|400)\//i, '/albumcover/500/')
+  } else if (/kugou\.com/i.test(out)) {
+    out = out.replace(/\/(?:120|240)\//, '/480/')
+  }
+  return out
 }

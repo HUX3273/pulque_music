@@ -27,6 +27,7 @@ export class AudioEngine {
   private loadToken = 0
   private loading = false
   private hasSrc = false
+  private intentionalPauseUntil = 0
 
   onTime?: (seconds: number) => void
   onDuration?: (seconds: number) => void
@@ -34,7 +35,7 @@ export class AudioEngine {
   onError?: (message: string) => void
   onWaiting?: () => void
   onPlaying?: () => void
-  onPause?: () => void
+  onPause?: (unexpected?: boolean) => void
   onCanPlay?: () => void
   onProgress?: (buffered: number, duration: number) => void
 
@@ -64,7 +65,9 @@ export class AudioEngine {
       this.onPlaying?.()
     })
     a.addEventListener('pause', () => {
-      if (!this.loading) this.onPause?.()
+      const unexpected = Date.now() > this.intentionalPauseUntil
+      this.intentionalPauseUntil = 0
+      if (!this.loading) this.onPause?.(unexpected)
     })
     a.addEventListener('canplay', () => this.onCanPlay?.())
     a.addEventListener('error', () => {
@@ -123,6 +126,7 @@ export class AudioEngine {
     this.hasSrc = true
     const a = this.audio
     try {
+      this.intentionalPauseUntil = Date.now() + 1500
       a.pause()
       a.removeAttribute('src')
       a.load()
@@ -191,6 +195,7 @@ export class AudioEngine {
   }
 
   pause(): void {
+    this.intentionalPauseUntil = Date.now() + 1500
     this.audio.pause()
   }
 
@@ -221,6 +226,7 @@ export class AudioEngine {
     this.loading = false
     this.hasSrc = false
     try {
+      this.intentionalPauseUntil = Date.now() + 1500
       this.audio.pause()
       this.audio.removeAttribute('src')
       this.audio.load()

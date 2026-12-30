@@ -146,6 +146,29 @@ export interface LyricOverride {
   updatedAt: number;
 }
 
+/** 多源封面检索候选（手动更换歌曲封面用） */
+export interface CoverCandidate {
+  url: string;
+  /** current = 当前音源自带图片；其余为音源标识 */
+  source: string;
+  sourceLabel: string;
+  score: number;
+  resolution?: string;
+}
+
+/** 用户手动为某首歌指定的封面；url 为空字符串表示恢复音源默认封面（同时作为删除墓碑跨端同步） */
+export interface CoverOverride {
+  url: string;
+  sourceLabel?: string;
+  updatedAt: number;
+}
+
+/** 用户手动为某首歌指定的播放音源；跨端同步后其他设备也优先使用该音源 */
+export interface SourceOverride {
+  track: Track;
+  updatedAt: number;
+}
+
 export interface HomeData {
   recommended: OnlinePlaylist[];
   hotPlaylists: OnlinePlaylist[];
@@ -323,6 +346,10 @@ export interface LibraryData {
   lastScanAt?: number;
   syncMeta?: SyncMeta;
   lyricOverrides?: Record<string, LyricOverride>;
+  /** 手动指定的歌曲封面（键 = songIdentityKey，跨端同步） */
+  coverOverrides?: Record<string, CoverOverride>;
+  /** 手动指定的播放音源（键 = songIdentityKey，跨端同步） */
+  sourceOverrides?: Record<string, SourceOverride>;
 }
 
 export interface PlayerPersist {
@@ -438,6 +465,8 @@ export interface SyncData {
   searchHistory: string[];
   settings: Partial<Settings>;
   lyricOverrides?: Record<string, LyricOverride>;
+  coverOverrides?: Record<string, CoverOverride>;
+  sourceOverrides?: Record<string, SourceOverride>;
 }
 
 export interface SyncPayload {

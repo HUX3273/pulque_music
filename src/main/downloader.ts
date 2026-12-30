@@ -552,9 +552,9 @@ export class DownloadManager extends EventEmitter {
     let lyric = ''
     try {
       if (settings.embedCover) {
-        // 多源检索最高画质封面；失败再退回单源 getPic
-        let picUrl = await this.api.bestCover(task.track, 1000).catch(() => null)
-        if (!picUrl) picUrl = await this.api.getPic(task.track, 500)
+        // 默认直接使用音源自带图片；只有音源没有封面时才回退单源接口，不再自动多源换优
+        let picUrl = task.track.pic || null
+        if (!picUrl) picUrl = await this.api.getPic(task.track, 500).catch(() => null)
         if (picUrl) {
           const buffer = await downloadBuffer(picUrl)
           cover = { buffer, mime: detectImageMime(buffer) }

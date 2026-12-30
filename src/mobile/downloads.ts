@@ -246,8 +246,8 @@ async function completeWithTags(task: MobileTask): Promise<void> {
     const track = task.resolvedTrack || task.track
     let coverUrl = ''
     if (wantCover) {
-      // 多源检索最高画质封面；失败再退回单源 pic
-      coverUrl = (await withTimeout(mobileApi.bestCover(track, 1000).catch(() => null), 6500, null)) || ''
+      // 默认直接使用音源自带图片；只有音源没有封面时才回退单源 pic 接口，不再自动多源换优
+      coverUrl = track.pic || ''
       if (!coverUrl) {
         coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
       }

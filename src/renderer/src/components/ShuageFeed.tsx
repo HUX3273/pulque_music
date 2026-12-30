@@ -27,7 +27,7 @@ import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
 import { formatCount } from '@/lib/utils'
-import { resolveBestCover } from '@/lib/coverResolver'
+import { songIdentityKey } from '@shared/cover'
 import { Cover } from './Cover'
 import { QqDownload } from './QqIcons'
 
@@ -413,21 +413,18 @@ export function ShuageFeed({
     }
   }, [nextTrack?.source, nextTrack?.id])
 
-  // 预热当前 / 上一首 / 下一首的高质量多源封面（解码进内存缓存），
+  // 预热当前 / 上一首 / 下一首的封面（手动换源后的封面优先，否则音源自带图），
   // 上下滑入时背景与封面直接出图，不再出现「空图 / 占位闪一下 / 旧图延后」。
   useEffect(() => {
     const list = [track, nextTrack, prevTrack].filter(Boolean) as Track[]
+    const overrides = useLibraryStore.getState().coverOverrides || {}
     for (const t of list) {
       try {
-        resolveBestCover(t)
-          .then((url) => {
-            const u = url || t.pic
-            if (!u) return
-            const img = new Image()
-            img.decoding = 'async'
-            img.src = u
-          })
-          .catch(() => undefined)
+        const u = overrides[songIdentityKey(t)]?.url || t.pic
+        if (!u) continue
+        const img = new Image()
+        img.decoding = 'async'
+        img.src = u
       } catch {
         // best-effort
       }

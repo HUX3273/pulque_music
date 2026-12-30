@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ReactNode } from 'react'
 import type { ApiSource, Track } from '@shared/types'
+import { isRecentFavoriteAction } from '@/lib/favoriteGuard'
 
 export type Page =
   | { name: 'home' }
@@ -112,6 +113,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   downloadDialog: null,
   openDownloadDialog: (tracks, title) => {
     if (!tracks.length) return
+    // 收藏动作后的幽灵点击不应打开下载对话框（详见 favoriteGuard.ts）
+    if (isRecentFavoriteAction()) return
     set({ downloadDialog: { tracks, title } })
   },
   closeDownloadDialog: () => set({ downloadDialog: null }),

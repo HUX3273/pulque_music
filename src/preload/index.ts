@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import type {
   ApiSource,
   BackupData,
+  CoverCandidate,
   DesktopLyricPayload,
   DownloadQuality,
   DownloadTask,
@@ -69,6 +70,8 @@ const api = {
     lyricReload: (track: Track) => ipcRenderer.invoke('api:lyric', track, true),
     pic: (track: Track, size: number) => ipcRenderer.invoke('api:pic', track, size),
     bestCover: (track: Track, size = 1000) => ipcRenderer.invoke('api:bestCover', track, size) as Promise<string | null>,
+    coverCandidates: (track: Track, size = 1000) =>
+      ipcRenderer.invoke('api:coverCandidates', track, size) as Promise<CoverCandidate[]>,
     playUrl: (track: Track, br: number, forceRefresh = false) =>
       ipcRenderer.invoke('api:playUrl', track, br, forceRefresh),
     prefetch: (track: Track, br: number) => ipcRenderer.invoke('api:prefetch', track, br),

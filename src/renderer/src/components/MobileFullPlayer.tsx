@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import type { Track } from '@shared/types'
-import { Captions, CaptionsOff, CheckCircle2, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import type { CoverCandidate, Track } from '@shared/types'
+import { describeCoverResolution, songIdentityKey } from '@shared/cover'
+import { Check, CheckCircle2, Copy, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSettingsStore } from '@/store/settings'
-import { useAppStore } from '@/store/app'
+import { useAppStore, type MenuItem } from '@/store/app'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { getLyricWindow } from '@/lib/lrc'
@@ -14,7 +15,6 @@ import { safeError } from '@/lib/utils'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
-import { openTrackMenu } from '@/lib/menus'
 import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
@@ -104,6 +104,8 @@ export function MobileFullPlayer() {
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openComments = useAppStore((s) => s.openComments)
   const openLyricMatch = useAppStore((s) => s.openLyricMatch)
+  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
+  const coverOverrides = useLibraryStore((s) => s.coverOverrides)
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
   const [now, setNow] = useState(Date.now())
@@ -113,6 +115,12 @@ export function MobileFullPlayer() {
   const [sourceMatches, setSourceMatches] = useState<Track[]>([])
   const [switchingKey, setSwitchingKey] = useState('')
   const sourceQueryRef = useRef(0)
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [coverLoading, setCoverLoading] = useState(false)
+  const [coverError, setCoverError] = useState('')
+  const [coverCandidates, setCoverCandidates] = useState<CoverCandidate[]>([])
+  const coverQueryRef = useRef(0)
+  const coverOverride = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)] : undefined
   const dragXRef = useRef(0)
   const dragRafRef = useRef(0)
   const [draggingView, setDraggingView] = useState(false)
@@ -366,7 +374,26 @@ export function MobileFullPlayer() {
   const onMore = (e: React.MouseEvent) => {
     if (!currentTrack) return
     e.preventDefault()
-    const extraItems = [
+    const track = currentTrack
+    const coverUrl = coverOverride?.url || track.pic || undefined
+    // 播放页专用精简菜单：只保留真正有用的歌曲操作（换源/封面/倍速/歌单/歌词/复制），
+    // 喜欢、下载、评论、翻译、睡眠、页面切换等已有独立按钮，不在这里重复堆叠。
+    const items: MenuItem[] = [
+      {
+        id: 'player-source',
+        label: '手动换源',
+        icon: <RefreshCw size={16} />,
+        right: sourceTagOf(track),
+        onClick: openSourcePicker
+      },
+      {
+        id: 'player-cover',
+        label: '更换歌曲封面',
+        icon: <ImageIcon size={16} />,
+        right: coverOverride?.url ? '已自定义' : '长按封面',
+        onClick: openCoverPicker
+      },
+      { separator: true },
       {
         id: 'player-rate',
         label: '播放倍速',
@@ -375,26 +402,40 @@ export function MobileFullPlayer() {
         onClick: cycleRate
       },
       {
-        id: 'player-view',
-        label: view === 'cover' ? '跳转到歌词页' : '跳转到播放界面',
-        icon: view === 'cover' ? <MicVocal size={16} /> : <ImageIcon size={16} />,
-        right: view === 'cover' ? '歌词' : '封面',
-        onClick: () => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))
+        id: 'player-add-playlist',
+        label: '添加到歌单',
+        icon: <FolderPlus size={16} />,
+        onClick: () => openAddToPlaylist([track])
       },
       {
-        id: 'player-translation',
-        label: showLyricTranslation ? '隐藏歌词翻译' : '显示歌词翻译',
-        icon: hasTranslation ? (
-          showLyricTranslation ? <Languages size={16} /> : <Captions size={16} />
-        ) : (
-          <CaptionsOff size={16} />
-        ),
-        right: showLyricTranslation ? '开' : '关',
-        active: showLyricTranslation,
-        onClick: toggleLyricTranslation
+        id: 'player-lyric-match',
+        label: '匹配歌词',
+        icon: <MicVocal size={16} />,
+        onClick: () => openLyricMatch(track)
+      },
+      {
+        id: 'player-copy',
+        label: '复制歌曲信息',
+        icon: <Copy size={16} />,
+        onClick: () => {
+          const text = `${track.name} - ${track.artist.join(' / ')}${track.album ? `（${track.album}）` : ''}`
+          navigator.clipboard
+            .writeText(text)
+            .then(() => toast.success('已复制歌曲信息', text))
+            .catch(() => toast.error('复制失败'))
+        }
       }
     ]
-    openTrackMenu(currentTrack, { x: window.innerWidth - 18, y: 72, list: queue, extraItems })
+    useAppStore.getState().openContextMenu({
+      x: window.innerWidth - 18,
+      y: 72,
+      items,
+      header: {
+        title: track.name,
+        subtitle: `${track.artist.join(' / ') || '未知歌手'} · ${sourceTagOf(track)}`,
+        cover: coverUrl
+      }
+    })
   }
 
   const sleepLabel = sleepTimerAfterTrack
@@ -434,7 +475,7 @@ export function MobileFullPlayer() {
       if (coverPressMoved.current) return
       dragXRef.current = 0
       setDraggingView(false)
-      setSheet('cover')
+      openCoverPicker()
     }, 520)
   }
 
@@ -455,7 +496,8 @@ export function MobileFullPlayer() {
 
   const saveCover = async () => {
     if (!currentTrack) return
-    const pic = currentTrack.pic
+    const overrideUrl = useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url
+    const pic = overrideUrl || currentTrack.pic
     if (!pic) {
       toast.error('暂无封面', '当前歌曲没有可保存的封面图片')
       return
@@ -504,6 +546,11 @@ export function MobileFullPlayer() {
     setSourceError('')
     setSourceMatches([])
     setSwitchingKey('')
+    coverQueryRef.current += 1
+    setCoverPickerOpen(false)
+    setCoverLoading(false)
+    setCoverError('')
+    setCoverCandidates([])
   }, [open])
 
   const closeSourcePicker = () => {
@@ -511,6 +558,62 @@ export function MobileFullPlayer() {
     setSourcePickerOpen(false)
     setSourceLoading(false)
     setSourceError('')
+  }
+
+  const closeCoverPicker = () => {
+    coverQueryRef.current += 1
+    setCoverPickerOpen(false)
+    setCoverLoading(false)
+    setCoverError('')
+  }
+
+  const loadCoverCandidates = async () => {
+    const track = usePlayerStore.getState().currentTrack
+    if (!track) return
+    const req = ++coverQueryRef.current
+    setCoverLoading(true)
+    setCoverError('')
+    setCoverCandidates([])
+    try {
+      const api = window.pulque.api as any
+      const list: CoverCandidate[] =
+        typeof api.coverCandidates === 'function' ? await api.coverCandidates(track, 1000) : []
+      if (req !== coverQueryRef.current) return
+      const own = track.pic || ''
+      setCoverCandidates(
+        (Array.isArray(list) ? list : []).filter(
+          (c) => c && c.url && c.source !== 'current' && c.url !== own
+        )
+      )
+    } catch (err) {
+      if (req !== coverQueryRef.current) return
+      setCoverError(safeError(err))
+    } finally {
+      if (req === coverQueryRef.current) setCoverLoading(false)
+    }
+  }
+
+  const openCoverPicker = () => {
+    setSourcePickerOpen(false)
+    setSheet(null)
+    setCoverPickerOpen(true)
+    loadCoverCandidates().catch(() => undefined)
+  }
+
+  const selectCover = (candidate: CoverCandidate | null) => {
+    const track = usePlayerStore.getState().currentTrack
+    if (!track) return
+    if (!candidate) {
+      useLibraryStore.getState().setCoverOverride(track, null)
+      toast.success('已恢复音源封面', track.name)
+    } else {
+      useLibraryStore.getState().setCoverOverride(track, {
+        url: candidate.url,
+        sourceLabel: candidate.sourceLabel
+      })
+      toast.success('封面已更换', `${candidate.sourceLabel} · ${track.name}`)
+    }
+    setCoverPickerOpen(false)
   }
 
   const sourceTagOf = (t: Track) => (t.source === 'musicfree' ? t.mfPlatform || 'MusicFree' : sourceLabel(t.source))
@@ -575,6 +678,7 @@ export function MobileFullPlayer() {
 
   const openSourcePicker = () => {
     setSheet(null)
+    setCoverPickerOpen(false)
     setSourcePickerOpen(true)
     loadSourceMatches().catch(() => undefined)
   }
@@ -880,32 +984,11 @@ export function MobileFullPlayer() {
                   <em className="mobile-sheet-count">共 {queue.length} 首</em>
                 </strong>
               ) : (
-                <strong>{sheet === 'sleep' ? '睡眠定时' : '歌曲封面'}</strong>
+                <strong>睡眠定时</strong>
               )}
               <button type="button" onClick={() => setSheet(null)} aria-label="关闭"><QqClose size={18} /></button>
             </div>
-            {sheet === 'cover' ? (
-              <div className="mobile-sleep-options">
-                <button type="button" className="mobile-sleep-item" onClick={openSourcePicker}>
-                  <span>手动换源</span>
-                  <em>{currentTrack ? `当前 ${sourceTagOf(currentTrack)} · 选择其他可用音源` : '选择其他可用音源'}</em>
-                </button>
-                <button
-                  type="button"
-                  className="mobile-sleep-item"
-                  onClick={() => {
-                    setSheet(null)
-                    saveCover().catch(() => undefined)
-                  }}
-                >
-                  <span>保存歌曲封面到相册</span>
-                  <em>{currentTrack?.name}</em>
-                </button>
-                <button type="button" className="mobile-sleep-item" onClick={() => setSheet(null)}>
-                  <span>取消</span>
-                </button>
-              </div>
-            ) : sheet === 'sleep' ? (
+            {sheet === 'sleep' ? (
               <div className="mobile-sleep-options">
                 {(sleepTimerEndAt || sleepTimerAfterTrack) && (
                   <div className="mobile-sleep-current">
@@ -982,6 +1065,102 @@ export function MobileFullPlayer() {
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+    {coverPickerOpen && (
+        <div className="mobile-sheet-backdrop" onClick={closeCoverPicker}>
+          <div className="mobile-sheet mobile-source-sheet mobile-cover-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-sheet-head">
+              <strong>更换歌曲封面</strong>
+              <button type="button" onClick={closeCoverPicker} aria-label="关闭"><QqClose size={18} /></button>
+            </div>
+            <div className="mobile-source-current">
+              <span>{currentTrack?.name}</span>
+              <em>
+                {currentTrack
+                  ? `${currentTrack.artist.join(' / ') || '未知歌手'} · 默认使用 ${sourceTagOf(currentTrack)} 音源图片`
+                  : ''}
+              </em>
+            </div>
+            {currentTrack && (
+              <div className="mobile-cover-candidates">
+                <button
+                  type="button"
+                  className={cn('mobile-source-item mobile-cover-item mobile-cover-default', !coverOverride?.url && 'active')}
+                  onClick={() => selectCover(null)}
+                >
+                  <Cover src={currentTrack.pic} seed={currentTrack.name} size={46} radius={10} />
+                  <div className="mobile-source-meta">
+                    <div>音源封面</div>
+                    <span>
+                      {sourceTagOf(currentTrack)}
+                      {describeCoverResolution(currentTrack.pic) ? ` · ${describeCoverResolution(currentTrack.pic)}` : ''}
+                    </span>
+                  </div>
+                  {!coverOverride?.url ? (
+                    <em className="mobile-source-tag mobile-cover-selected"><Check size={14} />使用中</em>
+                  ) : (
+                    <em className="mobile-source-tag">默认</em>
+                  )}
+                </button>
+                {coverLoading ? (
+                  <div className="mobile-source-state">
+                    <Loader2 size={20} className="spin" />
+                    <span>正在检索其他音源的同曲封面…</span>
+                  </div>
+                ) : coverError ? (
+                  <div className="mobile-source-state">
+                    <span>检索失败：{coverError}</span>
+                    <button type="button" onClick={() => { loadCoverCandidates().catch(() => undefined) }}>重试</button>
+                  </div>
+                ) : coverCandidates.length === 0 ? (
+                  <div className="mobile-source-state">
+                    <span>没有找到其他音源的封面</span>
+                    <button type="button" onClick={() => { loadCoverCandidates().catch(() => undefined) }}>重新搜索</button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mobile-source-tip">共找到 {coverCandidates.length} 张其他音源封面，点选图片即可替换并自动同步到其他设备</div>
+                    <div className="mobile-cover-grid">
+                      {coverCandidates.map((c) => {
+                        const active = coverOverride?.url === c.url
+                        return (
+                          <button
+                            key={c.url}
+                            type="button"
+                            className={cn('mobile-cover-card', active && 'active')}
+                            onClick={() => selectCover(c)}
+                            aria-label={`使用${c.sourceLabel}封面`}
+                          >
+                            <span className="mobile-cover-card-img">
+                              <Cover src={c.url} seed={currentTrack.name} size={108} radius={12} />
+                              {active && (
+                                <em className="mobile-cover-card-check"><Check size={16} /></em>
+                              )}
+                            </span>
+                            <strong>{c.sourceLabel}</strong>
+                            <span className="mobile-cover-card-res">{c.resolution || (c.source === 'netease' ? '高清封面' : '同曲封面')}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <div className="mobile-cover-sheet-foot">
+              <button
+                type="button"
+                className="mobile-sleep-item mobile-cover-save"
+                onClick={() => {
+                  saveCover().catch(() => undefined)
+                }}
+              >
+                <span>保存当前封面到相册</span>
+                <em>{coverOverride?.url ? coverOverride.sourceLabel || '已自定义封面' : '音源自带封面'}</em>
+              </button>
+            </div>
           </div>
         </div>
       )}

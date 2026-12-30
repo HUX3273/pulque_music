@@ -1,9 +1,11 @@
 import { create } from 'zustand'
 import type {
+  CoverOverride,
   FavoriteMetaEntry,
   HistoryEntry,
   LyricOverride,
   Settings,
+  SourceOverride,
   SyncConfigInput,
   SyncPayload,
   SyncStatus,
@@ -27,6 +29,8 @@ import {
   toSyncPlaylist
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
+import { songIdentityKey } from '@shared/cover'
+import { applySourceOverride } from './library'
 
 const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'theme',
@@ -101,6 +105,12 @@ function fingerprint(payload: SyncPayload): string {
       settings: pickSettings(payload.data.settings),
       lyricOverrides: Object.fromEntries(
         Object.entries(payload.data.lyricOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
+      ),
+      coverOverrides: Object.fromEntries(
+        Object.entries(payload.data.coverOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
+      ),
+      sourceOverrides: Object.fromEntries(
+        Object.entries(payload.data.sourceOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
       )
     },
     tombstones: canonicalTombstones(payload.tombstones)
@@ -135,7 +145,9 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       history: toSyncHistory(lib.history),
       searchHistory: lib.searchHistory,
       settings: pickSettings(settings),
-      lyricOverrides: lib.lyricOverrides || {}
+      lyricOverrides: lib.lyricOverrides || {},
+      coverOverrides: lib.coverOverrides || {},
+      sourceOverrides: lib.sourceOverrides || {}
     },
     tombstones: {
       deletedPlaylists: meta.deletedPlaylists || {},
@@ -212,11 +224,30 @@ export function mergePayloads(
   //    反之，较新的收藏会把旧墓碑标记为已覆盖，以后不再误删。
   // 3. 自愈：元数据里最后一次事件是“收藏”（带曲目快照）但收藏列表里没有这首歌
   //    （历史版本合并 bug 丢过收藏），且没有更新的取消记录时，恢复这条收藏。
+  // Manual cover / source overrides: per-song cloud data, newest updatedAt wins.
+  const coverOverrides: Record<string, CoverOverride> = { ...(local.data.coverOverrides || {}) }
+  for (const [key, value] of Object.entries(remote.data.coverOverrides || {})) {
+    if (!value || typeof value !== 'object') continue
+    const existing = coverOverrides[key]
+    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) coverOverrides[key] = value
+  }
+  const sourceOverrides: Record<string, SourceOverride> = { ...(local.data.sourceOverrides || {}) }
+  for (const [key, value] of Object.entries(remote.data.sourceOverrides || {})) {
+    if (!value || !value.track) continue
+    const existing = sourceOverrides[key]
+    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) sourceOverrides[key] = value
+  }
+  const canonicalTrack = (track: Track): Track => applySourceOverride(track, sourceOverrides)
+
   const favMap = new Map<string, Track>()
-  for (const t of local.data.favorites || []) favMap.set(favoriteTrackKey(t), t)
+  for (const t of local.data.favorites || []) {
+    const c = canonicalTrack(t)
+    favMap.set(favoriteTrackKey(c), c)
+  }
   for (const t of remote.data.favorites || []) {
-    const key = favoriteTrackKey(t)
-    if (!favMap.has(key)) favMap.set(key, t)
+    const c = canonicalTrack(t)
+    const key = favoriteTrackKey(c)
+    if (!favMap.has(key)) favMap.set(key, c)
   }
 
   const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
@@ -312,18 +343,19 @@ export function mergePayloads(
   const histMap = new Map<string, HistoryEntry>()
   const addHistory = (entry: HistoryEntry) => {
     if (historyClearedAt && entry.playedAt <= historyClearedAt) return
-    const key = trackKey(entry.track)
+    const mapped: HistoryEntry = { ...entry, track: canonicalTrack(entry.track) }
+    const key = trackKey(mapped.track)
     const existing = histMap.get(key)
     if (!existing) {
-      histMap.set(key, entry)
+      histMap.set(key, mapped)
       return
     }
-    const newer = entry.playedAt > existing.playedAt ? entry : existing
+    const newer = mapped.playedAt > existing.playedAt ? mapped : existing
     histMap.set(key, {
       ...newer,
       id: existing.id,
-      playedAt: Math.max(existing.playedAt, entry.playedAt),
-      playCount: Math.max(existing.playCount || 1, entry.playCount || 1)
+      playedAt: Math.max(existing.playedAt, mapped.playedAt),
+      playCount: Math.max(existing.playCount || 1, mapped.playCount || 1)
     })
   }
   for (const e of local.data.history || []) addHistory(e)
@@ -356,6 +388,16 @@ export function mergePayloads(
     if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOverrides[key] = value
   }
 
+  const mergedPlaylists = playlists.map((p) => {
+    let changed = false
+    const tracks = (p.tracks || []).map((t) => {
+      const c = canonicalTrack(t)
+      if (c !== t) changed = true
+      return c
+    })
+    return changed ? { ...p, tracks } : p
+  })
+
   return {
     payload: {
       version: 1,
@@ -363,7 +405,16 @@ export function mergePayloads(
       deviceId: local.deviceId,
       deviceName: local.deviceName,
       settingsUpdatedAt,
-      data: { favorites, playlists, history, searchHistory, settings, lyricOverrides },
+      data: {
+        favorites,
+        playlists: mergedPlaylists,
+        history,
+        searchHistory,
+        settings,
+        lyricOverrides,
+        coverOverrides,
+        sourceOverrides
+      },
       tombstones: { deletedPlaylists, favoriteMeta: mergedFavoriteMeta, historyClearedAt }
     },
     settingsFromRemote
@@ -382,7 +433,9 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
       favoriteMeta: payload.tombstones.favoriteMeta || {},
       historyClearedAt: payload.tombstones.historyClearedAt
     },
-    lyricOverrides: payload.data.lyricOverrides || {}
+    lyricOverrides: payload.data.lyricOverrides || {},
+    coverOverrides: payload.data.coverOverrides || {},
+    sourceOverrides: payload.data.sourceOverrides || {}
   })
   if (settingsFromRemote) {
     useSettingsStore.getState().applyRemote(pickSettings(payload.data.settings))

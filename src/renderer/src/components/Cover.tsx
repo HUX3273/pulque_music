@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Music2 } from 'lucide-react'
 import type { Track } from '@shared/types'
+import { songIdentityKey } from '@shared/cover'
 import { cn, gradientFor } from '@/lib/utils'
-import { peekBestCover, resolveBestCover } from '@/lib/coverResolver'
+import { useLibraryStore } from '@/store/library'
 
 interface CoverProps {
   src?: string | null
-  /** 传入曲目后，会异步做多源高质量封面检索，拿到更清晰/可加载的封面后自动替换 */
+  /**
+   * 曲目信息：用于匹配用户手动指定的封面（跨端同步）与加载失败回退。
+   * 默认只使用音源自带图片（src / track.pic），不再自动做多源封面换优。
+   */
   track?: Track | null
   alt?: string
   seed?: string
@@ -18,18 +22,13 @@ interface CoverProps {
   style?: CSSProperties
 }
 
-interface KeyedUrl {
-  key: string
-  url: string | null
-}
-
 const EMPTY_FAILED: string[] = []
 
 /**
  * 封面组件。
- * 关键约束：多源检索结果 / 加载失败记录都必须「按曲目 key 绑定」。
- * 否则切歌当次渲染会拿旧歌的 resolved URL 当首选候选，出现「新歌先闪旧封面 / 刷歌背景闪错图，
- * 过一会儿才换成正确封面」的问题。
+ * 1. 默认永远展示音源自带的音乐图片（手动换源后展示用户选定封面，跨端同步）。
+ * 2. 加载失败记录按「曲目 key + 手动封面」绑定，切歌当次绝不使用旧歌 URL。
+ * 3. 不再自动异步替换「更优封面」，避免列表/播放页封面被悄悄换掉或闪图。
  */
 export function Cover({
   src,
@@ -43,45 +42,22 @@ export function Cover({
   children,
   style
 }: CoverProps) {
+  const manualUrl = useLibraryStore((s) =>
+    track ? s.coverOverrides?.[songIdentityKey(track)]?.url || '' : ''
+  )
   const trackKey = track ? `${track.source}:${track.id}:${track.name}:${(track.artist || []).join('/')}` : ''
-  const [resolvedState, setResolvedState] = useState<KeyedUrl>(() => ({
-    key: trackKey,
-    url: track ? peekBestCover(track) ?? null : null
-  }))
-  const [failedState, setFailedState] = useState<{ key: string; urls: string[] }>({ key: trackKey, urls: EMPTY_FAILED })
+  const stateKey = `${trackKey}|${manualUrl}`
+  const [failedState, setFailedState] = useState<{ key: string; urls: string[] }>({ key: stateKey, urls: EMPTY_FAILED })
+  const failedUrls = failedState.key === stateKey ? failedState.urls : EMPTY_FAILED
 
-  useEffect(() => {
-    if (!track) {
-      setResolvedState({ key: '', url: null })
-      return
-    }
-    let alive = true
-    const hit = peekBestCover(track)
-    setResolvedState((prev) => (prev.key === trackKey && prev.url === (hit ?? null) ? prev : { key: trackKey, url: hit ?? null }))
-    setFailedState((prev) => (prev.key === trackKey ? prev : { key: trackKey, urls: EMPTY_FAILED }))
-    resolveBestCover(track)
-      .then((url) => {
-        if (alive && url) setResolvedState({ key: trackKey, url })
-      })
-      .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey])
-
-  // 只有与当前曲目 key 匹配的缓存才可用；切歌当次渲染绝不使用旧歌的 URL
-  const resolved = resolvedState.key === trackKey ? resolvedState.url : track ? peekBestCover(track) ?? null : null
-  const failedUrls = failedState.key === trackKey ? failedState.urls : EMPTY_FAILED
-
-  // 候选顺序：多源检索到的最佳封面 → 原封面；某张加载失败自动尝试下一张
+  // 候选顺序：用户手动指定封面 → 音源自带图片（track.pic）→ 调用方传入的 src；某张加载失败自动尝试下一张
   const candidates = useMemo(() => {
     const list: string[] = []
-    for (const u of [resolved, src, track?.pic]) {
+    for (const u of [manualUrl || null, track?.pic, src]) {
       if (u && !list.includes(u)) list.push(u)
     }
     return list.filter((u) => !failedUrls.includes(u))
-  }, [resolved, src, track?.pic, failedUrls])
+  }, [manualUrl, src, track?.pic, failedUrls])
 
   const showImage = candidates.length > 0
   const current = candidates[0]
@@ -109,9 +85,9 @@ export function Cover({
           draggable={false}
           onError={() =>
             setFailedState((prev) => {
-              const base = prev.key === trackKey ? prev.urls : EMPTY_FAILED
+              const base = prev.key === stateKey ? prev.urls : EMPTY_FAILED
               if (base.includes(current)) return prev
-              return { key: trackKey, urls: [...base, current] }
+              return { key: stateKey, urls: [...base, current] }
             })
           }
         />

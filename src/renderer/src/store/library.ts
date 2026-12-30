@@ -1,6 +1,9 @@
 import { create } from 'zustand'
-import type { HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import type { CoverOverride, HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import { songIdentityKey } from '@shared/cover'
 import { uid } from '@/lib/utils'
+import { requestCloudAutoSync } from '@/lib/autoSync'
+import { markFavoriteAction } from '@/lib/favoriteGuard'
 import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 interface LibraryState extends LibraryData {
@@ -10,6 +13,8 @@ interface LibraryState extends LibraryData {
   addFavorites: (tracks: Track[]) => number
   removeFavorites: (tracks: Track[]) => number
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
+  setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string } | null) => void
+  setSourceOverride: (oldTrack: Track, newTrack: Track) => void
   isFavorite: (trackId: string) => boolean
   createPlaylist: (name: string, description?: string) => UserPlaylist
   renamePlaylist: (id: string, name: string, description?: string, cover?: string | null) => void
@@ -41,6 +46,8 @@ interface LibraryState extends LibraryData {
     searchHistory: string[]
     syncMeta: SyncMeta
     lyricOverrides?: Record<string, LyricOverride>
+    coverOverrides?: Record<string, CoverOverride>
+    sourceOverrides?: Record<string, SourceOverride>
   }) => void
 }
 
@@ -53,7 +60,9 @@ const EMPTY: LibraryData = {
   localFolders: [],
   localFiles: [],
   syncMeta: {},
-  lyricOverrides: {}
+  lyricOverrides: {},
+  coverOverrides: {},
+  sourceOverrides: {}
 }
 
 function snapshot(state: LibraryState): LibraryData {
@@ -67,8 +76,19 @@ function snapshot(state: LibraryState): LibraryData {
     localFiles: state.localFiles,
     lastScanAt: state.lastScanAt,
     syncMeta: state.syncMeta || {},
-    lyricOverrides: state.lyricOverrides || {}
+    lyricOverrides: state.lyricOverrides || {},
+    coverOverrides: state.coverOverrides || {},
+    sourceOverrides: state.sourceOverrides || {}
   }
+}
+
+/** 把跨端同步来的手动音源覆盖应用到曲目上（本地文件不覆盖） */
+export function applySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
+  if (!track || track.source === 'local' || !overrides) return track
+  const ov = overrides[songIdentityKey(track)]
+  if (!ov?.track) return track
+  if (ov.track.source === track.source && ov.track.id === track.id) return track
+  return { ...ov.track }
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -83,6 +103,7 @@ function writeLibrary(): void {
     .catch(() => undefined)
     .then(() => window.pulque.store.set('library', snap))
     .catch(() => undefined)
+  requestCloudAutoSync()
 }
 
 function schedulePersist(): void {
@@ -110,12 +131,25 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawFavorites = Array.isArray(d.favorites) ? d.favorites : []
     const rawPlaylists = Array.isArray(d.playlists) ? d.playlists : []
     const rawHistory = Array.isArray(d.history) ? d.history : []
-    const favorites = dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks))
+    const coverOverrides = d.coverOverrides && typeof d.coverOverrides === 'object' ? d.coverOverrides : {}
+    const sourceOverrides = d.sourceOverrides && typeof d.sourceOverrides === 'object' ? d.sourceOverrides : {}
+    const favorites = dedupeSameTracks(
+      resolveLocalFavorites(
+        rawFavorites.map((t) => applySourceOverride(t, sourceOverrides)),
+        localTracks
+      )
+    )
     const syncMeta = d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {}
     set({
       favorites,
-      playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
-      history: resolveHistoryLocal(rawHistory, localTracks),
+      playlists: resolvePlaylistsLocal(rawPlaylists, localTracks).map((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => applySourceOverride(t, sourceOverrides))
+      })),
+      history: resolveHistoryLocal(rawHistory, localTracks).map((e) => ({
+        ...e,
+        track: applySourceOverride(e.track, sourceOverrides)
+      })),
       searchHistory: Array.isArray(d.searchHistory) ? d.searchHistory : [],
       localTracks,
       localFolders: Array.isArray(d.localFolders) ? d.localFolders : [],
@@ -123,6 +157,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       lastScanAt: d.lastScanAt,
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
+      coverOverrides,
+      sourceOverrides,
       hydrated: true
     })
   },
@@ -151,6 +187,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
+    markFavoriteAction(now)
     return !exists
   },
   addFavorites: (tracks) => {
@@ -177,6 +214,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     set({ favorites: [...accepted, ...current], syncMeta: { ...meta, favoriteMeta } })
     persistNow()
+    markFavoriteAction(now)
     return accepted.length
   },
   removeFavorites: (tracks) => {
@@ -198,6 +236,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const favorites = current.filter((fav) => !tracks.some((track) => isSameTrack(fav, track)))
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
+    markFavoriteAction(now)
     return removed.length
   },
   setLyricOverride: (track, override) => {
@@ -206,6 +245,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (override) current[key] = override
     else delete current[key]
     set({ lyricOverrides: current })
+    persistNow()
+  },
+  setCoverOverride: (track, override) => {
+    const key = songIdentityKey(track)
+    if (!key) return
+    const current = { ...(get().coverOverrides || {}) }
+    // 空 url 作为删除墓碑保留，跨端合并时以 updatedAt 新者为准，避免旧设备把封面改回来
+    current[key] = {
+      url: override?.url || '',
+      sourceLabel: override?.url ? override.sourceLabel || '' : '',
+      updatedAt: Date.now()
+    }
+    set({ coverOverrides: current })
+    persistNow()
+  },
+  setSourceOverride: (oldTrack, newTrack) => {
+    const key = songIdentityKey(oldTrack)
+    if (!key || !newTrack) return
+    const current = { ...(get().sourceOverrides || {}) }
+    current[key] = { track: newTrack, updatedAt: Date.now() }
+    set({ sourceOverrides: current })
     persistNow()
   },
   isFavorite: (trackId) => get().favorites.some((t) => t.id === trackId),
@@ -637,17 +697,29 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   applySyncData: (data) => {
     const localTracks = get().localTracks
-    const favorites = dedupeSameTracks(resolveLocalFavorites(data.favorites, localTracks))
+    const sourceOverrides = data.sourceOverrides || get().sourceOverrides || {}
+    const mapTrack = (t: Track) => applySourceOverride(t, sourceOverrides)
+    const favorites = dedupeSameTracks(
+      resolveLocalFavorites(
+        data.favorites.map(mapTrack),
+        localTracks
+      )
+    )
     const syncMeta = data.syncMeta || {}
     set({
       favorites,
-      playlists: resolvePlaylistsLocal(data.playlists, localTracks),
-      history: resolveHistoryLocal(data.history, localTracks),
+      playlists: resolvePlaylistsLocal(data.playlists, localTracks).map((p) => ({
+        ...p,
+        tracks: p.tracks.map(mapTrack)
+      })),
+      history: resolveHistoryLocal(data.history, localTracks).map((e) => ({ ...e, track: mapTrack(e.track) })),
       searchHistory: data.searchHistory,
       // resolveLocalFavorites 会把本机歌曲解析成真实本地曲目（id/元数据变化会换同步键），
       // 这里把 favoriteMeta 对齐到解析后的收藏键，保证添加时间与墓碑判定始终一致。
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
-      lyricOverrides: data.lyricOverrides || get().lyricOverrides || {}
+      lyricOverrides: data.lyricOverrides || get().lyricOverrides || {},
+      coverOverrides: data.coverOverrides || get().coverOverrides || {},
+      sourceOverrides
     })
     persistNow()
   }
