@@ -14083,3 +14083,102 @@
 }
 
 
+
+/* 1.7.17 多歌手播放页：每位歌手独立可点击，横向滚动不挤压标签 */
+.mobile-shell .mobile-full-artist-links {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+.mobile-shell .mobile-full-artist-links::-webkit-scrollbar {
+  display: none;
+}
+.mobile-shell .mobile-full-lyrics-head .mobile-full-title-text .mobile-full-artist-links.mobile-full-lyrics-artist {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.mobile-shell .mobile-artist-link-item {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.mobile-shell .mobile-artist-link-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.18s ease, opacity 0.18s ease, transform 0.16s ease;
+}
+.mobile-shell .mobile-artist-link-btn:active {
+  opacity: 0.55;
+  color: var(--accent, #2ee6b6);
+  transform: scale(0.97);
+}
+.mobile-shell .mobile-artist-link-btn:disabled {
+  opacity: 0.5;
+}
+.mobile-shell .mobile-artist-sep {
+  flex: 0 0 auto;
+  margin: 0 0.38em;
+  opacity: 0.5;
+}
+
+/* 1.7.17 播放页 / 歌词页翻译开关按钮缩至 0.9 倍 */
+.mobile-shell .mobile-full-action.mobile-full-trans-btn {
+  transform: scale(0.9);
+  transform-origin: center center;
+  transition: transform 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+.mobile-shell .mobile-full-action.mobile-full-trans-btn:active {
+  transform: scale(0.82);
+}
+
+/* 1.7.17 性能：优化长列表渲染与大面积模糊合成开销，保持观感同时明显降低掉帧 */
+.mobile-shell .mobile-queue-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 57px;
+  contain: layout paint style;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+.mobile-shell .qq-song-row {
+  contain: layout paint style;
+}
+.mobile-shell .mobile-full-bg img {
+  filter: blur(18px) saturate(1.2) brightness(0.55);
+  transform: scale(1.08);
+}
+.mobile-shell .qq-swipe-bg .cover,
+.mobile-shell .qq-swipe-bg img {
+  filter: blur(14px) saturate(1.22) brightness(0.55);
+  transform: scale(1.1);
+}
+.mobile-shell .shuage-bg img {
+  filter: blur(18px) saturate(1.1) brightness(0.95);
+  transform: scale(1.24);
+}
+.mobile-shell .shuage-feed .shuage-bg img {
+  filter: blur(20px) saturate(0.9) brightness(1.02);
+  transform: scale(1.28);
+}

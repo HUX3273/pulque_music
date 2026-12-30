@@ -120,7 +120,8 @@ public class KaraokeTextView extends View {
 
         int hiAlpha = (highlightColor >>> 24) & 0xFF;
         basePaint.setColor(highlightColor);
-        basePaint.setAlpha((int) (hiAlpha * 0.52f));
+        // 未演唱部分保持明显更暗的底色，让逐字渐亮的过程清晰可见
+        basePaint.setAlpha((int) (hiAlpha * 0.36f));
         canvas.drawText(shown.toString(), startX, baseline, basePaint);
 
         hiPaint.setColor(highlightColor);

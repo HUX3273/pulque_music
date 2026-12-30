@@ -108,6 +108,9 @@ export default function App() {
   const playbackEngagedRef = useRef(false)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
+  const [pageHidden, setPageHidden] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  )
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<any | null>(null)
 
@@ -532,12 +535,26 @@ export default function App() {
     settings.desktopLyricShowTranslation
   ])
 
-  // 桌面歌词显示期间持续以高频推送外推后的当前行/逐字进度（播放中 80ms，暂停时 250ms 以响应拖动进度条）
+  // 离开应用前立刻同步一次完整状态；前台时不高频跨桥推送，原生端仅在后台显示（隐藏时 0 开销）
+  useEffect(() => {
+    const onVisibility = () => {
+      const hidden = document.visibilityState === 'hidden'
+      setPageHidden(hidden)
+      if (hidden) pushDesktopLyricState()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
+  // 桌面歌词处于后台显示阶段时，以 220ms 提供换行/校准基准，逐字渐变交由原生 60fps 插值；
+  // 前台只有 1.5s 低频保活，避免 80ms 跨桥调用持续占用 JS/WebView 主线程造成卡顿。
   useEffect(() => {
     if (!desktopLyricVisible) return
-    const id = window.setInterval(pushDesktopLyricState, isPlaying ? 80 : 250)
+    if (pageHidden) pushDesktopLyricState()
+    const delay = pageHidden ? (isPlaying ? 220 : 400) : 1500
+    const id = window.setInterval(pushDesktopLyricState, delay)
     return () => window.clearInterval(id)
-  }, [desktopLyricVisible, isPlaying])
+  }, [desktopLyricVisible, isPlaying, pageHidden])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -41,6 +41,31 @@ export function LyricsView({
     return findActiveLine(parsed.lines, currentTime)
   }, [parsed, currentTime])
 
+  // 只在换行/歌词或翻译开关变化时重建整页歌词节点，进度 tick 跟随父级重渲染时直接复用节点树
+  const renderedLines = useMemo(() => {
+    if (!parsed || !parsed.synced) return null
+    return parsed.lines.map((line, i) => {
+      const active = i === activeIndex
+      const past = activeIndex >= 0 && i < activeIndex
+      return (
+        <button
+          key={`${line.time}-${i}`}
+          ref={(el) => {
+            lineRefs.current[i] = el
+          }}
+          type="button"
+          className={cn('lyric-line', active && 'active', past && 'past')}
+          onClick={() => {
+            if (onSeek && line.time >= 0) onSeek(line.time / 1000)
+          }}
+        >
+          <span className="lyric-text">{line.text}</span>
+          {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
+        </button>
+      )
+    })
+  }, [parsed, activeIndex, showTranslation, onSeek])
+
   useEffect(() => {
     if (!autoScroll) return
     const container = containerRef.current
@@ -97,26 +122,7 @@ export function LyricsView({
             <span className="lyric-text">♪ 前奏</span>
           </div>
         )}
-        {parsed.lines.map((line, i) => {
-          const active = i === activeIndex
-          const past = activeIndex >= 0 && i < activeIndex
-          return (
-            <button
-              key={`${line.time}-${i}`}
-              ref={(el) => {
-                lineRefs.current[i] = el
-              }}
-              type="button"
-              className={cn('lyric-line', active && 'active', past && 'past')}
-              onClick={() => {
-                if (onSeek && line.time >= 0) onSeek(line.time / 1000)
-              }}
-            >
-              <span className="lyric-text">{line.text}</span>
-              {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
-            </button>
-          )
-        })}
+        {renderedLines}
       </div>
     </div>
   )

@@ -69,8 +69,9 @@ public class DesktopLyricOverlay {
     private ImageView playBtn;
     private TextView transBtn;
     private KaraokeTextView currentView;
+    private FrameLayout lineStage;
     private TextView translationView;
-    private TextView nextView;
+    private KaraokeTextView swapView;
     private WindowManager.LayoutParams windowParams;
     private boolean attached = false;
     private boolean hiding = false;
@@ -79,10 +80,12 @@ public class DesktopLyricOverlay {
     private boolean playing = false;
     private boolean showTranslation = true;
     private boolean karaoke = false;
+    private Boolean lastPlayingIcon;
+    private Boolean lastLockIcon;
+    private Integer lastTranslateButtonState;
 
     private String currentText = "";
     private String translationText = "";
-    private String nextText = "";
     private int highlightColor = Color.WHITE;
     private float fontSizeSp = 26f;
     private float opacity = 0.92f;
@@ -168,6 +171,7 @@ public class DesktopLyricOverlay {
                 windowParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
                 windowParams.x = 0;
                 windowParams.y = resolveY();
+                windowParams.width = overlayWindowWidth();
                 if (toolbarShown) {
                     hideToolbar();
                 }
@@ -183,22 +187,29 @@ public class DesktopLyricOverlay {
 
     private void applyStateInternal(PlaybackService.LyricState s) {
         boolean firstShow = !attached;
-        boolean textChanged = !TextUtils.equals(currentText, s.current == null ? "" : s.current);
-        boolean transChanged = !TextUtils.equals(translationText, s.translation == null ? "" : s.translation);
-        boolean nextChanged = !TextUtils.equals(nextText, s.next == null ? "" : s.next);
-        currentText = s.current == null ? "" : s.current;
-        translationText = s.translation == null ? "" : s.translation;
-        nextText = s.next == null ? "" : s.next;
+        String newCurrent = s.current == null ? "" : s.current;
+        String newTranslation = s.translation == null ? "" : s.translation;
+        boolean textChanged = !TextUtils.equals(currentText, newCurrent);
+        boolean transChanged = !TextUtils.equals(translationText, newTranslation);
+        currentText = newCurrent;
+        translationText = newTranslation;
         float newSize = Math.max(18f, Math.min(44f, s.fontSize * 0.76f));
         int newColor = safeColor(s.color);
-        boolean styleChanged = Math.abs(newSize - fontSizeSp) > 0.05f || highlightColor != newColor || opacity != s.opacity;
+        float newOpacity = Math.max(0.45f, Math.min(1f, s.opacity));
+        boolean styleChanged = Math.abs(newSize - fontSizeSp) > 0.05f
+                || highlightColor != newColor
+                || Math.abs(newOpacity - opacity) > 0.005f;
+        boolean showTransChanged = showTranslation != s.showTranslation;
+        boolean playingChanged = playing != s.playing;
+        boolean lockedChanged = locked != s.locked;
+        boolean progressiveChanged = karaoke != (s.hasKaraoke || s.lineDurationMs > 0);
         fontSizeSp = newSize;
         highlightColor = newColor;
-        opacity = Math.max(0.45f, Math.min(1f, s.opacity));
+        opacity = newOpacity;
         showTranslation = s.showTranslation;
         playing = s.playing;
         locked = s.locked;
-        karaoke = s.hasKaraoke;
+        karaoke = s.hasKaraoke || s.lineDurationMs > 0;
         lineDurationMs = Math.max(600, s.lineDurationMs);
         baseProgress = Math.max(0f, Math.min(1f, s.progress));
         progressStampMs = SystemClock.elapsedRealtime();
@@ -207,12 +218,6 @@ public class DesktopLyricOverlay {
             show();
         }
         if (root == null) return;
-        if (firstShow) {
-            // 重新创建窗口后子视图是全新的，必须把当前行/翻译/下一行完整写入
-            textChanged = true;
-            transChanged = true;
-            nextChanged = true;
-        }
         if (hiding) {
             // 关闭动画尚未结束又立即重新开启：先解除退场监听再取消动画，避免旧动画的 onAnimationEnd 把新窗口移除
             hiding = false;
@@ -223,33 +228,94 @@ public class DesktopLyricOverlay {
             root.setScaleY(1f);
             root.setTranslationY(0f);
         }
-        applyLockState(false);
-        applyColorsAndSize();
-        if (textChanged) {
-            currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
-            animateLineIn(currentView);
-        } else if (styleChanged) {
-            currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
+        if (firstShow) {
+            applyColorsAndSize();
+            if (currentView != null) {
+                currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
+                currentView.setProgress(baseProgress);
+                currentView.setAlpha(1f);
+                currentView.setTranslationY(0f);
+                currentView.setScaleX(1f);
+                currentView.setScaleY(1f);
+                currentView.setVisibility(View.VISIBLE);
+            }
+            if (swapView != null) {
+                swapView.animate().cancel();
+                swapView.setVisibility(View.INVISIBLE);
+                swapView.setAlpha(0f);
+            }
+            renderedProgress = -1f;
+            updateTranslation(true, true);
+            updatePlayPauseIcon();
+            updateLockIcon();
+            updateTranslateButton();
+        } else {
+            if (styleChanged) {
+                applyColorsAndSize();
+                if (!textChanged && currentView != null) {
+                    currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
+                }
+                updateTranslateButton();
+            }
+            if (lockedChanged) applyLockState(false);
+            if (textChanged) {
+                transitionLine();
+            }
+            updateTranslation(transChanged || showTransChanged || styleChanged, false);
+            if (playingChanged) updatePlayPauseIcon();
+            if (lockedChanged) updateLockIcon();
+            if (showTransChanged && !styleChanged) updateTranslateButton();
+            if (progressiveChanged && !textChanged && currentView != null) {
+                currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
+            }
         }
-        if (transChanged) {
-            translationView.setText(translationText);
-        }
-        if (nextChanged) {
-            nextView.setText(nextText);
-        }
-        translationView.setVisibility(showTranslation && !TextUtils.isEmpty(translationText) ? View.VISIBLE : View.GONE);
-        nextView.setVisibility(TextUtils.isEmpty(nextText) ? View.GONE : View.VISIBLE);
-        if (transChanged && !TextUtils.isEmpty(translationText)) {
-            fadeIn(translationView, 0.86f, 0f, 5f);
-        }
-        if (nextChanged && !TextUtils.isEmpty(nextText)) {
-            fadeIn(nextView, 0.72f, 0f, 5f);
-        }
-        updatePlayPauseIcon();
-        updateLockIcon();
-        updateTranslateButton();
         updateProgressFrame();
         syncFrameLoop();
+    }
+
+    /** 上/下句切换：旧句上移淡出，新句自下方滑入淡入，只操作歌词层，窗口尺寸保持固定不闪动。 */
+    private void transitionLine() {
+        if (currentView == null || swapView == null) return;
+        final KaraokeTextView outgoing = currentView;
+        final KaraokeTextView incoming = swapView;
+        outgoing.animate().cancel();
+        incoming.animate().cancel();
+        outgoing.animate().setListener(null);
+        outgoing.setVisibility(View.VISIBLE);
+        float oldAlpha = outgoing.getAlpha();
+        if (oldAlpha < 0.05f) {
+            outgoing.setAlpha(1f);
+            outgoing.setTranslationY(0f);
+        } else {
+            outgoing.setAlpha(oldAlpha);
+        }
+        incoming.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
+        incoming.setProgress(0f);
+        incoming.setVisibility(View.VISIBLE);
+        incoming.setAlpha(0f);
+        incoming.setTranslationY(dp(16));
+        incoming.setScaleX(0.985f);
+        incoming.setScaleY(0.985f);
+        incoming.bringToFront();
+        outgoing.animate()
+                .alpha(0f)
+                .translationY(-dp(18))
+                .scaleX(0.985f)
+                .scaleY(0.985f)
+                .setDuration(260)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator(1.2f))
+                .start();
+        incoming.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(340)
+                .setInterpolator(new DecelerateInterpolator(1.7f))
+                .start();
+        swapView = outgoing;
+        currentView = incoming;
+        renderedProgress = -1f;
     }
 
     private void show() {
@@ -264,7 +330,7 @@ public class DesktopLyricOverlay {
         windowParams.format = PixelFormat.TRANSLUCENT;
         // 关键：水平方向强制居中，x 始终为 0；不提供左右拖动入口
         windowParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
+        windowParams.width = overlayWindowWidth();
         windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
         windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -338,12 +404,16 @@ public class DesktopLyricOverlay {
         frameLoopActive = false;
         root = null;
         toolbar = null;
+        lineStage = null;
         currentView = null;
+        swapView = null;
         translationView = null;
-        nextView = null;
         lockBtn = null;
         playBtn = null;
         transBtn = null;
+        lastPlayingIcon = null;
+        lastLockIcon = null;
+        lastTranslateButtonState = null;
         handler.removeCallbacks(frameRunnable);
         handler.removeCallbacks(autoHideToolbar);
     }
@@ -503,35 +573,31 @@ public class DesktopLyricOverlay {
         lines.setGravity(Gravity.CENTER_HORIZONTAL);
         lines.setPadding(dp(8), dp(2), dp(8), dp(2));
 
+        lineStage = new FrameLayout(context);
+        lineStage.setClipChildren(false);
+        lineStage.setClipToPadding(false);
         currentView = new KaraokeTextView(context);
-        currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
-        lines.addView(currentView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        swapView = new KaraokeTextView(context);
+        swapView.setVisibility(View.INVISIBLE);
+        swapView.setAlpha(0f);
+        lineStage.addView(swapView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lineStage.addView(currentView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lines.addView(lineStage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, lineStageHeightPx()));
 
         translationView = new TextView(context);
         translationView.setMaxLines(1);
         translationView.setEllipsize(TextUtils.TruncateAt.END);
         translationView.setGravity(Gravity.CENTER);
-        translationView.setTextColor(withAlpha(highlightColor, 0.86f));
         translationView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         translationView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         translationView.setPadding(0, dp(1), 0, 0);
-        translationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11f, fontSizeSp * 0.62f));
-        lines.addView(translationView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        translationView.setVisibility(View.INVISIBLE);
+        translationView.setAlpha(0f);
+        lines.addView(translationView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, translationHeightPx()));
 
-        nextView = new TextView(context);
-        nextView.setMaxLines(1);
-        nextView.setEllipsize(TextUtils.TruncateAt.END);
-        nextView.setGravity(Gravity.CENTER);
-        nextView.setTextColor(withAlpha(highlightColor, 0.66f));
-        nextView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
-        nextView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
-        nextView.setPadding(0, dp(2), 0, 0);
-        nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, fontSizeSp * 0.68f));
-        lines.addView(nextView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        contentWrap.addView(lines);
-        column.addView(contentWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        contentWrap.addView(lines, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(contentWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.setOnTouchListener(new View.OnTouchListener() {
             private float downRawY;
@@ -753,65 +819,109 @@ public class DesktopLyricOverlay {
         updateLockIcon();
     }
 
+    private float spToPx(float sp) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Math.max(10f, sp),
+                context.getResources().getDisplayMetrics());
+    }
+
+    private int lineStageHeightPx() {
+        return (int) Math.ceil(spToPx(fontSizeSp) * 1.44f) + dp(4);
+    }
+
+    private int translationHeightPx() {
+        return (int) Math.ceil(spToPx(Math.max(11f, fontSizeSp * 0.62f)) * 1.40f) + dp(2);
+    }
+
+    private int overlayWindowWidth() {
+        return Math.max(dp(220), screenWidth - dp(20));
+    }
+
+    private void resizeViewHeight(View v, int height) {
+        if (v == null) return;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp != null && lp.height != height) {
+            lp.height = height;
+            v.setLayoutParams(lp);
+        }
+    }
+
+    /** 字号/颜色变化时才调用；绝不随 80ms 进度同步调用，避免反复 requestLayout 导致整窗闪动。 */
     private void applyColorsAndSize() {
         if (root == null) return;
         // 纯文字模式不绘制任何底色/描边，避免遮挡下方其他应用内容。
-        // 注意：currentView 只在文本/字号/颜色真正变化时由调用方 setLyric，避免每次进度同步都触发重新测量布局造成闪烁。
+        if (lineStage != null) {
+            resizeViewHeight(lineStage, lineStageHeightPx());
+        }
         if (translationView != null) {
             translationView.setTextColor(withAlpha(highlightColor, 0.86f));
             translationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11f, fontSizeSp * 0.62f));
+            resizeViewHeight(translationView, translationHeightPx());
         }
-        if (nextView != null) {
-            nextView.setTextColor(withAlpha(highlightColor, 0.66f));
-            nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, fontSizeSp * 0.68f));
+        if (currentView != null) currentView.setProgressColor(highlightColor);
+        if (swapView != null) swapView.setProgressColor(highlightColor);
+    }
+
+    private void updateTranslation(boolean contentChanged, boolean immediate) {
+        if (translationView == null) return;
+        if (contentChanged) translationView.setText(translationText);
+        final boolean shouldShow = showTranslation && !TextUtils.isEmpty(translationText);
+        if (immediate) {
+            translationView.animate().cancel();
+            translationView.setAlpha(shouldShow ? 0.86f : 0f);
+            translationView.setTranslationY(0f);
+            translationView.setVisibility(shouldShow ? View.VISIBLE : View.INVISIBLE);
+            return;
+        }
+        if (!contentChanged) return;
+        translationView.animate().cancel();
+        if (shouldShow) {
+            translationView.setVisibility(View.VISIBLE);
+            translationView.setAlpha(0f);
+            translationView.setTranslationY(dp(5));
+            translationView.animate()
+                    .alpha(0.86f)
+                    .translationY(0f)
+                    .setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator(1.4f))
+                    .start();
+        } else if (translationView.getVisibility() == View.VISIBLE) {
+            translationView.animate()
+                    .alpha(0f)
+                    .translationY(dp(5))
+                    .setDuration(160)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                    .withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (translationView != null) translationView.setVisibility(View.INVISIBLE);
+                        }
+                    })
+                    .start();
         }
     }
 
     private void updateLockIcon() {
         if (lockBtn == null) return;
+        if (Boolean.valueOf(locked).equals(lastLockIcon)) return;
+        lastLockIcon = locked;
         lockBtn.setImageResource(locked ? R.drawable.ic_dl_lock : R.drawable.ic_dl_unlock);
         lockBtn.setContentDescription(locked ? "解锁桌面歌词" : "锁定桌面歌词");
     }
 
     private void updatePlayPauseIcon() {
         if (playBtn == null) return;
+        if (Boolean.valueOf(playing).equals(lastPlayingIcon)) return;
+        lastPlayingIcon = playing;
         playBtn.setImageResource(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
     }
 
     private void updateTranslateButton() {
         if (transBtn == null) return;
+        int state = showTranslation ? highlightColor : ~highlightColor;
+        if (lastTranslateButtonState != null && lastTranslateButtonState == state) return;
+        lastTranslateButtonState = state;
         transBtn.setTextColor(showTranslation ? highlightColor : 0x99FFFFFF);
         transBtn.setAlpha(showTranslation ? 1f : 0.62f);
-    }
-
-    private void animateLineIn(View v) {
-        if (v == null) return;
-        v.animate().cancel();
-        v.setAlpha(0f);
-        v.setTranslationY(dp(9));
-        v.setScaleX(0.985f);
-        v.setScaleY(0.985f);
-        v.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(260)
-                .setInterpolator(new DecelerateInterpolator(1.5f))
-                .start();
-    }
-
-    private void fadeIn(View v, float targetAlpha, float startTranslationY, float dy) {
-        if (v == null) return;
-        v.animate().cancel();
-        v.setAlpha(0f);
-        v.setTranslationY(startTranslationY + dp(dy));
-        v.animate()
-                .alpha(targetAlpha)
-                .translationY(startTranslationY)
-                .setDuration(220)
-                .setInterpolator(new DecelerateInterpolator(1.4f))
-                .start();
     }
 
     private void updateProgressFrame() {
@@ -822,10 +932,14 @@ public class DesktopLyricOverlay {
         } else {
             float p = baseProgress;
             if (playing && lineDurationMs > 0) {
-                long elapsed = SystemClock.elapsedRealtime() - progressStampMs;
+                long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - progressStampMs);
                 p += elapsed / (float) lineDurationMs;
             }
             value = Math.max(0f, Math.min(1f, p));
+            // 网络/JS 节拍回传带来几毫秒抖动时避免高亮进度往回闪
+            if (renderedProgress >= 0f && value < renderedProgress && renderedProgress - value < 0.04f) {
+                value = renderedProgress;
+            }
         }
         if (Math.abs(value - renderedProgress) > 0.0005f) {
             renderedProgress = value;
@@ -833,7 +947,7 @@ public class DesktopLyricOverlay {
         }
     }
 
-    /** 播放中且为逐字歌词时保持 60fps 进度插值；暂停或非逐字歌词时停止轮询，避免无意义耗电。 */
+    /** 播放中且为同步歌词时保持 60fps 进度插值；暂停或非同步歌词时停止轮询，避免无意义耗电。 */
     private void syncFrameLoop() {
         boolean need = attached && karaoke && playing && !hiding;
         if (need) {

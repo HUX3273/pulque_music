@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
@@ -63,6 +63,59 @@ function dragVisual(view: 'cover' | 'lyrics', x: number, width: number) {
   }
 }
 
+/** 播放队列单独 memo：父级随 currentTime 高频重渲染时，几百首歌的队列列表不跟着全量重建。 */
+const MobileQueueList = memo(function MobileQueueList({
+  queue,
+  currentIndex,
+  currentTrackId,
+  currentTrackSource
+}: {
+  queue: Track[]
+  currentIndex: number
+  currentTrackId?: string
+  currentTrackSource?: string
+}) {
+  const jumpTo = usePlayerStore((s) => s.jumpTo)
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue)
+  const clearQueue = usePlayerStore((s) => s.clearQueue)
+  const setSheet = usePlayerStore((s) => s.setFullPlayerSheet)
+  return (
+    <div className="mobile-queue-list">
+      {queue.length > 0 && (
+        <div className="mobile-queue-head" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" onClick={() => { clearQueue(); setSheet(null) }}>
+            <Trash2 size={14} />清空
+          </button>
+        </div>
+      )}
+      {queue.map((t, i) => {
+        const active = i === currentIndex || Boolean(currentTrackId && t.id === currentTrackId && t.source === currentTrackSource)
+        return (
+          <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
+            <Cover src={t.pic} seed={t.name} track={t} size={40} radius={10} />
+            <div className="mobile-queue-meta">
+              <div>{t.name}</div>
+              <span>{t.artist.join(' / ') || '未知歌手'}</span>
+            </div>
+            {active && <em>正在播放</em>}
+            <button
+              type="button"
+              className="mobile-queue-remove"
+              onClick={(e) => {
+                e.stopPropagation()
+                removeFromQueue(i)
+              }}
+              aria-label="移除"
+            >
+              <QqClose size={15} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+})
+
 export function MobileFullPlayer() {
   const open = usePlayerStore((s) => s.fullPlayerOpen)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -91,10 +144,7 @@ export function MobileFullPlayer() {
   const seek = usePlayerStore((s) => s.seek)
   const setRate = usePlayerStore((s) => s.setRate)
   const cycleMode = usePlayerStore((s) => s.cycleMode)
-  const jumpTo = usePlayerStore((s) => s.jumpTo)
   const switchTrackSource = usePlayerStore((s) => s.switchTrackSource)
-  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue)
-  const clearQueue = usePlayerStore((s) => s.clearQueue)
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer)
 
   const favorites = useLibraryStore((s) => s.favorites)
@@ -461,18 +511,23 @@ export function MobileFullPlayer() {
     toast.success(added ? '已添加到我喜欢' : '已取消喜欢', currentTrack.name)
   }
 
-  const openArtistHome = async () => {
+  const openArtistHome = async (artistIndex = 0) => {
     const track = currentTrack
     if (!track || artistNavigating) return
-    const artistName = (track.artist?.[0] || '').trim()
+    const artistNames = (track.artist || []).map((name) => String(name || '').trim()).filter(Boolean)
+    const artistName = artistNames[artistIndex] || artistNames[0] || ''
     if (!artistName || artistName === '未知歌手') {
       toast.info('暂无歌手信息')
       return
     }
     setArtistNavigating(true)
     try {
-      // 网易云歌曲自带歌手 ID；其它音源 / 本地歌曲按歌手名解析到歌手主页 ID
-      let artistId = track.artistIds?.find((id) => /^\d+$/.test(String(id))) || track.artistIds?.[0]
+      // 多歌手时按点击位置取对应歌手；只有 artistIds 与歌手列表一一对应时才复用，避免错位
+      let artistId = ''
+      if (track.artistIds && track.artistIds.length === (track.artist || []).length) {
+        const candidate = track.artistIds[artistIndex]
+        if (candidate && /^\d+$/.test(String(candidate))) artistId = String(candidate)
+      }
       if (!artistId && typeof window.pulque.api.searchArtists === 'function') {
         const res = await window.pulque.api.searchArtists(artistName, 1, 5)
         const items = (Array.isArray(res?.items) ? res.items : []) as SearchArtist[]
@@ -483,7 +538,7 @@ export function MobileFullPlayer() {
           const n = norm(a.name)
           return n && (n.includes(target) || target.includes(n))
         })
-        artistId = exact?.id || fuzzy?.id || items[0]?.id
+        artistId = exact?.id || fuzzy?.id || items[0]?.id || ''
       }
       if (!artistId) {
         toast.info('未找到该歌手的歌手主页', artistName)
@@ -500,11 +555,33 @@ export function MobileFullPlayer() {
     }
   }
 
-  const onArtistKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      openArtistHome().catch(() => undefined)
+  const artistNames = (currentTrack?.artist || []).map((name) => String(name || '').trim()).filter(Boolean)
+
+  const renderArtistLinks = (extraClass = '') => {
+    if (!artistNames.length) {
+      return <span className={extraClass}>未知歌手</span>
     }
+    return (
+      <div className={cn('mobile-full-artist-links', extraClass)}>
+        {artistNames.map((name, index) => (
+          <span key={`${name}-${index}`} className="mobile-artist-link-item">
+            {index > 0 && <span className="mobile-artist-sep" aria-hidden="true">/</span>}
+            <button
+              type="button"
+              className="mobile-artist-link-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                openArtistHome(index).catch(() => undefined)
+              }}
+              disabled={artistNavigating}
+              aria-label={`查看歌手 ${name} 的主页`}
+            >
+              {name}
+            </button>
+          </span>
+        ))}
+      </div>
+    )
   }
 
   const shareTrack = async () => {
@@ -856,19 +933,7 @@ export function MobileFullPlayer() {
                 </button>
               </div>
               <div className="mobile-full-artist-row">
-                <div
-                  role="button"
-                  tabIndex={0}
-                  className="mobile-full-artist-name mobile-full-artist-link"
-                  onClick={() => {
-                    openArtistHome().catch(() => undefined)
-                  }}
-                  onKeyDown={onArtistKeyDown}
-                  aria-label={`查看歌手 ${currentTrack.artist.join(' / ') || '未知歌手'} 的主页`}
-                  aria-disabled={artistNavigating}
-                >
-                  <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
-                </div>
+                {renderArtistLinks('mobile-full-artist-name')}
                 {tagList.map((tag) => (
                   <span key={tag} className="mobile-full-pill">{tag}</span>
                 ))}
@@ -966,19 +1031,7 @@ export function MobileFullPlayer() {
               <div className="mobile-full-lyrics-head">
                 <div className="mobile-full-title-text">
                   <h1><MarqueeText text={currentTrack.name} /></h1>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className="mobile-full-lyrics-artist mobile-full-artist-link"
-                    onClick={() => {
-                      openArtistHome().catch(() => undefined)
-                    }}
-                    onKeyDown={onArtistKeyDown}
-                    aria-label={`查看歌手 ${currentTrack.artist.join(' / ') || '未知歌手'} 的主页`}
-                    aria-disabled={artistNavigating}
-                  >
-                    <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
-                  </div>
+                  {renderArtistLinks('mobile-full-lyrics-artist')}
                 </div>
                 <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
                   <QqHeart size={28} filled={isFav} />
@@ -1118,39 +1171,12 @@ export function MobileFullPlayer() {
                 </button>
               </div>
             ) : (
-              <div className="mobile-queue-list">
-                {queue.length > 0 && (
-                  <div className="mobile-queue-head" style={{ justifyContent: 'flex-end' }}>
-                    <button type="button" onClick={() => { clearQueue(); setSheet(null) }}>
-                      <Trash2 size={14} />清空
-                    </button>
-                  </div>
-                )}
-                {queue.map((t, i) => {
-                  const active = i === currentIndex || Boolean(currentTrack && t.id === currentTrack.id && t.source === currentTrack.source)
-                  return (
-                    <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
-                      <Cover src={t.pic} seed={t.name} track={t} size={40} radius={10} />
-                      <div className="mobile-queue-meta">
-                        <div>{t.name}</div>
-                        <span>{t.artist.join(' / ') || '未知歌手'}</span>
-                      </div>
-                      {active && <em>正在播放</em>}
-                      <button
-                        type="button"
-                        className="mobile-queue-remove"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          removeFromQueue(i)
-                        }}
-                        aria-label="移除"
-                      >
-                        <QqClose size={15} />
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
+              <MobileQueueList
+                queue={queue}
+                currentIndex={currentIndex}
+                currentTrackId={currentTrack?.id}
+                currentTrackSource={currentTrack?.source}
+              />
             )}
           </div>
         </div>
