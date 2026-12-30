@@ -35,6 +35,7 @@ import {
 } from '@shared/flac'
 import { toSimplified } from '@shared/tradSimp'
 import { coverQualityScore, pickCoverFromCandidates, upgradeNeteaseCover } from '@shared/cover'
+import { parseExternalPlaylistInput, resolveExternalPlaylistFromResponse } from '@shared/externalPlaylist'
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -1132,6 +1133,112 @@ export class MobileMusicApi {
 
   async playlist(id: string): Promise<OnlinePlaylist> {
     return this.cached(`playlist:${id}`, 30 * 60_000, () => this.nePlaylist(id))
+  }
+
+  /** 解析网易云音乐 / QQ 音乐分享歌单链接或歌单 ID */
+  async externalPlaylist(input: string): Promise<OnlinePlaylist> {
+    const parsed = parseExternalPlaylistInput(input)
+    if (!parsed) throw new Error('无法识别歌单链接，请输入网易云音乐或 QQ 音乐的歌单分享链接')
+    let platform = parsed.platform
+    let id = parsed.id
+    if (!id && parsed.needsResolve && parsed.url) {
+      const res = await httpRequest(parsed.url, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+          Referer: platform === 'qq' ? 'https://y.qq.com/' : 'https://music.163.com/'
+        },
+        timeout: 14_000
+      })
+      const finalUrl =
+        String(res.headers['location'] || res.headers['x-referer'] || (res as any).url || '') || parsed.url
+      id = resolveExternalPlaylistFromResponse(platform, finalUrl, res.text || '')
+      if (!id) throw new Error('短链接未能解析出歌单 ID，请复制完整的歌单分享链接后重试')
+    }
+    if (!id) throw new Error('无法识别歌单链接，请输入网易云音乐或 QQ 音乐的歌单分享链接')
+    if (platform === 'qq') return this.cached(`qq-playlist:${id}`, 30 * 60_000, () => this.qqPlaylist(id))
+    const netease = await this.playlist(id)
+    if (!netease.description) netease.description = `导入自网易云音乐歌单 ${id}`
+    return netease
+  }
+
+  private async qqPlaylist(id: string): Promise<OnlinePlaylist> {
+    const url =
+      `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?disstid=${encodeURIComponent(id)}` +
+      `&type=1&json=1&utf8=1&onlysong=0&format=json&g_tk=5381&tabnum=1&page=0&num=1000`
+    const res = await httpRequest(url, {
+      headers: {
+        Referer: `https://y.qq.com/n/ryqq/playlist/${id}`,
+        Origin: 'https://y.qq.com',
+        Accept: 'application/json, text/plain, */*'
+      },
+      timeout: 16_000
+    })
+    if (res.status >= 400) throw new Error(`QQ 音乐歌单接口错误（HTTP ${res.status}）`)
+    let data: any = res.data
+    if (typeof data === 'string') {
+      try {
+        data = JSON.parse(data.replace(/^callback\(|\)$/g, ''))
+      } catch {
+        throw new Error('QQ 音乐歌单数据解析失败')
+      }
+    }
+    const cd = data?.cdlist?.[0]
+    if (!cd || !Array.isArray(cd.songlist) || !cd.songlist.length) {
+      throw new Error('QQ 音乐歌单不存在、已删除，或该歌单未公开分享')
+    }
+    const QQ_PLATFORM = '拾光·QQ音乐（夏·立夏）'
+    const tracks: Track[] = []
+    const seen = new Set<string>()
+    for (const s of cd.songlist as any[]) {
+      const songmid = String(s?.songmid || s?.mid || '').trim()
+      const title = String(s?.songname || s?.name || '').trim()
+      if (!songmid || !title || seen.has(songmid)) continue
+      seen.add(songmid)
+      const singers = Array.isArray(s?.singer) ? s.singer.map((x: any) => String(x?.name || '').trim()).filter(Boolean) : []
+      const albumMid = String(s?.albummid || s?.albumMid || '').trim()
+      const artwork = albumMid ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg` : undefined
+      const interval = Number(s?.interval || 0)
+      const raw = {
+        id: songmid,
+        title,
+        artist: singers.join(' / ') || '未知歌手',
+        album: String(s?.albumname || s?.album || '').trim(),
+        albumMid,
+        artwork,
+        duration: interval
+      }
+      tracks.push(
+        stripTrack({
+          id: `mf:${QQ_PLATFORM}:${songmid}`,
+          name: title,
+          artist: singers.length ? singers : ['未知歌手'],
+          album: raw.album || '未知专辑',
+          pic: artwork || null,
+          source: 'musicfree',
+          url_id: songmid,
+          lyric_id: songmid,
+          duration: interval > 0 ? interval * 1000 : 0,
+          fee: 0,
+          mfPlatform: QQ_PLATFORM,
+          mfId: songmid,
+          mfRaw: raw
+        })
+      )
+    }
+    if (!tracks.length) throw new Error('QQ 音乐歌单中没有可导入的歌曲')
+    const coverRaw = String(cd.logo || cd.disslogo || '').trim()
+    const cover = coverRaw.replace(/^http:\/\//i, 'https://') || tracks.find((t) => t.pic)?.pic || null
+    return {
+      id: `qq:${id}`,
+      name: String(cd.dissname || 'QQ音乐歌单'),
+      cover,
+      description: String(cd.describe || cd.desc || '').trim() || `导入自QQ音乐歌单 ${id}`,
+      creator: String(cd.nickname || cd.creator?.nick || cd.uin || '').trim() || undefined,
+      trackCount: tracks.length,
+      playCount: Number(cd.visitnum || cd.playnum || 0) || undefined,
+      tracks,
+      isChart: false
+    }
   }
 
   private async neToplist(): Promise<OnlinePlaylist[]> {

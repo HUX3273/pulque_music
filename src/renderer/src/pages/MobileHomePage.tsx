@@ -12,7 +12,6 @@ import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, 
 import { isFavoriteTrack } from '@/lib/localSync'
 import { ShuageFeed } from '@/components/ShuageFeed'
 import { MobileSquarePage } from './MobileSquarePage'
-import { MobileListenPage } from './MobileListenPage'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -32,7 +31,7 @@ function readHomeCache(): HomeData | null {
   return null
 }
 
-const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书'] as const
+const HOME_TABS = ['推荐', '刷歌', '乐馆'] as const
 type HomeTab = (typeof HOME_TABS)[number]
 
 function tabIndexFromStore(tab: string): number {
@@ -553,8 +552,7 @@ export function MobileHomePage() {
     if (bar) bar.classList.remove('dragging')
     tabElsRef.current.forEach((el) => {
       if (!el) return
-      el.style.fontSize = ''
-      el.style.fontWeight = ''
+      el.style.transform = ''
       el.style.color = ''
       const caret = el.querySelector<HTMLElement>('.qq-home-caret')
       if (caret) {
@@ -568,13 +566,12 @@ export function MobileHomePage() {
     const bar = tabsBarRef.current
     if (!bar) return
     bar.classList.add('dragging')
-    const width = pagerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 412) || 412
-    const u = width / 1264
     tabElsRef.current.forEach((el, i) => {
       if (!el) return
       const p = Math.max(0, Math.min(1, 1 - Math.abs(i - pos)))
-      el.style.fontSize = `${(u * (40 + 6 * p)).toFixed(2)}px`
-      el.style.fontWeight = p > 0.55 ? '800' : '600'
+      // 仅使用合成层属性（transform/color/opacity），避免拖动过程中修改 font-size / font-weight
+      // 触发布局重排，从而消除停在两页中间时的闪烁与字体跳动。
+      el.style.transform = `scale(${(1 + 0.14 * p).toFixed(3)})`
       const r = Math.round(142 + (245 - 142) * p)
       const g = Math.round(142 + (245 - 142) * p)
       const b = Math.round(147 + (247 - 147) * p)
@@ -642,7 +639,8 @@ export function MobileHomePage() {
     ro?.observe(viewport)
     window.addEventListener('resize', onResize)
 
-    const IGNORE = 'input, textarea, select, .shuage-progress, .qq-square-charts, .qq-square-cats, .qq-listen-chips, [data-home-swipe-ignore]'
+    const IGNORE =
+      'input, textarea, select, .shuage-progress, .qq-hero-cards, .qq-song-columns, .qq-program-columns, .qq-recent-scroll, .qq-square-banner, .qq-square-charts, .qq-square-cats, .qq-square-v2 .qq-sp-cards, [data-home-swipe-ignore]'
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
     let lastDx = 0
@@ -849,7 +847,7 @@ export function MobileHomePage() {
                   </div>
                 ) : (
                   <>
-          <div className="qq-hero-cards">
+          <div className="qq-hero-cards" data-home-swipe-ignore>
             {(cards.length ? cards : [null, null, null]).map((pl, idx) => {
               const title = idx === 0 ? 'For You' : idx === 1 ? 'Daily 30' : 'Mood'
               const subtitle = idx === 0 ? '猜你喜欢-沉浸刷歌' : idx === 1 ? '每日30首' : '心情电台'
@@ -915,7 +913,7 @@ export function MobileHomePage() {
                 <QqRefresh size={18} className={refreshing ? 'spin' : ''} />
               </button>
             </div>
-            <div className="qq-song-columns">
+            <div className="qq-song-columns" data-home-swipe-ignore>
               {redColumns.length === 0 && (
                 <div className="qq-inline-empty">收藏或播放几首歌后，这里会出现你的专属推荐</div>
               )}
@@ -965,7 +963,7 @@ export function MobileHomePage() {
                   <QqClose size={18} />
                 </button>
               </div>
-              <div className="qq-program-columns">
+              <div className="qq-program-columns" data-home-swipe-ignore>
                 {programColumns.map((col, ci) => (
                   <div key={`pcol-${ci}`} className="qq-program-col">
                     {col.map((pl) => (
@@ -1021,10 +1019,6 @@ export function MobileHomePage() {
 
           <section className="qq-home-page" aria-hidden={index !== 2}>
             {mountedPages.includes(2) && <MobileSquarePage embedded active={index === 2} />}
-          </section>
-
-          <section className="qq-home-page" aria-hidden={index !== 3}>
-            {mountedPages.includes(3) && <MobileListenPage embedded active={index === 3} />}
           </section>
         </div>
       </div>

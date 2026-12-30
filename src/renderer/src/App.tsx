@@ -36,7 +36,6 @@ const MobileDownloadsPage = lazy(() => import('@/pages/MobileDownloadsPage').the
 const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then((m) => ({ default: m.MobileSettingsPage })))
 const MobileHistoryPage = lazy(() => import('@/pages/MobileHistoryPage').then((m) => ({ default: m.MobileHistoryPage })))
 const MobileSquarePage = lazy(() => import('@/pages/MobileSquarePage').then((m) => ({ default: m.MobileSquarePage })))
-const MobileListenPage = lazy(() => import('@/pages/MobileListenPage').then((m) => ({ default: m.MobileListenPage })))
 const MobilePlaylistPage = lazy(() => import('@/pages/MobilePlaylistPage').then((m) => ({ default: m.MobilePlaylistPage })))
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
 const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
@@ -628,8 +627,6 @@ export default function App() {
         return <MobileHistoryPage />
       case 'square':
         return <MobileSquarePage />
-      case 'listen':
-        return <MobileListenPage />
       case 'playlist':
         return <MobilePlaylistPage key={`${page.kind}:${page.id}`} id={page.id} kind={page.kind} title={page.title} cover={page.cover} />
       default:
@@ -641,13 +638,13 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'listen', 'playlist'].includes(page.name)
-    const hideMini = page.name === 'settings' || (page.name === 'home' && homeTab === '刷歌')
+    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'playlist'].includes(page.name)
+    const isShuage = page.name === 'home' && homeTab === '刷歌'
+    const hideMini = page.name === 'settings' || isShuage
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
     const isHomeShell = page.name === 'home'
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}`}>
-        {!hideHeader && <MobileHeader />}
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}${isShuage ? ' qq-shuage-shell' : ''}`}>{!hideHeader && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
           <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}>
             <Suspense fallback={null}>{renderMobilePage()}</Suspense>

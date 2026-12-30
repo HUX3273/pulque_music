@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { Track } from '@shared/types'
 import {
   Download,
@@ -122,11 +122,16 @@ function FeedPage({
   timeCurRef
 }: FeedPageProps) {
   const bgPic = track.pic || ''
+  const coverKey = `${track.source}:${track.id}:${bgPic}`
   const feeTag = Number(track.fee || 0) === 1 ? 'VIP' : Number(track.fee || 0) === 4 ? '付费' : Number(track.fee || 0) === 8 ? '限免' : ''
+  const popularity = Number((track as any).popularity || 0)
+  const favCountLabel = popularity > 0 ? formatCount(popularity) : ''
   return (
     <div className={`shuage-page ${role}`} ref={pageRef} aria-hidden={!interactive}>
       <div className="shuage-bg">
-        <Cover src={bgPic} seed={track.name || 'pulque'} track={track} />
+        <div className="shuage-bg-inner" key={`bg-${coverKey}`}>
+          <Cover src={bgPic} seed={track.name || 'pulque'} track={track} />
+        </div>
       </div>
       <div className="shuage-shade" />
       <div
@@ -135,7 +140,9 @@ function FeedPage({
         role={interactive ? 'button' : undefined}
         aria-label={interactive ? '播放或暂停' : undefined}
       >
-        <Cover src={track.pic} seed={track.name} track={track} />
+        <div className="shuage-art-inner" key={`art-${coverKey}`}>
+          <Cover src={track.pic} seed={track.name} track={track} />
+        </div>
       </div>
 
       <div className="shuage-info">
@@ -148,16 +155,30 @@ function FeedPage({
             tabIndex={interactive ? 0 : -1}
             aria-label={fav ? '取消喜欢' : '喜欢'}
           >
-            <Heart size={84} strokeWidth={1.7} fill={fav ? 'currentColor' : 'none'} />
+            <Heart className="shuage-heart-icon" size={84} strokeWidth={1.9} fill={fav ? 'currentColor' : 'none'} />
+            {favCountLabel ? <em className="shuage-heart-count">{favCountLabel}</em> : null}
           </button>
         </div>
         <div className="shuage-artist-row">
           <p className="shuage-artist">{(track.artist || []).join(' / ') || '未知歌手'}</p>
           {feeTag && <em className="shuage-fee">{feeTag}</em>}
+          <button
+            type="button"
+            className="shuage-artist-more"
+            onClick={interactive ? onMore : undefined}
+            tabIndex={interactive ? 0 : -1}
+            aria-label="更多操作"
+          >
+            <svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="4.5" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <circle cx="12" cy="19.5" r="2" />
+            </svg>
+          </button>
         </div>
         <div className="shuage-lyrics">
           {lines.map((line, i) => (
-            <p key={`${i}-${line}`} className={i === 0 ? 'current' : 'next'}>
+            <p key={`${i}-${line}`} className={i === lines.length - 1 ? 'current' : 'prev'}>
               {line}
             </p>
           ))}
@@ -168,11 +189,11 @@ function FeedPage({
 
       <div className="shuage-actions">
         <button type="button" className="shuage-action" onClick={onSearch} tabIndex={interactive ? 0 : -1} aria-label="搜索相似歌曲">
-          <Search size={56} strokeWidth={1.7} />
+          <Search size={56} strokeWidth={1.8} />
         </button>
         <button type="button" className="shuage-action" onClick={onLyricMatch} tabIndex={interactive ? 0 : -1} aria-label="匹配歌词">
-          <MicVocal size={56} strokeWidth={1.7} />
-          <em className="shuage-badge text">音效</em>
+          <MicVocal size={56} strokeWidth={1.8} />
+          <em className="shuage-badge text">上新</em>
         </button>
         <button
           type="button"
@@ -181,7 +202,7 @@ function FeedPage({
           tabIndex={interactive ? 0 : -1}
           aria-label={downloaded ? '已下载' : '下载'}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M12 4.2v10.6" />
             <path d="m7.6 10.6 4.4 4.4 4.4-4.4" />
             <path d="M4.3 15.6c1 2.9 3.9 4.2 7.7 4.2s6.7-1.3 7.7-4.2" />
@@ -189,7 +210,7 @@ function FeedPage({
           <em className="shuage-coin">¥</em>
         </button>
         <button type="button" className="shuage-action" onClick={onComments} tabIndex={interactive ? 0 : -1} aria-label="评论">
-          <MessageCircle size={54} strokeWidth={1.7} />
+          <MessageCircle size={54} strokeWidth={1.8} />
           {commentCount != null && commentCount > 0 ? <em className="shuage-badge">{formatCount(commentCount)}</em> : null}
         </button>
         <button type="button" className="shuage-action more" onClick={onMore} tabIndex={interactive ? 0 : -1} aria-label="更多">
@@ -242,7 +263,6 @@ export function ShuageFeed({
   const queue = usePlayerStore((s) => s.queue)
   const currentIndex = usePlayerStore((s) => s.currentIndex)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
-  const currentTime = usePlayerStore((s) => s.currentTime)
   const duration = usePlayerStore((s) => s.duration)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const seek = usePlayerStore((s) => s.seek)
@@ -263,16 +283,17 @@ export function ShuageFeed({
   const lyricLoadingMap = useLyricsStore((s) => s.loading)
 
   const [commentCount, setCommentCount] = useState<number | null>(null)
-  const [seekPreview, setSeekPreview] = useState<number | null>(null)
+  const [, forceLyric] = useReducer((n: number) => n + 1, 0)
   const seekPreviewRef = useRef<number | null>(null)
-  seekPreviewRef.current = seekPreview
-
+  const lyricKeyRef = useRef('')
   const track = currentTrack
   const len = queue.length
   const prevTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex - 1 + len) % len] : null
   const nextTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex + 1) % len] : null
   const trackDuration = duration > 0 ? duration : track?.duration || 0
-  const baseProgress = trackDuration > 0 ? Math.max(0, Math.min(1, currentTime / trackDuration)) : 0
+  const renderNow = usePlayerStore.getState().currentTime || 0
+  const baseProgress = trackDuration > 0 ? Math.max(0, Math.min(1, renderNow / trackDuration)) : 0
+  const seekPreview = seekPreviewRef.current
   const progress = seekPreview ?? baseProgress
 
   const prevIndexRef = useRef(currentIndex)
@@ -301,26 +322,71 @@ export function ShuageFeed({
     queueLen: queue.length
   }
 
+  const updateProgressDom = () => {
+    const fill = fillRef.current
+    const thumb = thumbRef.current
+    const timeCur = timeCurRef.current
+    if (!fill && !thumb && !timeCur) return
+    const st = usePlayerStore.getState()
+    const t = st.currentTrack
+    const dur = st.duration > 0 ? st.duration : t?.duration || 0
+    const preview = seekPreviewRef.current
+    const ratio = preview != null ? preview : dur > 0 ? Math.max(0, Math.min(1, st.currentTime / dur)) : 0
+    const pct = `${(ratio * 100).toFixed(2)}%`
+    if (fill) fill.style.width = pct
+    if (thumb) thumb.style.left = pct
+    if (timeCur) timeCur.textContent = feedTime((preview != null ? ratio * dur : st.currentTime) / 1000)
+  }
+
   const getLyricLines = (t: Track | null, active: boolean): string[] => {
     if (!t) return []
-    const parsed = lyricCache[lyricKey(t)]
+    const key = lyricKey(t)
+    const parsed = lyricCache[key]
     if (!parsed || !parsed.lines.length) {
-      if (lyricLoadingMap[lyricKey(t)]) return ['歌词加载中…']
+      if (lyricLoadingMap[key]) return ['歌词加载中…']
       return ['暂无歌词']
     }
     if (active) {
-      const win = getLyricWindow(parsed, currentTime)
+      const nowTime = usePlayerStore.getState().currentTime || 0
+      const win = getLyricWindow(parsed, nowTime)
       if (win.index < 0) {
         const first = parsed.lines[0]?.text || ''
         const second = parsed.lines[1]?.text || ''
         return [first, second].filter(Boolean)
       }
-      const lines = [win.current, win.next].filter(Boolean)
-      if (win.translation) lines[1] = lines[1] ? `${lines[1]} · ${win.translation}` : win.translation
-      return lines.slice(0, 2)
+      const prevLine = win.index > 0 ? parsed.lines[win.index - 1]?.text || '' : ''
+      const curLine = win.translation ? `${win.current} · ${win.translation}` : win.current
+      return [prevLine, curLine].filter(Boolean)
     }
     return [parsed.lines[0]?.text || '', parsed.lines[1]?.text || ''].filter(Boolean)
   }
+
+  // 轻量定时器：只更新进度条 DOM（不触发 React 重渲染），歌词行变化时才触发一次重渲染。
+  // 这样刷歌页在播放过程中不会每 250ms 重渲染三页大图层，首页横向拖动停在中途也不会闪烁。
+  useEffect(() => {
+    if (!track) return
+    const lyricDriftKey = () => {
+      const t = usePlayerStore.getState().currentTrack
+      if (!t) return ''
+      const k = lyricKey(t)
+      const parsed = useLyricsStore.getState().cache[k]
+      if (!parsed || !parsed.lines.length) return `${k}|${useLyricsStore.getState().loading[k] ? 'loading' : 'empty'}`
+      const win = getLyricWindow(parsed, usePlayerStore.getState().currentTime || 0)
+      return `${k}|${win.index}|${win.current}|${win.translation || ''}`
+    }
+    const tick = () => {
+      updateProgressDom()
+      const nextKey = lyricDriftKey()
+      if (nextKey !== lyricKeyRef.current) {
+        lyricKeyRef.current = nextKey
+        forceLyric()
+      }
+    }
+    tick()
+    const timer = window.setInterval(tick, 160)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.source, track?.id, lyricCache, lyricLoadingMap])
 
   const isDownloaded = (t: Track) =>
     tasks.some(
@@ -570,14 +636,13 @@ export function ShuageFeed({
       const rect = bar.getBoundingClientRect()
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
       pendingSeek = ratio
-      // 用 rAF 合并到每帧一次 setState，进度条 & 时间文字由 React 统一渲染，避免与歌曲进度回写打架
+      seekPreviewRef.current = ratio
+      // 直接更新进度条 DOM（rAF 合并），拖动期间不触发整页 React 重渲染
       if (!raf) {
         raf = window.requestAnimationFrame(() => {
           raf = 0
-          if (pendingSeek != null) {
-            setSeekPreview(pendingSeek)
-            pendingSeek = null
-          }
+          updateProgressDom()
+          pendingSeek = null
         })
       }
     }
@@ -659,7 +724,7 @@ export function ShuageFeed({
         raf = 0
       }
       if (st.mode === 'seek') {
-        const ratio = pendingSeek ?? seekPreviewRef.current
+        const ratio = seekPreviewRef.current
         pendingSeek = null
         if (commit && ratio != null) {
           const dur = usePlayerStore.getState().duration || usePlayerStore.getState().currentTrack?.duration || 0
@@ -667,7 +732,8 @@ export function ShuageFeed({
             seek((ratio * dur) / 1000)
           }
         }
-        setSeekPreview(null)
+        seekPreviewRef.current = null
+        updateProgressDom()
         return
       }
       // 兜底：部分 WebView / 输入注入的滑动只有 touchstart + touchend（无 touchmove），用起止坐标判断上下翻页
@@ -891,7 +957,7 @@ export function ShuageFeed({
         downloaded={isDownloaded(t)}
         commentCount={active ? commentCount : null}
         progress={tProgress}
-        timeLabel={active ? feedTime(seekPreview != null ? (seekPreview * trackDuration) / 1000 : currentTime / 1000) : '00:00'}
+        timeLabel={active ? feedTime(seekPreview != null ? (seekPreview * trackDuration) / 1000 : renderNow / 1000) : '00:00'}
         durationLabel={feedTime(tDuration / 1000)}
         interactive={active}
         onArtClick={active ? () => togglePlay().catch(() => undefined) : undefined}

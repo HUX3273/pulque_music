@@ -114,9 +114,9 @@ export function MobileSquarePage({ embedded = false, active = true }: MobileSqua
 
   useHorizontalSwipe(rootRef, {
     enabled: !embedded,
-    canNext: true,
+    canNext: false,
     canPrev: true,
-    onNext: () => navigate({ name: 'listen' }),
+    onNext: () => undefined,
     onPrev: () => {
       setHomeTab('刷歌')
       navigate({ name: 'home' })

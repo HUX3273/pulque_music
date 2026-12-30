@@ -208,6 +208,7 @@ export function installMobileShim(): void {
       home: (force = false) => mobileApi.home(force),
       charts: () => mobileApi.charts(),
       playlist: (id: string) => mobileApi.playlist(id),
+      externalPlaylist: (input: string) => mobileApi.externalPlaylist(input),
       playlistSquare: (cat: string, order: string, limit: number, offset: number) =>
         mobileApi.playlistSquare(cat, order, limit, offset),
       artist: (id: string) => mobileApi.artist(id),

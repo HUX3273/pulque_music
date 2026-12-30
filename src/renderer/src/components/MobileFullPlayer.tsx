@@ -912,7 +912,7 @@ export function MobileFullPlayer() {
             if (dx > 50 || dy > 60) setSheet(null)
           }}
         >
-          <div className="mobile-sheet" ref={sheetRef} onClick={(e) => e.stopPropagation()}>
+          <div className={cn('mobile-sheet', sheet === 'queue' && 'mobile-sheet-queue')} ref={sheetRef} onClick={(e) => e.stopPropagation()}>
             <div className="mobile-sheet-head">
               {sheet === 'queue' ? (
                 <strong className="mobile-sheet-title-with-count">

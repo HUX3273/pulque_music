@@ -12388,3 +12388,876 @@
   padding: 7px 14px;
   border-radius: 999px;
 }
+/* ============================================================
+   1.7.9
+   1) 首页：头部 / 标签浮层化，页面内容自补偿顶部间距，切页零布局跳动
+   2) 刷歌：按 QQ 音乐原生参考图 1:1 重构（满宽出血渐隐封面 + 大字号信息 + 大角标操作 + 粗进度条 + 透明底栏）
+   3) 设置 / 弹窗字号对齐本地列表
+   4) 播放队列头部固定、外部歌单导入等配套样式
+   ============================================================ */
+.mobile-shell.qq-home-shell .mobile-main {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+.mobile-shell.qq-home-shell .mobile-page-wrap.qq-wrap {
+  padding-bottom: 0 !important;
+}
+/* 关键：首页分页器不能声明 touch-action: pan-y，否则祖先链会禁用原生横向滚动，
+   导致推荐页卡片、红心歌曲列、乐馆横幅/榜单等局部左右滑组件失效。
+   横向切页由 JS touchmove 在锁定横向后 preventDefault 接管，纵向仍交给浏览器原生滚动。 */
+.mobile-shell.qq-home-shell .qq-home-pager {
+  touch-action: auto;
+}
+/* 刷歌沉浸态：顶栏平滑淡出/淡入，而不是瞬间卸载造成顶部闪跳 */
+.mobile-shell .mobile-header.qq-header {
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell.qq-shuage-shell .mobile-header.qq-header {
+  opacity: 0;
+  transform: translate3d(0, -30%, 0);
+  pointer-events: none;
+}
+.mobile-shell.qq-home-shell .qq-home-tabs {
+  position: absolute;
+  top: calc(var(--u) * 112 + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  z-index: 35;
+  box-sizing: border-box;
+  background: #09090b;
+  will-change: transform;
+}
+.mobile-shell.qq-home-shell .qq-home-tab {
+  font-size: calc(var(--u) * 40) !important;
+  font-weight: 700 !important;
+  transform-origin: 50% 55%;
+  will-change: transform;
+  transition: color 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell.qq-home-shell .qq-home-tab.active {
+  color: #f5f5f7;
+  font-size: calc(var(--u) * 40) !important;
+  font-weight: 700 !important;
+  transform: scale(1.16);
+}
+.mobile-shell.qq-home-shell .qq-home-tabs.dragging .qq-home-tab {
+  transition: none;
+}
+.mobile-shell.qq-home-shell .qq-home-page-recommend .qq-home-recommend,
+.mobile-shell.qq-home-shell .qq-home-page .qq-subpage.qq-embed {
+  padding-top: calc(var(--u) * 256 + env(safe-area-inset-top)) !important;
+}
+.mobile-shell.qq-shuage-shell .qq-home-tabs {
+  background: transparent;
+}
+.mobile-shell.qq-shuage-shell .qq-home-tab {
+  color: rgba(255, 255, 255, 0.62);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+.mobile-shell.qq-shuage-shell .qq-home-tab.active {
+  color: #ffffff;
+}
+
+/* 刷歌底部导航：透明两键（参考图 25% / 75%） */
+.mobile-shell.qq-shuage-shell .mobile-nav {
+  height: calc(var(--u) * 190 + env(safe-area-inset-bottom));
+  padding: 0 0 env(safe-area-inset-bottom);
+  align-items: flex-end;
+  background: transparent !important;
+  border-top: none !important;
+  box-shadow: none !important;
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-item {
+  height: calc(var(--u) * 150);
+  justify-content: flex-end;
+  padding-bottom: calc(var(--u) * 18);
+  color: rgba(255, 255, 255, 0.55);
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-item.ai-tab {
+  display: none;
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-item.active {
+  color: #ffffff;
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-icon {
+  height: auto;
+  background: transparent !important;
+  transform: none !important;
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-icon svg {
+  width: calc(var(--u) * 56);
+  height: calc(var(--u) * 56);
+}
+.mobile-shell.qq-shuage-shell .mobile-nav-item > span:last-child {
+  margin-top: calc(var(--u) * 14);
+  font-size: calc(var(--u) * 34);
+  font-weight: 600;
+  color: inherit;
+}
+
+/* ---------- 刷歌：满宽出血封面 + 沉浸布局 ---------- */
+.mobile-shell .shuage-feed {
+  background: #141216;
+}
+.mobile-shell .shuage-feed .shuage-bg {
+  background: #1a171d;
+}
+.mobile-shell .shuage-feed .shuage-bg-inner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  animation: shuageBgIn 0.55s ease both;
+}
+.mobile-shell .shuage-feed .shuage-bg img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+  filter: blur(30px) saturate(0.84) brightness(0.62);
+  transform: scale(1.5);
+  transform-origin: center center;
+}
+.mobile-shell .shuage-feed .shuage-shade {
+  z-index: 1;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 5, 8, 0.08) 0%,
+    rgba(6, 5, 8, 0.1) 34%,
+    rgba(8, 7, 10, 0.5) 58%,
+    rgba(8, 7, 10, 0.82) 100%
+  );
+}
+.mobile-shell .shuage-feed .shuage-page {
+  padding: 0 !important;
+  display: block;
+  background: #151317;
+}
+.mobile-shell .shuage-feed .shuage-art {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: auto;
+  width: 100%;
+  height: calc(var(--u) * 1380);
+  margin: 0 !important;
+  padding: 0;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden;
+  z-index: 2;
+  background: #201c23;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 1) 64%,
+    rgba(0, 0, 0, 0.62) 82%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 1) 64%,
+    rgba(0, 0, 0, 0.62) 82%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+.mobile-shell .shuage-feed .shuage-art-inner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  animation: shuageArtIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mobile-shell .shuage-feed .shuage-art .cover {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.mobile-shell .shuage-feed .shuage-art img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+  object-position: center center;
+}
+.mobile-shell .shuage-feed .shuage-info {
+  position: absolute;
+  top: calc(var(--u) * 1490);
+  left: calc(var(--u) * 100);
+  right: calc(var(--u) * 54);
+  margin: 0 !important;
+  z-index: 4;
+}
+.mobile-shell .shuage-feed .shuage-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin: 0;
+}
+.mobile-shell .shuage-feed .shuage-title-row h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: calc(var(--u) * 82);
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.3);
+}
+.mobile-shell .shuage-feed .shuage-heart {
+  position: relative;
+  flex: 0 0 auto;
+  width: calc(var(--u) * 190);
+  height: calc(var(--u) * 120);
+  margin: calc(var(--u) * -18) 0 0 calc(var(--u) * 18);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  background: none;
+  border: none;
+  color: #ffffff;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell .shuage-feed .shuage-heart:active {
+  transform: scale(0.9);
+}
+.mobile-shell .shuage-feed .shuage-heart-icon {
+  width: calc(var(--u) * 88) !important;
+  height: calc(var(--u) * 88) !important;
+  color: #ffffff;
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.28));
+  transition: color 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell .shuage-feed .shuage-heart.active .shuage-heart-icon {
+  color: #ff3b5c;
+  animation: shuageHeartPop 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell .shuage-feed .shuage-heart-count {
+  position: absolute;
+  top: calc(var(--u) * -12);
+  right: 0;
+  font-style: normal;
+  font-size: calc(var(--u) * 30);
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  white-space: nowrap;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.3);
+}
+.mobile-shell .shuage-feed .shuage-artist-row {
+  display: flex;
+  align-items: center;
+  margin-top: calc(var(--u) * 42);
+}
+.mobile-shell .shuage-feed .shuage-artist {
+  margin: 0;
+  font-size: calc(var(--u) * 56);
+  line-height: 1.15;
+  font-weight: 700;
+  color: #ffffff;
+  max-width: calc(100% - calc(var(--u) * 140));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+}
+.mobile-shell .shuage-feed .shuage-fee {
+  flex: 0 0 auto;
+  margin-left: calc(var(--u) * 14);
+  padding: calc(var(--u) * 4) calc(var(--u) * 12);
+  border-radius: calc(var(--u) * 8);
+  background: rgba(255, 216, 77, 0.92);
+  color: #4a3600;
+  font-style: normal;
+  font-size: calc(var(--u) * 26);
+  font-weight: 800;
+  line-height: 1.15;
+}
+.mobile-shell .shuage-feed .shuage-artist-more {
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: calc(var(--u) * 70);
+  height: calc(var(--u) * 70);
+  padding: calc(var(--u) * 12) calc(var(--u) * 20);
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.94);
+  box-sizing: border-box;
+}
+.mobile-shell .shuage-feed .shuage-lyrics {
+  margin-top: calc(var(--u) * 36);
+  min-height: calc(var(--u) * 196);
+}
+.mobile-shell .shuage-feed .shuage-lyrics p {
+  margin: 0;
+  font-size: calc(var(--u) * 56);
+  line-height: 1.76;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.26);
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.prev {
+  color: rgba(255, 255, 255, 0.56);
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.current {
+  color: rgba(255, 255, 255, 0.95);
+  font-weight: 700;
+  animation: shuageLyricIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mobile-shell .shuage-feed .shuage-spacer {
+  display: none !important;
+}
+.mobile-shell .shuage-feed .shuage-actions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 58px + 88px);
+  height: calc(var(--u) * 100);
+  margin: 0;
+  padding: 0 calc(var(--u) * 60);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  z-index: 4;
+}
+.mobile-shell .shuage-feed .shuage-action {
+  position: relative;
+  width: calc(var(--u) * 180);
+  height: calc(var(--u) * 100);
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell .shuage-feed .shuage-action:active {
+  transform: scale(0.88);
+}
+.mobile-shell .shuage-feed .shuage-action svg {
+  width: calc(var(--u) * 64) !important;
+  height: calc(var(--u) * 64) !important;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.26));
+}
+.mobile-shell .shuage-feed .shuage-action.more svg {
+  width: calc(var(--u) * 44) !important;
+  height: calc(var(--u) * 64) !important;
+}
+.mobile-shell .shuage-feed .shuage-badge {
+  position: absolute;
+  top: calc(var(--u) * -10);
+  right: calc(var(--u) * 2);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: #ffffff;
+  font-style: normal;
+  font-size: calc(var(--u) * 30);
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.32);
+}
+.mobile-shell .shuage-feed .shuage-badge.text {
+  top: calc(var(--u) * -16);
+  right: calc(var(--u) * -4);
+  padding: calc(var(--u) * 4) calc(var(--u) * 10);
+  border-radius: calc(var(--u) * 8);
+  background: #ffffff;
+  color: #17171a;
+  font-size: calc(var(--u) * 26);
+  font-weight: 800;
+  text-shadow: none;
+}
+.mobile-shell .shuage-feed .shuage-coin {
+  position: absolute;
+  right: calc(var(--u) * 34);
+  bottom: calc(var(--u) * 10);
+  width: calc(var(--u) * 32);
+  height: calc(var(--u) * 32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #ffd84d;
+  color: #5b4300;
+  font-style: normal;
+  font-size: calc(var(--u) * 22);
+  font-weight: 800;
+  line-height: 1;
+}
+.mobile-shell .shuage-feed .shuage-progress-block {
+  position: absolute;
+  left: calc(var(--u) * 100);
+  right: calc(var(--u) * 100);
+  bottom: calc(env(safe-area-inset-bottom) + 58px + 30px);
+  margin: 0 !important;
+  z-index: 4;
+}
+.mobile-shell .shuage-feed .shuage-progress {
+  position: relative;
+  height: calc(var(--u) * 14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  touch-action: none;
+}
+.mobile-shell .shuage-feed .shuage-progress::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--u) * -38);
+  bottom: calc(var(--u) * -38);
+}
+.mobile-shell .shuage-feed .shuage-progress-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: width 0.18s linear;
+}
+.mobile-shell .shuage-feed .shuage-progress-thumb {
+  position: absolute;
+  top: 50%;
+  width: calc(var(--u) * 24);
+  height: calc(var(--u) * 24);
+  margin: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  transform: translate(-50%, -50%);
+}
+.mobile-shell .shuage-feed .shuage-times {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: calc(var(--u) * 26);
+  font-size: calc(var(--u) * 30);
+  font-weight: 500;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 刷歌过渡动画 */
+@keyframes shuageBgIn {
+  from { opacity: 0; transform: scale(1.04); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes shuageArtIn {
+  from { opacity: 0; transform: scale(1.045); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes shuageLyricIn {
+  from { opacity: 0; transform: translate3d(0, calc(var(--u) * 10), 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes shuageHeartPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.24); }
+  100% { transform: scale(1); }
+}
+
+/* ---------- 播放队列：头部计数固定不随滚动消失 ---------- */
+.mobile-sheet.mobile-sheet-queue {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+.mobile-sheet-queue .mobile-sheet-head {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 3;
+  padding: 10px 2px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+.mobile-sheet-queue .mobile-queue-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+}
+.mobile-sheet-queue .mobile-sheet-head strong {
+  font-size: 18px;
+}
+.mobile-sheet-queue .mobile-sheet-head button {
+  width: 36px;
+  height: 36px;
+}
+.mobile-sheet-queue .mobile-sheet-count {
+  font-size: 13px;
+}
+
+/* ---------- 设置页字号 / 行高：对齐「本地」列表（标题 44u，副文 32u） ---------- */
+.mobile-shell .qq-set-group-label {
+  padding: calc(var(--u) * 30) calc(var(--u) * 44) calc(var(--u) * 16);
+  font-size: calc(var(--u) * 38);
+  font-weight: 600;
+}
+.mobile-shell .qq-set-row {
+  min-height: calc(var(--u) * 184);
+  padding: calc(var(--u) * 26) calc(var(--u) * 30);
+}
+.mobile-shell .qq-set-row-text strong {
+  font-size: calc(var(--u) * 50);
+  font-weight: 700;
+  line-height: 1.28;
+}
+.mobile-shell .qq-set-row-text span {
+  margin-top: calc(var(--u) * 10);
+  font-size: calc(var(--u) * 38);
+  line-height: 1.35;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mobile-shell .qq-set-value {
+  font-size: calc(var(--u) * 38);
+}
+.mobile-shell .qq-set-row svg {
+  width: calc(var(--u) * 44);
+  height: calc(var(--u) * 44);
+}
+.mobile-shell .qq-set-icon {
+  width: calc(var(--u) * 80);
+  height: calc(var(--u) * 80);
+}
+
+/* ---------- 设置内 / 通用弹层（qq-sheet）字号对齐本地列表 ---------- */
+.qq-sheet-backdrop .qq-sheet-head {
+  padding: calc(var(--u) * 30) 0 calc(var(--u) * 18);
+}
+.qq-sheet-backdrop .qq-sheet-head-text h3 {
+  font-size: calc(var(--u) * 50);
+  font-weight: 750;
+  line-height: 1.2;
+}
+.qq-sheet-backdrop .qq-sheet-head-text p {
+  margin-top: calc(var(--u) * 10);
+  font-size: calc(var(--u) * 38);
+  line-height: 1.35;
+}
+.qq-sheet-backdrop .qq-sheet-close {
+  width: calc(var(--u) * 72);
+  height: calc(var(--u) * 72);
+}
+.qq-sheet-backdrop .qq-sheet-close svg {
+  width: calc(var(--u) * 36);
+  height: calc(var(--u) * 36);
+}
+.qq-sheet-backdrop .qq-sheet-body {
+  padding: calc(var(--u) * 4) 0 calc(var(--u) * 24);
+}
+.qq-sheet-backdrop .qq-sheet-option {
+  min-height: calc(var(--u) * 156);
+  padding: calc(var(--u) * 24) calc(var(--u) * 4);
+}
+.qq-sheet-backdrop .qq-sheet-option-text strong {
+  font-size: calc(var(--u) * 50);
+  font-weight: 650;
+  line-height: 1.28;
+}
+.qq-sheet-backdrop .qq-sheet-option-text em {
+  margin-top: calc(var(--u) * 10);
+  font-size: calc(var(--u) * 38);
+  line-height: 1.35;
+}
+.qq-sheet-backdrop .qq-sheet-option > svg {
+  width: calc(var(--u) * 48);
+  height: calc(var(--u) * 48);
+}
+.qq-sheet-backdrop .qq-sheet-message,
+.qq-sheet-backdrop .qq-sheet-note {
+  font-size: calc(var(--u) * 40);
+  line-height: 1.5;
+}
+.qq-sheet-backdrop .qq-sheet-field > span,
+.qq-sheet-backdrop .qq-sheet-field label {
+  font-size: calc(var(--u) * 38);
+}
+.qq-sheet-backdrop .qq-sheet-field input {
+  height: calc(var(--u) * 104);
+  font-size: calc(var(--u) * 40);
+  padding: 0 calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 24);
+}
+.qq-sheet-backdrop .qq-sheet-footer {
+  padding: calc(var(--u) * 18) 0 calc(var(--u) * 28);
+}
+.qq-sheet-backdrop .qq-sheet-footer .qq-sheet-btn + .qq-sheet-btn {
+  margin-left: calc(var(--u) * 20);
+}
+.qq-sheet-backdrop .qq-sheet-error {
+  font-size: calc(var(--u) * 30);
+}
+.qq-sheet-backdrop .qq-sheet-actions {
+  padding: calc(var(--u) * 20) calc(var(--u) * 36) calc(var(--u) * 30 + env(safe-area-inset-bottom));
+}
+.qq-sheet-backdrop .qq-sheet-btn {
+  height: calc(var(--u) * 116);
+  font-size: calc(var(--u) * 44);
+  font-weight: 700;
+  border-radius: calc(var(--u) * 58);
+}
+.qq-sheet-backdrop .qq-sheet-avatar-row strong,
+.qq-sheet-backdrop .qq-sheet-profile-name {
+  font-size: calc(var(--u) * 44);
+}
+.qq-sheet-backdrop .qq-sheet-avatar-row em,
+.qq-sheet-backdrop .qq-sheet-profile-sub {
+  font-size: calc(var(--u) * 36);
+}
+/* 个人资料弹层（qq-profile-*） */
+.qq-sheet-backdrop .qq-profile-edit-head {
+  padding: 16px;
+  border-radius: 18px;
+}
+.qq-sheet-backdrop .qq-profile-edit-avatar {
+  width: 72px;
+  height: 72px;
+}
+.qq-sheet-backdrop .qq-profile-edit-avatar span {
+  width: 26px;
+  height: 26px;
+}
+.qq-sheet-backdrop .qq-profile-edit-info strong {
+  font-size: 20px;
+}
+.qq-sheet-backdrop .qq-profile-edit-info span {
+  margin-top: 4px;
+  font-size: 16px;
+}
+.qq-sheet-backdrop .qq-profile-field > span {
+  font-size: 17px;
+}
+.qq-sheet-backdrop .qq-profile-field input {
+  height: 54px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-size: 18px;
+}
+.qq-sheet-backdrop .qq-profile-field em {
+  font-size: 15px;
+  line-height: 1.45;
+}
+.qq-sheet-backdrop .qq-sheet-body .btn.btn-sm {
+  height: 44px;
+  padding: 0 16px;
+  font-size: 16px;
+  border-radius: 12px;
+}
+
+/* 排序弹层 */
+.qq-sort-backdrop .qq-sort-head h3 {
+  font-size: calc(var(--u) * 50);
+}
+.qq-sort-backdrop .qq-sort-option {
+  min-height: calc(var(--u) * 156);
+  padding: calc(var(--u) * 24) calc(var(--u) * 28);
+}
+.qq-sort-backdrop .qq-sort-option-text strong {
+  font-size: calc(var(--u) * 50);
+}
+.qq-sort-backdrop .qq-sort-option-text em {
+  font-size: calc(var(--u) * 38);
+}
+.qq-sort-backdrop .qq-sort-option svg {
+  width: calc(var(--u) * 48);
+  height: calc(var(--u) * 48);
+}
+
+/* 通用底部弹层（MobileFullPlayer / 换源 / 定时 / 封面） */
+.mobile-shell .mobile-sheet-head strong {
+  font-size: 17px;
+}
+.mobile-shell .mobile-sheet-head button {
+  width: 36px;
+  height: 36px;
+}
+.mobile-shell .mobile-sheet-head button svg {
+  width: 22px;
+  height: 22px;
+}
+.mobile-shell .mobile-sleep-item {
+  padding: 16px 4px;
+  font-size: 16px;
+  line-height: 1.35;
+}
+.mobile-shell .mobile-sleep-item em {
+  font-size: 12.5px;
+  margin-left: 12px;
+  text-align: right;
+}
+.mobile-shell .mobile-sleep-current {
+  font-size: 13.5px;
+  padding: 12px 14px;
+}
+.mobile-shell .mobile-queue-head,
+.mobile-shell .mobile-queue-head button {
+  font-size: 12.5px;
+}
+.mobile-shell .mobile-queue-meta div {
+  font-size: 15px;
+}
+.mobile-shell .mobile-queue-meta span {
+  font-size: 12px;
+}
+.mobile-shell .mobile-queue-item em {
+  font-size: 11.5px;
+}
+.mobile-shell .mobile-source-current span,
+.mobile-shell .mobile-source-meta div {
+  font-size: 16px;
+}
+.mobile-shell .mobile-source-current em,
+.mobile-shell .mobile-source-meta span {
+  font-size: 13px;
+}
+.mobile-shell .mobile-source-tip {
+  font-size: 12.5px;
+}
+.mobile-shell .mobile-source-tag {
+  font-size: 11.5px;
+  padding: 5px 10px;
+  max-width: 140px;
+}
+
+/* 移动端右键/更多菜单（context-menu）字号放大 */
+@media (max-width: 768px) {
+  .context-layer .context-menu,
+  .context-menu {
+    min-width: 250px;
+    max-width: 320px;
+    padding: 8px;
+    border-radius: 18px;
+  }
+  .context-header {
+    padding: 10px 10px 12px;
+    gap: 12px;
+  }
+  .context-header-title {
+    font-size: 16px;
+  }
+  .context-header-subtitle {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+  .context-item {
+    height: 46px;
+    padding: 0 12px;
+    font-size: 15px;
+    gap: 12px;
+    border-radius: 12px;
+  }
+  .context-item-icon {
+    width: 22px;
+  }
+  .context-item-icon svg {
+    width: 20px;
+    height: 20px;
+  }
+  .context-separator {
+    margin: 6px 6px;
+  }
+}
+
+/* 小屏 / 低高度适配：信息区随视口收紧，避免挤压底部操作栏 */
+@media (max-height: 800px) {
+  .mobile-shell .shuage-feed .shuage-info {
+    top: calc(var(--u) * 1340);
+  }
+  .mobile-shell .shuage-feed .shuage-art {
+    height: calc(var(--u) * 1280);
+  }
+}
+
+/* 1.7.9 通用弹窗（导入外部歌单 / 新建歌单 / 编辑歌单等）字号与本地页对齐 */
+.modal-backdrop {
+  --u: calc(100vw / 1264);
+  padding: calc(var(--u) * 48);
+}
+.modal-backdrop .modal-panel {
+  border-radius: calc(var(--u) * 48);
+}
+.modal-backdrop .modal-header {
+  padding: calc(var(--u) * 44) calc(var(--u) * 40) calc(var(--u) * 22);
+  gap: calc(var(--u) * 24);
+}
+.modal-backdrop .modal-heading {
+  min-width: 0;
+  flex: 1;
+}
+.modal-backdrop .modal-title {
+  font-size: calc(var(--u) * 52);
+  font-weight: 700;
+  line-height: 1.25;
+}
+.modal-backdrop .modal-subtitle {
+  margin-top: calc(var(--u) * 10);
+  font-size: calc(var(--u) * 38);
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.modal-backdrop .modal-header .icon-btn {
+  width: calc(var(--u) * 76);
+  height: calc(var(--u) * 76);
+  flex-shrink: 0;
+}
+.modal-backdrop .modal-header .icon-btn svg {
+  width: calc(var(--u) * 38);
+  height: calc(var(--u) * 38);
+}
+.modal-backdrop .modal-body {
+  padding: calc(var(--u) * 16) calc(var(--u) * 40) calc(var(--u) * 36);
+}
+.modal-backdrop .form-field {
+  margin-bottom: calc(var(--u) * 30);
+}
+.modal-backdrop .form-field label {
+  font-size: calc(var(--u) * 38);
+  margin-bottom: calc(var(--u) * 14);
+  font-weight: 600;
+}
+.modal-backdrop .form-field input,
+.modal-backdrop .form-field textarea {
+  min-height: calc(var(--u) * 112);
+  padding: calc(var(--u) * 24) calc(var(--u) * 28);
+  font-size: calc(var(--u) * 44);
+  border-radius: calc(var(--u) * 24);
+  line-height: 1.4;
+}
+.modal-backdrop .form-field textarea {
+  min-height: calc(var(--u) * 220);
+}
+.modal-backdrop .modal-footer {
+  padding: calc(var(--u) * 24) calc(var(--u) * 40);
+  gap: calc(var(--u) * 18);
+}
+.modal-backdrop .modal-footer .btn {
+  height: calc(var(--u) * 112);
+  padding: 0 calc(var(--u) * 44);
+  font-size: calc(var(--u) * 44);
+  border-radius: 999px;
+}

@@ -772,13 +772,13 @@ export function MobileSearchPage() {
               <div className="qq-sr-empty">
                 <Radio size={30} />
                 <strong>暂无相关节目</strong>
-                <span>试试其他关键词，或到「听书」中探索</span>
+                <span>试试其他关键词，或切换到「歌单」中探索</span>
               </div>
             ) : (
               <>
                 <div className="qq-sr-program-list">
                   {programs.map((p) => (
-                    <button key={p.id} type="button" className="qq-sr-program-row" onClick={() => navigate({ name: 'listen' })}>
+                    <button key={p.id} type="button" className="qq-sr-program-row" onClick={() => navigate({ name: 'playlist', id: p.id, kind: 'online', title: p.name, cover: p.cover || null })}>
                       <span className="qq-sr-program-cover"><Cover src={p.cover} seed={p.name} /></span>
                       <span className="qq-sr-program-info">
                         <strong><Highlight text={p.name} query={searchedQuery} /></strong>

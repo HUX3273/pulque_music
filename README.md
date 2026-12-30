@@ -162,15 +162,15 @@ PQ音乐是一款基于 **Electron + React + TypeScript** 的多音源桌面音�
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- Windows 已安装版为 1.7.8（刷歌/乐馆/听书页面按参考图重构；刷歌背景闪图与旧封面残留修复；播放页长按封面支持手动换源并保留播放进度；上一首按钮始终切换上一首；播放队列顶部显示歌曲总数；收藏序号三位数重叠修复；本地歌曲 600 首滚动闪屏/回跳/滑不到底修复）。Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
-- `Pulque-Music-1.7.8-setup.exe`：Windows 安装版；`Pulque-Music-1.7.8-portable.exe`：Windows 便携版（按需重新生成）。
+- Windows 已安装版为 1.7.9（刷歌页按 QQ 音乐参考图 1:1 重构并加入过渡动画；移除听书入口与功能；修复首页左右滑冲突与中途停顿闪烁；设置页与弹窗字号对齐本地列表；外部歌单导入支持网易云音乐与 QQ 音乐分享链接；播放队列顶部总数固定显示）。Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
+- `Pulque-Music-1.7.9-setup.exe`：Windows 安装版；`Pulque-Music-1.7.9-portable.exe`：Windows 便携版（按需重新生成）。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.7.8-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.7.9-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；刷歌页按 QQ 音乐参考图 1:1 重构并加入过渡动画，移除听书入口与功能，修复首页左右滑冲突与中途停顿闪烁，设置页/弹窗字号对齐本地列表，外部歌单导入支持网易云音乐与 QQ 音乐分享链接，播放队列顶部总数固定显示。首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。

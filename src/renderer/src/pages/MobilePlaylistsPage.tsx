@@ -4,7 +4,8 @@ import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
-import { parsePlaylistId, safeError } from '@/lib/utils'
+import { safeError } from '@/lib/utils'
+import { parseExternalPlaylistInput as parseExternalLink } from '@shared/externalPlaylist'
 import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
@@ -124,15 +125,19 @@ export function MobilePlaylistsPage() {
   }
 
   const submitImport = async () => {
-    const id = parsePlaylistId(importInput)
-    if (!id) {
-      toast.error('无法识别歌单', '请输入网易云歌单 ID 或完整歌单链接')
+    const parsed = parseExternalLink(importInput)
+    if (!parsed) {
+      toast.error('无法识别歌单', '请输入网易云音乐或 QQ 音乐的歌单分享链接')
       return
     }
     if (importing) return
     setImporting(true)
     try {
-      const pl = await window.pulque.api.playlist(id)
+      const external = (window.pulque.api as any).externalPlaylist
+      const pl =
+        typeof external === 'function'
+          ? await external(importInput)
+          : await window.pulque.api.playlist(parsed.id)
       const newId = importPlaylist(pl)
       setImportOpen(false)
       setImportInput('')
@@ -324,7 +329,7 @@ export function MobilePlaylistsPage() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         title="导入外部歌单"
-        subtitle="从网易云音乐导入歌单快照"
+        subtitle="支持网易云音乐、QQ 音乐歌单分享链接"
         width={440}
         footer={
           <>
@@ -336,11 +341,11 @@ export function MobilePlaylistsPage() {
         }
       >
         <div className="form-field">
-          <label>歌单 ID 或链接</label>
+          <label>歌单分享链接 / 歌单 ID</label>
           <input
             value={importInput}
             onChange={(e) => setImportInput(e.target.value)}
-            placeholder="例如：4989454204 或 https://music.163.com/playlist?id=..."
+            placeholder="粘贴网易云 / QQ 音乐歌单分享链接"
             autoFocus
           />
         </div>
