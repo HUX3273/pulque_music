@@ -28,16 +28,17 @@ import { formatCount } from '@/lib/utils'
 import { Cover } from './Cover'
 
 interface ShuageFeedProps {
-  tabs: string[]
-  activeTab: string
+  tabs?: string[]
+  activeTab?: string
   loading: boolean
-  onTab: (tab: string) => void
-  onExit: () => void
+  onTab?: (tab: string) => void
+  onExit?: () => void
   onSwipe: (dir: 1 | -1) => Promise<void>
   onRefresh: () => void
   onSwipeTab?: (dir: 1 | -1) => void
   canSwipeNextTab?: boolean
   canSwipePrevTab?: boolean
+  embedded?: boolean
 }
 
 function feedTime(seconds?: number): string {
@@ -123,7 +124,7 @@ function FeedPage({
   return (
     <div className={`shuage-page ${role}`} ref={pageRef} aria-hidden={!interactive}>
       <div className="shuage-bg">
-        <Cover src={bgPic} seed={track.name || 'pulque'} />
+        <Cover src={bgPic} seed={track.name || 'pulque'} track={track} />
       </div>
       <div className="shuage-shade" />
       <div
@@ -132,7 +133,7 @@ function FeedPage({
         role={interactive ? 'button' : undefined}
         aria-label={interactive ? '播放或暂停' : undefined}
       >
-        <Cover src={track.pic} seed={track.name} />
+        <Cover src={track.pic} seed={track.name} track={track} />
       </div>
 
       <div className="shuage-info">
@@ -218,7 +219,8 @@ export function ShuageFeed({
   onRefresh,
   onSwipeTab,
   canSwipeNextTab = false,
-  canSwipePrevTab = false
+  canSwipePrevTab = false,
+  embedded = false
 }: ShuageFeedProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const pagerRef = useRef<HTMLDivElement | null>(null)
@@ -255,20 +257,43 @@ export function ShuageFeed({
   const lyricLoadingMap = useLyricsStore((s) => s.loading)
 
   const [commentCount, setCommentCount] = useState<number | null>(null)
+  const [seekPreview, setSeekPreview] = useState<number | null>(null)
+  const seekPreviewRef = useRef<number | null>(null)
+  seekPreviewRef.current = seekPreview
 
   const track = currentTrack
   const len = queue.length
   const prevTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex - 1 + len) % len] : null
   const nextTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex + 1) % len] : null
   const trackDuration = duration > 0 ? duration : track?.duration || 0
-  const progress = trackDuration > 0 ? Math.max(0, Math.min(1, currentTime / trackDuration)) : 0
+  const baseProgress = trackDuration > 0 ? Math.max(0, Math.min(1, currentTime / trackDuration)) : 0
+  const progress = seekPreview ?? baseProgress
 
   const prevIndexRef = useRef(currentIndex)
   const prevTrackIdRef = useRef(track ? `${track.source}:${track.id}` : '')
   const manualSwipeRef = useRef(false)
-  const animatingRef = useRef(false)
   const animTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(false)
+  const liveRef = useRef({
+    onSwipe,
+    onSwipeTab,
+    canSwipeNextTab,
+    canSwipePrevTab,
+    embedded,
+    hasNext: Boolean(nextTrack),
+    hasPrev: Boolean(prevTrack),
+    queueLen: queue.length
+  })
+  liveRef.current = {
+    onSwipe,
+    onSwipeTab,
+    canSwipeNextTab,
+    canSwipePrevTab,
+    embedded,
+    hasNext: Boolean(nextTrack),
+    hasPrev: Boolean(prevTrack),
+    queueLen: queue.length
+  }
 
   const getLyricLines = (t: Track | null, active: boolean): string[] => {
     if (!t) return []
@@ -438,10 +463,8 @@ export function ShuageFeed({
     setPagePos(prv, -h)
     setPagePos(cur, 0)
     setPagePos(nxt, h)
-    animatingRef.current = true
     if (animTimerRef.current) window.clearTimeout(animTimerRef.current)
     animTimerRef.current = window.setTimeout(() => {
-      animatingRef.current = false
       resetPages(false)
     }, 390)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -455,7 +478,13 @@ export function ShuageFeed({
     let dragY = 0
     let dragX = 0
     let raf = 0
-    let seekRatio = 0
+    let pendingSeek: number | null = null
+
+    const clearTransitions = () => {
+      ;[prevRef.current, currentRef.current, nextRef.current].forEach((node) => {
+        if (node) node.style.transition = 'none'
+      })
+    }
 
     const schedule = (fn: () => void) => {
       if (raf) return
@@ -488,14 +517,12 @@ export function ShuageFeed({
         node.style.transition = 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
         node.style.transform = `translate3d(0, ${targets[i]}px, 0)`
       })
-      animatingRef.current = true
       if (animTimerRef.current) window.clearTimeout(animTimerRef.current)
       animTimerRef.current = window.setTimeout(() => {
-        animatingRef.current = false
         els.forEach((node) => {
           if (node) node.style.transition = ''
         })
-      }, 360)
+      }, 340)
     }
 
     const snapPager = () => {
@@ -514,20 +541,24 @@ export function ShuageFeed({
       if (!bar) return
       const rect = bar.getBoundingClientRect()
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
-      seekRatio = ratio
-      if (fillRef.current) fillRef.current.style.width = `${ratio * 100}%`
-      if (thumbRef.current) thumbRef.current.style.left = `${ratio * 100}%`
-      if (timeCurRef.current) {
-        const dur = usePlayerStore.getState().duration || usePlayerStore.getState().currentTrack?.duration || 0
-        timeCurRef.current.textContent = feedTime((ratio * dur) / 1000)
+      pendingSeek = ratio
+      // 用 rAF 合并到每帧一次 setState，进度条 & 时间文字由 React 统一渲染，避免与歌曲进度回写打架
+      if (!raf) {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0
+          if (pendingSeek != null) {
+            setSeekPreview(pendingSeek)
+            pendingSeek = null
+          }
+        })
       }
     }
 
     const onStart = (e: TouchEvent) => {
-      if (animatingRef.current) return
       if (e.touches.length !== 1) return
       const t = e.touches[0]
       const target = e.target as HTMLElement | null
+      // 进度条拖动永远优先响应，不被翻页动画状态阻塞（命中区域由 CSS ::before 扩大，视觉仍是细条）
       if (target && target.closest('.shuage-progress')) {
         start = { x: t.clientX, y: t.clientY, t: Date.now(), locked: null, mode: 'seek' }
         seekFromClientX(t.clientX)
@@ -535,6 +566,8 @@ export function ShuageFeed({
       }
       if (target && target.closest('.shuage-tabs, .shuage-nav')) return
       start = { x: t.clientX, y: t.clientY, t: Date.now(), locked: null, mode: 'page' }
+      dragY = 0
+      dragX = 0
     }
 
     const onMove = (e: TouchEvent) => {
@@ -542,6 +575,7 @@ export function ShuageFeed({
       const t = e.touches[0]
       if (!t) return
       if (start.mode === 'seek') {
+        if (e.cancelable) e.preventDefault()
         seekFromClientX(t.clientX)
         return
       }
@@ -550,10 +584,18 @@ export function ShuageFeed({
       if (!start.locked) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
         start.locked = Math.abs(dy) >= Math.abs(dx) * 1.12 ? 'v' : 'h'
+        if (start.locked === 'h' && liveRef.current.embedded) {
+          // 嵌入首页分页器时，横向切页交给外层分页器处理，刷歌只负责纵向翻页
+          start = null
+          return
+        }
+        clearTransitions()
         if (start.locked === 'v') {
-          ;[prevRef.current, currentRef.current, nextRef.current].forEach((node) => {
-            if (node) node.style.transition = 'none'
-          })
+          // 若上一次吸附动画尚未结束，先归位到基准位置，保证本次拖动 1:1 跟手
+          const h = pageHeight()
+          setPagePos(prevRef.current, -h)
+          setPagePos(currentRef.current, 0)
+          setPagePos(nextRef.current, h)
         } else {
           const pager = pagerRef.current
           if (pager) {
@@ -563,24 +605,24 @@ export function ShuageFeed({
         }
       }
       if (start.locked === 'v') {
+        if (e.cancelable) e.preventDefault()
         const h = pageHeight()
-        const hasNext = queue.length > 1
-        const hasPrev = queue.length > 1
+        const onePage = liveRef.current.queueLen > 1
         let next = dy
-        if (next < 0 && !hasNext) next *= 0.2
-        if (next > 0 && !hasPrev) next *= 0.2
-        dragY = Math.max(-h * 0.8, Math.min(h * 0.8, next))
+        if (!onePage) next *= 0.15
+        dragY = Math.max(-h * 0.85, Math.min(h * 0.85, next))
         schedule(() => applyVertical(dragY))
         return
       }
       if (start.locked === 'h') {
-        const blocked = (dx > 0 && !canSwipeNextTab) || (dx < 0 && !canSwipePrevTab)
+        const { canSwipeNextTab: nextOk, canSwipePrevTab: prevOk } = liveRef.current
+        const blocked = (dx > 0 && !nextOk) || (dx < 0 && !prevOk)
         dragX = dx * (blocked ? 0.18 : 0.4)
         schedule(() => applyHorizontal(dragX))
       }
     }
 
-    const finish = (commit: boolean) => {
+    const finish = (commit: boolean, endEvent?: TouchEvent) => {
       if (!start) return
       const st = start
       start = null
@@ -588,26 +630,46 @@ export function ShuageFeed({
         window.cancelAnimationFrame(raf)
         raf = 0
       }
-      const t = st.mode === 'seek' ? null : null
       if (st.mode === 'seek') {
-        const dur = usePlayerStore.getState().duration || usePlayerStore.getState().currentTrack?.duration || 0
-        if (dur > 0 && commit) seek((seekRatio * dur) / 1000)
+        const ratio = pendingSeek ?? seekPreviewRef.current
+        pendingSeek = null
+        if (commit && ratio != null) {
+          const dur = usePlayerStore.getState().duration || usePlayerStore.getState().currentTrack?.duration || 0
+          if (dur > 0) {
+            seek((ratio * dur) / 1000)
+          }
+        }
+        setSeekPreview(null)
         return
+      }
+      // 兜底：部分 WebView / 输入注入的滑动只有 touchstart + touchend（无 touchmove），用起止坐标判断上下翻页
+      if (!st.locked && commit && endEvent?.changedTouches?.[0]) {
+        const ct = endEvent.changedTouches[0]
+        const h = pageHeight()
+        const dy0 = ct.clientY - st.y
+        const dx0 = ct.clientX - st.x
+        const dt0 = Math.max(1, Date.now() - st.t)
+        const onePage = liveRef.current.queueLen > 1
+        if (onePage && dt0 < 1500 && Math.abs(dy0) >= Math.max(48, h * 0.12) && Math.abs(dy0) > Math.abs(dx0) * 1.2) {
+          st.locked = 'v'
+          dragY = dy0
+        }
       }
       if (st.locked === 'v') {
         const h = pageHeight()
         const dy = dragY
         dragY = 0
         const dt = Date.now() - st.t
-        const threshold = Math.max(70, h * 0.1)
-        const fast = Math.abs(dy) / Math.max(1, dt) > 0.45 && Math.abs(dy) > 36
+        const threshold = Math.max(64, h * 0.08)
+        const fast = Math.abs(dy) / Math.max(1, dt) > 0.5 && Math.abs(dy) > 28
         const dir: 1 | -1 = dy < 0 ? 1 : -1
-        const allowed = queue.length > 1 && (dir === 1 ? Boolean(nextTrack) : Boolean(prevTrack))
+        const { queueLen, hasNext, hasPrev, onSwipe } = liveRef.current
+        const allowed = queueLen > 1 && (dir === 1 ? hasNext : hasPrev)
         if (commit && allowed && (Math.abs(dy) > threshold || fast)) {
           const cur = currentRef.current
           const nxt = nextRef.current
           const prv = prevRef.current
-          const trans = 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)'
+          const trans = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)'
           ;[prv, cur, nxt].forEach((node) => {
             if (node) node.style.transition = trans
           })
@@ -620,18 +682,31 @@ export function ShuageFeed({
             setPagePos(prv, 0)
             setPagePos(nxt, 2 * h)
           }
-          animatingRef.current = true
           manualSwipeRef.current = true
+          const beforeTrack = usePlayerStore.getState().currentTrack
+          const beforeId = beforeTrack ? `${beforeTrack.source}:${beforeTrack.id}` : ''
           if (animTimerRef.current) window.clearTimeout(animTimerRef.current)
-          animTimerRef.current = window.setTimeout(async () => {
-            try {
-              await onSwipe(dir)
-            } catch {
-              manualSwipeRef.current = false
-              resetPages(true)
-            }
-            animatingRef.current = false
-          }, 250)
+          animTimerRef.current = window.setTimeout(() => {
+            animTimerRef.current = null
+            // 只等翻页滑出动画结束（约 240ms），不等下一首加载完成：这样连续上下滑、拖进度条随时都能立即响应
+            Promise.resolve()
+              .then(() => onSwipe(dir))
+              .then(() => {
+                window.setTimeout(() => {
+                  if (!manualSwipeRef.current) return
+                  const nowTrack = usePlayerStore.getState().currentTrack
+                  const nowId = nowTrack ? `${nowTrack.source}:${nowTrack.id}` : ''
+                  if (nowId === beforeId) {
+                    manualSwipeRef.current = false
+                    resetPages(true)
+                  }
+                }, 700)
+              })
+              .catch(() => {
+                manualSwipeRef.current = false
+                resetPages(true)
+              })
+          }, 220)
         } else {
           snapPages()
         }
@@ -642,7 +717,8 @@ export function ShuageFeed({
         dragX = 0
         const dt = Date.now() - st.t
         const dir: 1 | -1 = dx > 0 ? 1 : -1
-        const allowed = dir > 0 ? canSwipeNextTab : canSwipePrevTab
+        const { canSwipeNextTab: nextOk, canSwipePrevTab: prevOk, onSwipeTab } = liveRef.current
+        const allowed = dir > 0 ? nextOk : prevOk
         const width = el.clientWidth || window.innerWidth || 400
         const threshold = Math.max(64, width * 0.16)
         const fast = Math.abs(dx) / Math.max(1, dt) > 0.45 && Math.abs(dx) > 30
@@ -680,11 +756,11 @@ export function ShuageFeed({
       }
     }
 
-    const onEnd = () => finish(true)
+    const onEnd = (e: TouchEvent) => finish(true, e)
     const onCancel = () => finish(false)
 
     el.addEventListener('touchstart', onStart, { passive: true })
-    el.addEventListener('touchmove', onMove, { passive: true })
+    el.addEventListener('touchmove', onMove, { passive: false })
     el.addEventListener('touchend', onEnd, { passive: true })
     el.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
@@ -696,7 +772,7 @@ export function ShuageFeed({
       el.removeEventListener('touchcancel', onCancel)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue.length, nextTrack?.source, nextTrack?.id, prevTrack?.source, prevTrack?.id, canSwipeNextTab, canSwipePrevTab, onSwipeTab])
+  }, [])
 
   const openMore = (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -757,7 +833,7 @@ export function ShuageFeed({
 
   const handleTabClick = (tab: string) => {
     if (tab === activeTab) return
-    onTab(tab)
+    onTab?.(tab)
   }
 
   const toggleHeart = (t: Track) => {
@@ -787,7 +863,7 @@ export function ShuageFeed({
         downloaded={isDownloaded(t)}
         commentCount={active ? commentCount : null}
         progress={tProgress}
-        timeLabel={active ? feedTime(currentTime / 1000) : '00:00'}
+        timeLabel={active ? feedTime(seekPreview != null ? (seekPreview * trackDuration) / 1000 : currentTime / 1000) : '00:00'}
         durationLabel={feedTime(tDuration / 1000)}
         interactive={active}
         onArtClick={active ? () => togglePlay().catch(() => undefined) : undefined}
@@ -813,20 +889,22 @@ export function ShuageFeed({
   }
 
   return (
-    <div className="shuage-feed" ref={rootRef}>
-      <div className="shuage-tabs">
-        {tabs.map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            className={`shuage-tab${tab === activeTab ? ' active' : ''}`}
-            onClick={() => handleTabClick(tab)}
-          >
-            {tab}
-            {tab === activeTab && <i className="shuage-tab-caret" />}
-          </button>
-        ))}
-      </div>
+    <div className={`shuage-feed${embedded ? ' embedded' : ''}`} ref={rootRef}>
+      {!embedded && (
+        <div className="shuage-tabs">
+          {(tabs || []).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              className={`shuage-tab${tab === activeTab ? ' active' : ''}`}
+              onClick={() => handleTabClick(tab)}
+            >
+              {tab}
+              {tab === activeTab && <i className="shuage-tab-caret" />}
+            </button>
+          ))}
+        </div>
+      )}
 
       {loading && !track ? (
         <>
@@ -855,16 +933,18 @@ export function ShuageFeed({
         </div>
       )}
 
-      <div className="shuage-nav">
-        <button type="button" className="shuage-nav-item active" onClick={onExit}>
-          <span className="shuage-nav-icon"><HomeGlyph /></span>
-          <span>首页</span>
-        </button>
-        <button type="button" className="shuage-nav-item" onClick={() => navigate({ name: 'library' })}>
-          <span className="shuage-nav-icon"><UserGlyph /></span>
-          <span>我的</span>
-        </button>
-      </div>
+      {!embedded && (
+        <div className="shuage-nav">
+          <button type="button" className="shuage-nav-item active" onClick={onExit}>
+            <span className="shuage-nav-icon"><HomeGlyph /></span>
+            <span>首页</span>
+          </button>
+          <button type="button" className="shuage-nav-item" onClick={() => navigate({ name: 'library' })}>
+            <span className="shuage-nav-icon"><UserGlyph /></span>
+            <span>我的</span>
+          </button>
+        </div>
+      )}
     </div>
   )
 }

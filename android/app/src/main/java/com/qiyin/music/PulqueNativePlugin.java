@@ -878,11 +878,14 @@ public class PulqueNativePlugin extends Plugin {
             intent.putExtra("artist", call.getString("artist", ""));
             intent.putExtra("album", call.getString("album", ""));
             intent.putExtra("cover", call.getString("cover", ""));
-            intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+            boolean playing = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
+            intent.putExtra("isPlaying", playing);
             intent.putExtra("isFavorite", Boolean.TRUE.equals(call.getBoolean("isFavorite", false)));
             intent.putExtra("duration", call.getDouble("duration", 0.0).longValue());
             intent.putExtra("position", call.getDouble("position", 0.0).longValue());
-            if (Build.VERSION.SDK_INT >= 26) {
+            // 仅播放态才要求 5 秒内 startForeground；冷启动恢复“暂停态”时主线程首帧可能很慢，
+            // 用 startForegroundService 会被系统判定超时（Context.startForegroundService() did not then call startForeground）而崩溃。
+            if (Build.VERSION.SDK_INT >= 26 && playing) {
                 getContext().startForegroundService(intent);
             } else {
                 getContext().startService(intent);

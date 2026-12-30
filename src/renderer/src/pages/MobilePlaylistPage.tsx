@@ -135,12 +135,12 @@ export function MobilePlaylistPage({ id, title, cover }: { id: string; kind?: 'o
                     onClick={() => playTrack(track, tracks).catch(() => undefined)}
                   >
                     <span className="qq-mpl-index">{String(idx + 1).padStart(2, '0')}</span>
-                    <Cover src={track.pic} seed={track.name} className="qq-mpl-track-cover" />
+                    <Cover src={track.pic} seed={track.name} track={track} className="qq-mpl-track-cover" />
                     <div className="qq-mpl-track-info">
                       <strong>{track.name}</strong>
                       <span>{track.artist.join(' / ') || '未知歌手'}</span>
                     </div>
-                    <span className="qq-mpl-duration">{formatDuration(track.duration || 0)}</span>
+                    {track.duration ? <span className="qq-mpl-duration">{formatDuration(track.duration)}</span> : null}
                     <button
                       type="button"
                       className="qq-mpl-more"

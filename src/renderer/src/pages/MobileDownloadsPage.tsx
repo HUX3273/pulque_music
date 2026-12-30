@@ -258,7 +258,7 @@ export function MobileDownloadsPage() {
                 onClick={() => openTask(task)}
               >
                 <div className="qq-dl-cover">
-                  <Cover src={task.track.pic} seed={task.track.name} />
+                  <Cover src={task.track.pic} seed={task.track.name} track={task.track} />
                   <span className={`qq-dl-cover-badge ${task.status}`}>
                     {task.status === 'completed' ? <QqCheckList size={16} /> : task.status === 'error' ? '!' : task.status === 'paused' ? <QqPlay size={16} /> : <QqPause size={16} />}
                   </span>

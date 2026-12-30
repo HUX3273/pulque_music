@@ -10764,3 +10764,338 @@
   background: #141416;
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
+
+/* ============================================================
+   1.7.7 首页四分页横向分页器（推荐 / 刷歌 / 乐馆 / 听书 同层滑动）
+   ============================================================ */
+.mobile-shell.qq-home-shell .mobile-main {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+.mobile-shell.qq-home-shell .mobile-page-wrap.qq-wrap {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
+.mobile-shell .qq-home.qq-home-pager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  animation: none;
+  will-change: auto;
+  overflow: hidden;
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-tabs {
+  flex: 0 0 auto;
+  padding: calc(var(--u) * 56) calc(var(--u) * 64) calc(var(--u) * 40);
+  overflow: hidden;
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-tab {
+  transition: color 0.26s ease, font-size 0.28s cubic-bezier(0.22, 1, 0.36, 1), font-weight 0.28s ease;
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-tabs.dragging .qq-home-tab,
+.mobile-shell .qq-home.qq-home-pager .qq-home-tabs.dragging .qq-home-caret {
+  transition: none;
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-tab:active {
+  transform: none;
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-caret {
+  opacity: 0;
+  transform: scaleX(0.35);
+  transition: opacity 0.26s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mobile-shell .qq-home.qq-home-pager .qq-home-tab.active .qq-home-caret {
+  opacity: 1;
+  transform: scaleX(1);
+}
+.qq-home-pager-wrap,
+.qq-home-pager {
+  position: relative;
+}
+.qq-home-pager {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: pan-y;
+  background: #09090b;
+}
+.qq-home-track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+.qq-home-page {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  box-sizing: border-box;
+}
+.qq-home-page-feed {
+  overflow: hidden;
+  touch-action: none;
+}
+.qq-home-recommend {
+  min-height: 100%;
+  padding-bottom: calc(58px + env(safe-area-inset-bottom) + 86px + var(--u) * 70);
+  box-sizing: border-box;
+}
+/* 嵌入首页分页器的乐馆 / 听书 */
+.mobile-shell .qq-home-page .qq-subpage.qq-embed {
+  min-height: 100%;
+  padding-bottom: calc(58px + env(safe-area-inset-bottom) + 86px + var(--u) * 70);
+  box-sizing: border-box;
+}
+.mobile-shell .qq-home-page .qq-subpage.qq-embed .qq-square-section:first-of-type,
+.mobile-shell .qq-home-page .qq-subpage.qq-embed .qq-listen-search {
+  padding-top: calc(var(--u) * 8);
+}
+/* 嵌入首页分页器的刷歌 */
+.shuage-feed.embedded {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  width: 100%;
+  height: 100%;
+  z-index: auto;
+}
+.shuage-feed.embedded .shuage-page {
+  padding-bottom: calc(var(--u) * 300 + 58px + env(safe-area-inset-bottom) + 86px);
+}
+
+/* 搜索页：去掉重复叠加的 safe-area padding（此前 page 与 search-top 各加一次，搜索框上方空出一大块） */
+.mobile-shell .qq-search-page.qq-search-v2 {
+  padding-top: 0;
+}
+
+/* ============================================================
+   1.7.7 子窗口 / 弹层过渡统一：滑入只做位移（去掉 0.6 透明度闪帧），
+   统一缓动曲线，避免 WebView 大图层透明度动画造成的闪烁
+   ============================================================ */
+@keyframes sheetUp {
+  from { transform: translate3d(0, 100%, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes qqSheetSmooth {
+  from { transform: translate3d(0, 100%, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes qqPanelSmooth {
+  from { transform: translate3d(0, 12px, 0) scale(0.98); }
+  to { transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes qqMenuSmooth {
+  from { transform: translate3d(0, 8px, 0) scale(0.96); }
+  to { transform: translate3d(0, 0, 0) scale(1); }
+}
+.mobile-sheet,
+.qq-sheet,
+.qq-sort-sheet,
+.lyric-match-sheet,
+.local-cleanup-sheet {
+  animation: qqSheetSmooth 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards !important;
+  will-change: transform;
+}
+.mobile-sheet-backdrop,
+.qq-sheet-backdrop,
+.qq-sort-backdrop,
+.lyric-match-backdrop,
+.local-cleanup-backdrop {
+  animation: fadeIn 0.2s ease backwards !important;
+}
+@media (max-width: 768px) {
+  .drawer-backdrop,
+  .modal-backdrop {
+    animation: fadeIn 0.2s ease backwards !important;
+  }
+  .comments-drawer {
+    animation: qqSheetSmooth 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards !important;
+    will-change: transform;
+  }
+  .modal-panel {
+    animation: qqPanelSmooth 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards !important;
+  }
+  .context-menu {
+    animation: qqMenuSmooth 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards !important;
+  }
+}
+
+/* 1.7.7 播放页 / 歌词页外置歌词翻译开关 */
+.mobile-full-action.mobile-full-trans-btn {
+  position: relative;
+}
+.mobile-full-trans-tag {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.85;
+  pointer-events: none;
+}
+.mobile-full-action.mobile-full-trans-btn:not(.active) .mobile-full-trans-tag {
+  opacity: 0.45;
+}
+
+/* 1.7.7 刷歌进度条：视觉保持细条，命中区域扩大（上下各约 20px）方便手指拖动 */
+.shuage-progress::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  top: -22px;
+  bottom: -14px;
+}
+
+/* ============================================================
+   1.7.7 通用横向分页器 SwipePager（复用播放页封面/歌词切换动效）
+   ============================================================ */
+.swipe-pager {
+  position: relative;
+  overflow: hidden;
+  touch-action: pan-y;
+  min-height: 0;
+}
+.swipe-pager-track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+}
+.swipe-pager-track > * {
+  flex: 0 0 100%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
+  transform-origin: center center;
+}
+
+/* 1.7.7 搜索页：整体固定视口高度，仅分类面板内部滚动；搜索框固定顶部不再下移/留白 */
+.mobile-shell.qq-search-shell .mobile-main {
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.mobile-shell .qq-search-page.qq-search-v2 {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 0;
+  padding-bottom: 0;
+  gap: 0;
+}
+.mobile-shell .qq-search-v2 .qq-search-top { flex-shrink: 0; }
+.mobile-shell .qq-search-v2 .qq-search-tabs { flex-shrink: 0; }
+.mobile-shell .qq-search-v2 .qq-search-idle {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  padding-bottom: calc(var(--u) * 160 + env(safe-area-inset-bottom));
+}
+.mobile-shell .qq-search-v2 .qq-search-pager { flex: 1; min-height: 0; }
+.mobile-shell .qq-search-v2 .qq-sr-pane {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  padding: 0 0 calc(var(--u) * 200 + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.mobile-shell .qq-search-v2 .qq-sr-pane::-webkit-scrollbar { display: none; }
+
+/* 1.7.7 搜索页字号/词条大小对齐「收藏 / 本地音乐」(qq-ref-*) 的层级与风格 */
+.mobile-shell .qq-sr-song {
+  padding: calc(var(--u) * 20) 0;
+  min-height: calc(var(--u) * 150);
+  box-sizing: border-box;
+}
+.mobile-shell .qq-sr-song-cover {
+  width: calc(var(--u) * 124);
+  height: calc(var(--u) * 124);
+  border-radius: calc(var(--u) * 24);
+}
+.mobile-shell .qq-sr-song-idx { width: calc(var(--u) * 58); font-size: calc(var(--u) * 36); }
+.mobile-shell .qq-sr-song-info { margin-left: calc(var(--u) * 24); }
+.mobile-shell .qq-sr-song-title > span { font-size: calc(var(--u) * 44); line-height: 1.3; }
+.mobile-shell .qq-sr-song-sub { font-size: calc(var(--u) * 32); margin-top: calc(var(--u) * 10); }
+.mobile-shell .qq-sr-song-dur { font-size: calc(var(--u) * 28); }
+.mobile-shell .qq-sr-badge { font-size: calc(var(--u) * 24); }
+.mobile-shell .qq-sr-source { font-size: calc(var(--u) * 24); }
+.mobile-shell .qq-sr-song-more svg { width: calc(var(--u) * 46); height: calc(var(--u) * 46); }
+.mobile-shell .qq-sr-pl-info strong { font-size: calc(var(--u) * 44); }
+.mobile-shell .qq-sr-pl-info > span { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-sr-pl-info > em { font-size: calc(var(--u) * 30); }
+.mobile-shell .qq-sr-section-title h2 { font-size: calc(var(--u) * 48); }
+.mobile-shell .qq-sr-section-title span { font-size: calc(var(--u) * 30); }
+.mobile-shell .qq-sr-section-actions button { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-sr-filter-chip { font-size: calc(var(--u) * 34); }
+.mobile-shell .qq-sr-filter-reset { font-size: calc(var(--u) * 30); }
+.mobile-shell .qq-search-chip { font-size: calc(var(--u) * 34); }
+.mobile-shell .qq-sr-album-card strong { font-size: calc(var(--u) * 40); }
+.mobile-shell .qq-sr-album-card em { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-sr-album-card > span:last-child { font-size: calc(var(--u) * 28); }
+.mobile-shell .qq-sr-artist-info strong { font-size: calc(var(--u) * 44); }
+.mobile-shell .qq-sr-artist-info em { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-sr-program-info strong { font-size: calc(var(--u) * 42); }
+.mobile-shell .qq-sr-program-info span { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-sr-program-info em { font-size: calc(var(--u) * 29); }
+.mobile-shell .qq-sr-video-card strong { font-size: calc(var(--u) * 38); }
+.mobile-shell .qq-sr-video-card > span:last-child { font-size: calc(var(--u) * 29); }
+.mobile-shell .qq-sr-video-cover em { font-size: calc(var(--u) * 26); }
+.mobile-shell .qq-sr-more-btn { font-size: calc(var(--u) * 34); }
+.mobile-shell .qq-sr-empty strong { font-size: calc(var(--u) * 40); }
+.mobile-shell .qq-sr-empty span { font-size: calc(var(--u) * 31); }
+.mobile-shell .qq-ai-text { font-size: calc(var(--u) * 34); }
+.mobile-shell .qq-ai-tile strong { font-size: calc(var(--u) * 32); }
+.mobile-shell .qq-ai-tile em { font-size: calc(var(--u) * 26); }
+.mobile-shell .qq-search-v2 .qq-search-input input { font-size: calc(var(--u) * 40); }
+.mobile-shell .qq-search-tabs .qq-search-tab { font-size: calc(var(--u) * 40); }
+.mobile-shell .qq-search-tabs .qq-search-tab.active { font-size: calc(var(--u) * 46); }
+
+/* ============================================================
+   1.7.7 自测修复（第三方测试发现）
+   ============================================================ */
+/* 1) 嵌入首页「刷歌」：原来沿用全屏 padding-top(100vw+222u) + 重复叠加的 padding-bottom(300u+58+86)，
+        在首页分页器里高度不够，动作栏被压扁、进度条被 mini player 完全遮住无法拖动。
+        改为按嵌入容器高度排布：上方留出封面展示区，下方只给 mini player + 底栏留 124px。 */
+.shuage-feed.embedded .shuage-page {
+  padding: calc(var(--u) * 610) calc(var(--u) * 80) calc(124px + env(safe-area-inset-bottom, 0px));
+}
+.shuage-feed.embedded .shuage-spacer {
+  min-height: calc(var(--u) * 24);
+}
+
+/* 2) 搜索空态热门榜：两位数排名（10/11/12）与词条文字重叠，加宽排名列 */
+.mobile-shell .qq-hot-rank {
+  width: calc(var(--u) * 62);
+  padding-right: calc(var(--u) * 8);
+  box-sizing: border-box;
+}

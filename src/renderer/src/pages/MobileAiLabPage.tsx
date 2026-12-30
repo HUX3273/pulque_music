@@ -356,7 +356,7 @@ export function MobileAiLabPage() {
             {result.tracks.map((track, i) => (
               <div key={`${track.source}:${track.id}:${i}`} className="qq-ailab-track">
                 <span className="qq-ailab-track-index">{String(i + 1).padStart(2, '0')}</span>
-                <Cover src={track.pic} seed={track.name} className="qq-ailab-track-cover" />
+                <Cover src={track.pic} seed={track.name} track={track} className="qq-ailab-track-cover" />
                 <div className="qq-ailab-track-info">
                   <strong>{track.name}</strong>
                   <span>{track.artist.join(' / ') || '未知歌手'}</span>

@@ -388,10 +388,16 @@ export function MobileFullPlayer() {
     toast.info(`播放速度 ${nextRate}x`, undefined, 1400)
   }
 
+  const hasTranslation = Boolean(parsed?.hasTranslation)
+  const toggleLyricTranslation = () => {
+    const next = !showLyricTranslation
+    useSettingsStore.getState().update({ desktopLyricShowTranslation: next })
+    toast.info(next ? '已显示歌词翻译' : '已隐藏歌词翻译', hasTranslation ? undefined : '当前歌词暂无翻译', 1500)
+  }
+
   const onMore = (e: React.MouseEvent) => {
     if (!currentTrack) return
     e.preventDefault()
-    const hasTranslation = Boolean(parsed?.hasTranslation)
     const extraItems = [
       {
         id: 'player-rate',
@@ -417,11 +423,7 @@ export function MobileFullPlayer() {
         ),
         right: showLyricTranslation ? '开' : '关',
         active: showLyricTranslation,
-        onClick: () => {
-          const next = !showLyricTranslation
-          useSettingsStore.getState().update({ desktopLyricShowTranslation: next })
-          toast.info(next ? '已显示歌词翻译' : '已隐藏歌词翻译', hasTranslation ? undefined : '当前歌词暂无翻译', 1500)
-        }
+        onClick: toggleLyricTranslation
       }
     ]
     openTrackMenu(currentTrack, { x: window.innerWidth - 18, y: 72, list: queue, extraItems })
@@ -587,7 +589,7 @@ export function MobileFullPlayer() {
                 onTouchCancel={onCoverTouchEnd}
                 onContextMenu={(e) => e.preventDefault()}
               >
-                <Cover src={currentTrack.pic} seed={currentTrack.name} className="mobile-full-cover" radius={20} />
+                <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="mobile-full-cover" radius={20} />
               </div>
               <div className="mobile-full-title-row">
                 <div className="mobile-full-title-text">
@@ -632,6 +634,17 @@ export function MobileFullPlayer() {
                 )}
                 <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
                   <QqComment size={24} />
+                </button>
+                <button
+                  type="button"
+                  className={cn('mobile-full-action mobile-full-trans-btn', showLyricTranslation && 'active')}
+                  onClick={toggleLyricTranslation}
+                  aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
+                  aria-pressed={showLyricTranslation}
+                  title={showLyricTranslation ? '歌词翻译：开' : '歌词翻译：关'}
+                >
+                  <Languages size={24} />
+                  <em className="mobile-full-trans-tag">译</em>
                 </button>
                 <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
                   <QqMoon size={24} />
@@ -734,6 +747,17 @@ export function MobileFullPlayer() {
                 </button>
                 <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
                   <QqComment size={24} />
+                </button>
+                <button
+                  type="button"
+                  className={cn('mobile-full-action mobile-full-trans-btn', showLyricTranslation && 'active')}
+                  onClick={toggleLyricTranslation}
+                  aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
+                  aria-pressed={showLyricTranslation}
+                  title={showLyricTranslation ? '歌词翻译：开' : '歌词翻译：关'}
+                >
+                  <Languages size={24} />
+                  <em className="mobile-full-trans-tag">译</em>
                 </button>
                 <button type="button" className="mobile-full-play mobile-full-play-lyrics" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
                   {busy ? <Loader2 size={30} className="spin" /> : isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}
@@ -841,7 +865,7 @@ export function MobileFullPlayer() {
                   const active = i === currentIndex || Boolean(currentTrack && t.id === currentTrack.id && t.source === currentTrack.source)
                   return (
                     <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
-                      <Cover src={t.pic} seed={t.name} size={40} radius={10} />
+                      <Cover src={t.pic} seed={t.name} track={t} size={40} radius={10} />
                       <div className="mobile-queue-meta">
                         <div>{t.name}</div>
                         <span>{t.artist.join(' / ') || '未知歌手'}</span>

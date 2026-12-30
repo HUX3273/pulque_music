@@ -552,7 +552,9 @@ export class DownloadManager extends EventEmitter {
     let lyric = ''
     try {
       if (settings.embedCover) {
-        const picUrl = await this.api.getPic(task.track, 500)
+        // 多源检索最高画质封面；失败再退回单源 getPic
+        let picUrl = await this.api.bestCover(task.track, 1000).catch(() => null)
+        if (!picUrl) picUrl = await this.api.getPic(task.track, 500)
         if (picUrl) {
           const buffer = await downloadBuffer(picUrl)
           cover = { buffer, mime: detectImageMime(buffer) }

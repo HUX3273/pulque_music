@@ -217,6 +217,7 @@ export function installMobileShim(): void {
       lyricReload: (track: any) => mobileApi.lyric(track, true),
       lyricFast: (track: any) => mobileApi.lyricFast(track),
       pic: (track: any, size: number) => mobileApi.pic(track, size),
+      bestCover: (track: any, size = 1000) => mobileApi.bestCover(track, size),
       playUrl: (track: any, br: number, forceRefresh = false) => mobileApi.playUrl(track, br, forceRefresh),
       prefetch: (track: any, br: number) => {
         mobileApi.prefetch(track, br).catch(() => undefined)

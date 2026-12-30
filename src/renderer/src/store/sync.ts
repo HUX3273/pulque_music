@@ -14,7 +14,19 @@ import type {
 } from '@shared/types'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
-import { isSameFavoriteLoose, localSyncId, toSyncHistory, toSyncLocalTrack, toSyncPlaylist } from '@/lib/localSync'
+import {
+  buildFavoriteMetaIndex,
+  favoriteAddedTime,
+  isFavoriteAddActive,
+  isFavoriteRemovalActive,
+  isSameFavoriteLoose,
+  isSameTrack,
+  localSyncId,
+  toSyncHistory,
+  toSyncLocalTrack,
+  toSyncPlaylist
+} from '@/lib/localSync'
+import { normalizeText } from '@/lib/utils'
 
 const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'theme',
@@ -192,22 +204,108 @@ export function mergePayloads(
     })
     .map(toSyncPlaylist)
 
-  // Favorites: union, then apply add/remove timestamps
+  // Favorites: union by key, then apply add/remove events by time.
+  // 规则（收藏一致性，修改前先看 tests/unit/sync-favorites.test.ts）：
+  // 1. 同键：addedAt 与 removedAt 谁晚谁生效（mergeFavoriteMeta 已处理）。
+  // 2. 跨键（同歌换了文件/音质/来源，本地歌曲元数据被补全后 localSyncId 会变）：
+  //    只有“取消时间晚于这首歌最近一次收藏时间”的墓碑才能删除收藏；
+  //    反之，较新的收藏会把旧墓碑标记为已覆盖，以后不再误删。
+  // 3. 自愈：元数据里最后一次事件是“收藏”（带曲目快照）但收藏列表里没有这首歌
+  //    （历史版本合并 bug 丢过收藏），且没有更新的取消记录时，恢复这条收藏。
   const favMap = new Map<string, Track>()
   for (const t of local.data.favorites || []) favMap.set(favoriteTrackKey(t), t)
   for (const t of remote.data.favorites || []) {
     const key = favoriteTrackKey(t)
     if (!favMap.has(key)) favMap.set(key, t)
   }
-  for (const [key, meta] of Object.entries(favoriteMeta)) {
-    if (!meta.removedAt || meta.removedAt <= meta.addedAt) continue
-    favMap.delete(key)
+
+  const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
+  const metaIndex = buildFavoriteMetaIndex(mergedFavoriteMeta)
+
+  const favNameIndex = new Map<string, string[]>()
+  const indexFavorite = (key: string, track: Track) => {
+    const name = normalizeText(track.name)
+    if (!name) return
+    const list = favNameIndex.get(name)
+    if (list) list.push(key)
+    else favNameIndex.set(name, [key])
+  }
+  for (const [key, track] of favMap) indexFavorite(key, track)
+  const looseFavoriteKeys = (track: Track, skipKey?: string): string[] => {
+    const name = normalizeText(track.name)
+    if (!name) return []
+    const list = favNameIndex.get(name) || []
+    const out: string[] = []
+    for (const key of list) {
+      if (key === skipKey || out.includes(key)) continue
+      const fav = favMap.get(key)
+      if (fav && isSameTrack(fav, track)) out.push(key)
+    }
+    return out
+  }
+
+  // Self-heal lost favorites from their last "add" event snapshot.
+  const activeAddEvents = Object.entries(mergedFavoriteMeta)
+    .filter(([, m]) => m && isFavoriteAddActive(m) && m.track)
+    .sort(([, a], [, b]) => (a.addedAt || 0) - (b.addedAt || 0))
+  const activeRemovals = Object.entries(mergedFavoriteMeta).filter(([, m]) => m && isFavoriteRemovalActive(m) && m.track)
+  for (const [key, entry] of activeAddEvents) {
+    const track = entry.track as Track
+    if (looseFavoriteKeys(track, key).some((k) => favMap.has(k)) || favMap.has(key)) continue
+    const addedAt = entry.addedAt || 0
+    const newerRemoval = activeRemovals.some(
+      ([rk, rm]) => rk !== key && (rm.removedAt || 0) > addedAt && isSameFavoriteLoose(track, rm.track)
+    )
+    if (newerRemoval) continue
+    const healed = toSyncLocalTrack(track)
+    const healedKey = favoriteTrackKey(healed)
+    if (favMap.has(healedKey)) continue
+    favMap.set(healedKey, healed)
+    indexFavorite(healedKey, healed)
+  }
+
+  // Apply removal tombstones. A removal only wins over favorites that were added before it.
+  const supersededAdds: Record<string, number> = {}
+  for (const [key, meta] of Object.entries(mergedFavoriteMeta)) {
+    if (!isFavoriteRemovalActive(meta)) continue
+    const removedAt = meta.removedAt as number
+    const mirrorKeys = meta.track
+      ? [...new Set([...looseFavoriteKeys(meta.track, key), ...(favMap.has(key) ? [key] : [])])]
+      : favMap.has(key)
+        ? [key]
+        : []
+    let newerAdd = 0
+    for (const fk of mirrorKeys) {
+      const fav = favMap.get(fk)
+      if (!fav) continue
+      const addedAt = favoriteAddedTime(mergedFavoriteMeta, fav, fk, metaIndex)
+      if (addedAt > removedAt) newerAdd = Math.max(newerAdd, addedAt)
+    }
+    if (newerAdd) {
+      supersededAdds[key] = newerAdd
+      continue
+    }
+    if (favMap.has(key)) favMap.delete(key)
     if (meta.track) {
-      for (const [favKey, fav] of [...favMap.entries()]) {
-        if (isSameFavoriteLoose(fav, meta.track)) favMap.delete(favKey)
-      }
+      for (const fk of looseFavoriteKeys(meta.track, key)) favMap.delete(fk)
     }
   }
+  for (const [key, addedAt] of Object.entries(supersededAdds)) {
+    const meta = mergedFavoriteMeta[key]
+    if (meta) mergedFavoriteMeta[key] = { ...meta, addedAt }
+  }
+
+  // Keep every surviving favorite's own add time recorded so later merges stay stable.
+  const alignedIndex = buildFavoriteMetaIndex(mergedFavoriteMeta)
+  for (const [key, fav] of favMap) {
+    const own = mergedFavoriteMeta[key]
+    if (isFavoriteAddActive(own)) continue
+    const addedAt = favoriteAddedTime(mergedFavoriteMeta, fav, key, alignedIndex)
+    if (addedAt && (!own || !isFavoriteRemovalActive(own))) {
+      mergedFavoriteMeta[key] = { ...(own || {}), addedAt }
+    }
+  }
+
   const favorites = [...favMap.values()].map(toSyncLocalTrack)
 
   // History: union by track, newest playedAt wins, playCount max, respect clear timestamp
@@ -266,7 +364,7 @@ export function mergePayloads(
       deviceName: local.deviceName,
       settingsUpdatedAt,
       data: { favorites, playlists, history, searchHistory, settings, lyricOverrides },
-      tombstones: { deletedPlaylists, favoriteMeta, historyClearedAt }
+      tombstones: { deletedPlaylists, favoriteMeta: mergedFavoriteMeta, historyClearedAt }
     },
     settingsFromRemote
   }
@@ -339,8 +437,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     }
     set({ syncing: true, lastMessage: '' })
     try {
-      const local = buildLocalPayload(status)
       if (mode === 'push') {
+        const local = buildLocalPayload(status)
         await window.pulque.sync.push(local)
         await window.pulque.sync.setLastSync(Date.now())
         await get().loadStatus()
@@ -360,6 +458,9 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         set({ lastMessage: message })
         return { ok: true, message }
       }
+      // 必须在网络请求返回之后再读取本地状态：pull() 期间用户新点的收藏、歌单改动
+      // 如果用在请求前拍的旧快照去合并并 applyPayload，会被整体覆盖丢失（读-改-写竞态）。
+      const local = buildLocalPayload(status)
       if (!remote.exists || !remote.payload) {
         await window.pulque.sync.push(local)
         await window.pulque.sync.setLastSync(Date.now())
@@ -369,6 +470,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         set({ lastMessage: message })
         return { ok: true, message }
       }
+      // mergePayloads 与 applyPayload 在同一个同步执行片段里完成，中间没有 await，
+      // 不会再有本地写入插入其间。
       const { payload, settingsFromRemote } = mergePayloads(local, remote.payload)
       const mergedFp = fingerprint(payload)
       const remoteFp = fingerprint(remote.payload)

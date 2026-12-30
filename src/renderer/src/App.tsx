@@ -61,6 +61,7 @@ import { isFavoriteTrack } from '@/lib/localSync'
 export default function App() {
   const page = useAppStore((s) => s.page)
   const mainRef = useRef<HTMLDivElement | null>(null)
+  const playbackEngagedRef = useRef(false)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
@@ -337,9 +338,13 @@ export default function App() {
     const playback = (window.pulque as any).playback
     if (!playback) return
     if (!currentTrack) {
-      playback.stop?.()
+      if (playbackEngagedRef.current) playback.stop?.()
       return
     }
+    if (isPlaying) playbackEngagedRef.current = true
+    // 冷启动仅恢复了“上次的暂停曲目”时，不拉起前台播放服务：
+    // 首帧渲染期间主线程繁忙，startForegroundService 极易 5 秒超时导致启动崩溃
+    if (!playbackEngagedRef.current) return
     const isFavorite = isFavoriteTrack(favorites, currentTrack)
     playback.updateState?.({
       title: currentTrack.name,
@@ -638,8 +643,9 @@ export default function App() {
     const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'listen', 'playlist'].includes(page.name)
     const hideMini = page.name === 'settings'
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
+    const isHomeShell = page.name === 'home'
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}`}>
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}`}>
         {!hideHeader && <MobileHeader />}
         <main className="mobile-main" ref={mainRef}>
           <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}>

@@ -13,11 +13,13 @@ import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 
 const LISTEN_CHIPS = ['有声书', '播客', '历史', '相声', '儿童故事', '悬疑小说', '英语听力', '电台']
 
-export function MobileListenPage() {
+export function MobileListenPage({ embedded = false, active = true }: { embedded?: boolean; active?: boolean } = {}) {
   const playTrack = usePlayerStore((s) => s.playTrack)
   const navigate = useAppStore((s) => s.navigate)
   const setHomeTab = useAppStore((s) => s.setHomeTab)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  // 嵌入首页分页器时懒加载：第一次滑到该页才发起搜索
+  const [activated, setActivated] = useState(active || !embedded)
   const [query, setQuery] = useState('有声书')
   const [searchedQuery, setSearchedQuery] = useState('')
   const [results, setResults] = useState<Track[]>([])
@@ -70,10 +72,15 @@ export function MobileListenPage() {
   }
 
   useEffect(() => {
-    setHomeTab('听书')
+    if (active) setActivated(true)
+  }, [active])
+
+  useEffect(() => {
+    if (!activated) return
+    if (!embedded) setHomeTab('听书')
     runSearch('有声书', 1, false).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [activated, embedded])
 
   const submit = (raw = query) => {
     const keyword = raw.trim()
@@ -84,6 +91,7 @@ export function MobileListenPage() {
   }
 
   useHorizontalSwipe(rootRef, {
+    enabled: !embedded,
     canNext: false,
     canPrev: true,
     onNext: () => undefined,
@@ -150,14 +158,14 @@ export function MobileListenPage() {
           <div className="qq-listen-list">
             {results.map((track) => (
               <div key={`${track.source}:${track.id}`} className="qq-listen-row" onClick={() => playTrack(track, results).catch(() => undefined)}>
-                <Cover src={track.pic} seed={track.name} className="qq-listen-cover" />
+                <Cover src={track.pic} seed={track.name} track={track} className="qq-listen-cover" />
                 <div className="qq-listen-info">
                   <strong>{track.name}</strong>
                   <span>{track.artist.join(' / ') || '未知主播'}</span>
                   <em>{sourceLabel(track.source)}{track.album ? ` · ${track.album}` : ''}</em>
                 </div>
                 <div className="qq-listen-right">
-                  <span>{formatDuration(track.duration || 0)}</span>
+                  {track.duration ? <span>{formatDuration(track.duration)}</span> : null}
                   <button type="button" className="qq-listen-play" onClick={(e) => { e.stopPropagation(); playTrack(track, results).catch(() => undefined) }} aria-label="播放">
                     <QqPlay size={14} />
                   </button>

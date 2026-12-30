@@ -13,11 +13,17 @@ import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 
 const CATEGORIES = ['全部', '华语', '流行', '摇滚', '民谣', '电子', '说唱', '轻音乐', '爵士', '古典', '影视原声', '动漫', '游戏', '夜晚', '学习', '工作', '运动', '治愈']
 
-export function MobileSquarePage() {
+interface MobileSquarePageProps {
+  embedded?: boolean
+  active?: boolean
+}
+
+export function MobileSquarePage({ embedded = false, active = true }: MobileSquarePageProps) {
   const navigate = useAppStore((s) => s.navigate)
   const setHomeTab = useAppStore((s) => s.setHomeTab)
   const playAll = usePlayerStore((s) => s.playAll)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const [activated, setActivated] = useState(!embedded || active)
   const [cat, setCat] = useState('全部')
   const [order, setOrder] = useState<'hot' | 'new'>('hot')
   const [playlists, setPlaylists] = useState<OnlinePlaylist[]>([])
@@ -73,11 +79,18 @@ export function MobileSquarePage() {
   }
 
   useEffect(() => {
+    if (active) setActivated(true)
+  }, [active])
+
+  useEffect(() => {
+    if (!activated) return
     setHomeTab('乐馆')
     loadCharts().catch(() => undefined)
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activated])
 
   useHorizontalSwipe(rootRef, {
+    enabled: !embedded,
     canNext: true,
     canPrev: true,
     onNext: () => navigate({ name: 'listen' }),
@@ -89,9 +102,10 @@ export function MobileSquarePage() {
   })
 
   useEffect(() => {
+    if (!activated) return
     load(true).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cat, order])
+  }, [activated, cat, order])
 
   const openPlaylist = (pl: OnlinePlaylist, kind: 'online' | 'chart' = 'online') => {
     navigate({ name: 'playlist', id: pl.id, kind, title: pl.name, cover: pl.cover || null })
@@ -116,23 +130,25 @@ export function MobileSquarePage() {
   }
 
   return (
-    <div className="qq-subpage qq-square-page" ref={rootRef}>
-      <MobileQqHeader
-        title="乐馆"
-        right={
-          <button
-            type="button"
-            className="qq-square-refresh"
-            onClick={() => {
-              loadCharts().catch(() => undefined)
-              load(true).catch(() => undefined)
-            }}
-            aria-label="刷新"
-          >
-            <QqRefresh size={19} className={loading ? 'spin' : ''} />
-          </button>
-        }
-      />
+    <div className={`qq-subpage qq-square-page${embedded ? ' qq-embed' : ''}`} ref={rootRef}>
+      {!embedded && (
+        <MobileQqHeader
+          title="乐馆"
+          right={
+            <button
+              type="button"
+              className="qq-square-refresh"
+              onClick={() => {
+                loadCharts().catch(() => undefined)
+                load(true).catch(() => undefined)
+              }}
+              aria-label="刷新"
+            >
+              <QqRefresh size={19} className={loading ? 'spin' : ''} />
+            </button>
+          }
+        />
+      )}
 
       {charts.length > 0 && (
         <section className="qq-square-section">

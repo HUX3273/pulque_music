@@ -246,7 +246,11 @@ async function completeWithTags(task: MobileTask): Promise<void> {
     const track = task.resolvedTrack || task.track
     let coverUrl = ''
     if (wantCover) {
-      coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
+      // 多源检索最高画质封面；失败再退回单源 pic
+      coverUrl = (await withTimeout(mobileApi.bestCover(track, 1000).catch(() => null), 6500, null)) || ''
+      if (!coverUrl) {
+        coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
+      }
     }
     let lyric = ''
     if (wantLyric) {

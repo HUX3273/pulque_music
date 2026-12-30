@@ -4,10 +4,8 @@ import {
   ChevronRight,
   Disc3,
   Film,
-  Heart,
   ListMusic,
   Loader2,
-  Mic2,
   MoreHorizontal,
   Play,
   Radio,
@@ -35,6 +33,7 @@ import { cn, formatCount, formatDuration, formatTime, safeError, sourceLabel } f
 import { openTrackMenu } from '@/lib/menus'
 import { Cover } from '@/components/Cover'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
+import { SwipePager } from '@/components/SwipePager'
 
 const HOT_SEARCHES = ['爱久见人心', '晴天', '起风了', '夜曲', '稻香', '光年之外', '演员', '孤勇者', '后来', '小幸运', '海阔天空', '富士山下']
 const SOURCES: { value: ApiSource; label: string }[] = [
@@ -136,8 +135,14 @@ export function MobileSearchPage() {
   const [total, setTotal] = useState<number | undefined>(undefined)
   const [extraTotal, setExtraTotal] = useState<Record<string, number | undefined>>({})
   const inputRef = useRef<HTMLInputElement>(null)
+  const tabsBarRef = useRef<HTMLDivElement | null>(null)
   const requestRef = useRef(0)
   const extrasReqRef = useRef(0)
+
+  const tabIndex = Math.max(
+    0,
+    SEARCH_TABS.findIndex((t) => t.key === tab)
+  )
 
   const runSearch = async (raw: string, src: ApiSource, pageNo: number, append: boolean) => {
     const keyword = raw.trim()
@@ -232,6 +237,21 @@ export function MobileSearchPage() {
     return () => window.removeEventListener('pulque:focus-search', focus)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 当前 tab 滚到标签栏中间
+  useEffect(() => {
+    if (!searched) return
+    const bar = tabsBarRef.current
+    if (!bar) return
+    const active = bar.querySelector<HTMLElement>('.qq-search-tab.active')
+    if (!active) return
+    const target = active.offsetLeft - bar.clientWidth / 2 + active.clientWidth / 2
+    try {
+      bar.scrollTo({ left: Math.max(0, target), behavior: 'smooth' })
+    } catch {
+      bar.scrollLeft = Math.max(0, target)
+    }
+  }, [tab, searched])
 
   const submit = (raw = query, src = source) => {
     const keyword = raw.trim()
@@ -377,7 +397,7 @@ export function MobileSearchPage() {
       >
         {typeof index === 'number' && <span className="qq-sr-song-idx">{index + 1}</span>}
         <div className="qq-sr-song-cover">
-          <Cover src={track.pic} seed={track.name} />
+          <Cover src={track.pic} seed={track.name} track={track} />
           <span className="qq-sr-song-play"><Play size={16} fill="currentColor" /></span>
         </div>
         <div className="qq-sr-song-info">
@@ -391,7 +411,7 @@ export function MobileSearchPage() {
             <span className={`qq-sr-source source-${track.source}`}>{sourceLabel(track.source)}</span>
           </div>
         </div>
-        <span className="qq-sr-song-dur">{formatDuration(track.duration || 0)}</span>
+        <span className="qq-sr-song-dur">{track.duration && track.duration > 0 ? formatDuration(track.duration) : ''}</span>
         <button type="button" className="qq-sr-song-more" onClick={(e) => openMore(e, track)} aria-label="更多操作">
           <MoreHorizontal size={20} />
         </button>
@@ -485,7 +505,7 @@ export function MobileSearchPage() {
       </div>
 
       {searched && (
-        <div className="qq-search-tabs">
+        <div className="qq-search-tabs" ref={tabsBarRef}>
           {SEARCH_TABS.map((t) => (
             <button
               key={t.key}
@@ -558,360 +578,363 @@ export function MobileSearchPage() {
         </div>
       )}
 
-      {searched && tab === 'all' && (
-        <div className="qq-search-results qq-sr-all">
-          {loading && !results.length && extraLoading && !playlists.length ? (
-            <SkeletonRows count={5} />
-          ) : (
-            <>
-              <section className="qq-ai-card">
-                <div className="qq-ai-card-head">
-                  <div className="qq-ai-card-title">
-                    <span className="qq-ai-hash">#</span>{searchedQuery}
+      {searched && (
+        <SwipePager
+          index={tabIndex}
+          count={SEARCH_TABS.length}
+          onIndexChange={(i) => setTab(SEARCH_TABS[i].key)}
+          ignoreSelector="input, textarea, .qq-search-chips, .qq-sr-filters, .qq-sr-more-btn"
+          className="qq-search-pager"
+        >
+          {/* 综合 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-all">
+            {loading && !results.length && extraLoading && !playlists.length ? (
+              <SkeletonRows count={5} />
+            ) : (
+              <>
+                <section className="qq-ai-card">
+                  <div className="qq-ai-card-head">
+                    <div className="qq-ai-card-title">
+                      <span className="qq-ai-hash">#</span>{searchedQuery}
+                    </div>
+                    <div className="qq-ai-disc">
+                      <Cover src={topArtistPic} seed={searchedQuery} />
+                    </div>
                   </div>
-                  <div className="qq-ai-disc">
-                    <Cover src={topArtistPic} seed={searchedQuery} />
-                  </div>
-                </div>
-                <p className="qq-ai-text">
-                  <Sparkles size={16} />
-                  <span><b>解读：</b>{aiSummary}</span>
-                </p>
-                <div className="qq-ai-tiles">
-                  <button type="button" className="qq-ai-tile" onClick={() => setTab('songs')}>
-                    <span className="qq-ai-tile-cover"><Cover src={topSong?.pic || ''} seed={searchedQuery} /></span>
-                    <em>单曲</em>
-                    <strong>{topSong?.name || '歌曲'}</strong>
-                  </button>
-                  <button type="button" className="qq-ai-tile" onClick={() => setTab('playlists')}>
-                    <span className="qq-ai-tile-cover"><Cover src={topPlaylist?.cover || ''} seed={searchedQuery} /></span>
-                    <em>歌单</em>
-                    <strong>{topPlaylist?.name || '精选歌单'}</strong>
-                  </button>
-                  <button type="button" className="qq-ai-tile" onClick={() => setTab(topArtist ? 'artists' : 'albums')}>
-                    <span className="qq-ai-tile-cover"><Cover src={topArtistPic} seed={searchedQuery} /></span>
-                    <em>{topArtist ? '歌手' : '专辑'}</em>
-                    <strong>{topArtist?.name || topAlbum?.name || '更多内容'}</strong>
-                  </button>
-                </div>
-              </section>
-
-              <section className="qq-sr-section">
-                <div className="qq-sr-section-head">
-                  <div className="qq-sr-section-title">
-                    <h2>歌单</h2>
-                    <span>{extraTotal.playlists ? `${extraTotal.playlists} 个` : ''}</span>
-                  </div>
-                  <div className="qq-sr-section-actions">
-                    <button type="button" onClick={() => setTab('playlists')}>查看全部</button>
-                    {playlistSort !== 'default' && (
-                      <button type="button" onClick={() => setPlaylistSort('default')}>重置筛选</button>
-                    )}
-                  </div>
-                </div>
-                {playlistSortChips}
-                {renderPlaylistList(5)}
-                {extraHasMore.playlists && sortedPlaylists.length > 5 && (
-                  <button type="button" className="qq-sr-more-btn" onClick={() => setTab('playlists')}>
-                    查看全部 {extraTotal.playlists ? `${extraTotal.playlists} ` : ''}个歌单
-                    <ChevronRight size={16} />
-                  </button>
-                )}
-              </section>
-
-              <section className="qq-sr-section">
-                <div className="qq-sr-section-head">
-                  <div className="qq-sr-section-title">
-                    <h2>歌曲</h2>
-                    <span>{total ? `${total} 首` : results.length ? `${results.length} 首` : ''}</span>
-                  </div>
-                  <div className="qq-sr-section-actions">
-                    <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)} disabled={!results.length}>
-                      <Play size={13} fill="currentColor" />播放
+                  <p className="qq-ai-text">
+                    <Sparkles size={16} />
+                    <span><b>解读：</b>{aiSummary}</span>
+                  </p>
+                  <div className="qq-ai-tiles">
+                    <button type="button" className="qq-ai-tile" onClick={() => setTab('songs')}>
+                      <span className="qq-ai-tile-cover"><Cover src={topSong?.pic || ''} seed={searchedQuery} track={topSong} /></span>
+                      <em>单曲</em>
+                      <strong>{topSong?.name || '歌曲'}</strong>
                     </button>
-                    <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)} disabled={!results.length}>
-                      <Shuffle size={13} />随机
+                    <button type="button" className="qq-ai-tile" onClick={() => setTab('playlists')}>
+                      <span className="qq-ai-tile-cover"><Cover src={topPlaylist?.cover || ''} seed={searchedQuery} /></span>
+                      <em>歌单</em>
+                      <strong>{topPlaylist?.name || '精选歌单'}</strong>
+                    </button>
+                    <button type="button" className="qq-ai-tile" onClick={() => setTab(topArtist ? 'artists' : 'albums')}>
+                      <span className="qq-ai-tile-cover"><Cover src={topArtistPic} seed={searchedQuery} /></span>
+                      <em>{topArtist ? '歌手' : '专辑'}</em>
+                      <strong>{topArtist?.name || topAlbum?.name || '更多内容'}</strong>
                     </button>
                   </div>
-                </div>
-                {loading && !results.length ? (
-                  <SkeletonRows count={4} />
-                ) : results.length === 0 ? (
-                  <div className="qq-sr-empty">
-                    <Search size={28} />
-                    <strong>没有找到相关歌曲</strong>
-                    <span>可以尝试歌单、专辑或歌手分类</span>
+                </section>
+
+                <section className="qq-sr-section">
+                  <div className="qq-sr-section-head">
+                    <div className="qq-sr-section-title">
+                      <h2>歌单</h2>
+                      <span>{extraTotal.playlists ? `${extraTotal.playlists} 个` : ''}</span>
+                    </div>
+                    <div className="qq-sr-section-actions">
+                      <button type="button" onClick={() => setTab('playlists')}>查看全部</button>
+                      {playlistSort !== 'default' && (
+                        <button type="button" onClick={() => setPlaylistSort('default')}>重置筛选</button>
+                      )}
+                    </div>
                   </div>
-                ) : (
-                  <>
-                    <div className="qq-sr-song-list">{results.slice(0, 6).map((t, i) => renderSong(t, i))}</div>
-                    <button type="button" className="qq-sr-more-btn" onClick={() => setTab('songs')}>
-                      查看全部歌曲
+                  {playlistSortChips}
+                  {renderPlaylistList(5)}
+                  {extraHasMore.playlists && sortedPlaylists.length > 5 && (
+                    <button type="button" className="qq-sr-more-btn" onClick={() => setTab('playlists')}>
+                      查看全部 {extraTotal.playlists ? `${extraTotal.playlists} ` : ''}个歌单
                       <ChevronRight size={16} />
                     </button>
-                  </>
-                )}
-              </section>
-            </>
-          )}
-        </div>
-      )}
+                  )}
+                </section>
 
-      {searched && tab === 'songs' && (
-        <div className="qq-search-results qq-sr-songs">
-          <div className="qq-search-chips">
-            {enabledSourceList.map((s) => (
-              <button
-                key={s.value}
-                type="button"
-                className={cn('qq-search-chip', source === s.value && 'active')}
-                onClick={() => changeSource(s.value)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <div className="qq-sr-section-head qq-sr-songs-head">
-            <div className="qq-sr-section-title">
-              <h2>歌曲</h2>
-              <span>{loading ? '搜索中…' : total ? `${total} 首` : results.length ? `${results.length} 首` : ''}</span>
-            </div>
-            {results.length > 0 && (
-              <div className="qq-sr-section-actions">
-                <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}>
-                  <Play size={13} fill="currentColor" />播放
-                </button>
-                <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}>
-                  <Shuffle size={13} />随机
-                </button>
-              </div>
+                <section className="qq-sr-section">
+                  <div className="qq-sr-section-head">
+                    <div className="qq-sr-section-title">
+                      <h2>歌曲</h2>
+                      <span>{total ? `${total} 首` : results.length ? `${results.length} 首` : ''}</span>
+                    </div>
+                    <div className="qq-sr-section-actions">
+                      <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)} disabled={!results.length}>
+                        <Play size={13} fill="currentColor" />播放
+                      </button>
+                      <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)} disabled={!results.length}>
+                        <Shuffle size={13} />随机
+                      </button>
+                    </div>
+                  </div>
+                  {loading && !results.length ? (
+                    <SkeletonRows count={4} />
+                  ) : results.length === 0 ? (
+                    <div className="qq-sr-empty">
+                      <Search size={28} />
+                      <strong>没有找到相关歌曲</strong>
+                      <span>可以尝试歌单、专辑或歌手分类</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="qq-sr-song-list">{results.slice(0, 6).map((t, i) => renderSong(t, i))}</div>
+                      <button type="button" className="qq-sr-more-btn" onClick={() => setTab('songs')}>
+                        查看全部歌曲
+                        <ChevronRight size={16} />
+                      </button>
+                    </>
+                  )}
+                </section>
+              </>
             )}
           </div>
-          {loading ? (
-            <div className="qq-search-loading">
-              <Loader2 size={22} className="spin" />
-              <span>正在搜索 {searchedQuery}…</span>
-            </div>
-          ) : results.length === 0 ? (
-            <div className="qq-sr-empty">
-              <Search size={28} />
-              <strong>没有找到「{searchedQuery}」相关的歌曲</strong>
-              <span>换个音源或关键词再试试</span>
-            </div>
-          ) : (
-            <>
-              <div className="qq-sr-song-list qq-sr-song-list-full">{results.map((t, i) => renderSong(t, i))}</div>
-              <InfiniteScrollTrigger
-                hasMore={hasMore}
-                loading={loadingMore}
-                onLoadMore={loadMore}
-                endText={`已经到底啦 · 共 ${results.length} 首歌曲`}
-              />
-            </>
-          )}
-        </div>
-      )}
 
-      {searched && tab === 'playlists' && (
-        <div className="qq-search-results qq-sr-playlists">
-          <div className="qq-sr-section-head">
-            <div className="qq-sr-section-title">
-              <h2>歌单</h2>
-              <span>{extraLoading ? '加载中…' : extraTotal.playlists ? `${extraTotal.playlists} 个` : playlists.length ? `${playlists.length} 个` : ''}</span>
+          {/* 歌曲 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-songs">
+            <div className="qq-search-chips">
+              {enabledSourceList.map((s) => (
+                <button
+                  key={s.value}
+                  type="button"
+                  className={cn('qq-search-chip', source === s.value && 'active')}
+                  onClick={() => changeSource(s.value)}
+                >
+                  {s.label}
+                </button>
+              ))}
             </div>
-          </div>
-          {playlistSortChips}
-          {renderPlaylistList()}
-          {playlists.length > 0 && (
-            <InfiniteScrollTrigger
-              hasMore={Boolean(extraHasMore.playlists)}
-              loading={extraMoreLoading}
-              onLoadMore={loadMoreExtra}
-              endText={`已经到底啦 · 共 ${playlists.length} 个歌单`}
-            />
-          )}
-        </div>
-      )}
-
-      {searched && tab === 'albums' && (
-        <div className="qq-search-results qq-sr-albums">
-          <div className="qq-sr-section-head">
-            <div className="qq-sr-section-title">
-              <h2>专辑</h2>
-              <span>{extraLoading ? '加载中…' : extraTotal.albums ? `${extraTotal.albums} 张` : albums.length ? `${albums.length} 张` : ''}</span>
-            </div>
-          </div>
-          {extraLoading && !albums.length ? (
-            <SkeletonRows count={4} />
-          ) : albums.length === 0 ? (
-            <div className="qq-sr-empty">
-              <Disc3 size={30} />
-              <strong>暂无相关专辑</strong>
-              <span>试试其他关键词</span>
-            </div>
-          ) : (
-            <>
-              <div className="qq-sr-album-grid">
-                {albums.map((al) => (
-                  <button
-                    key={al.id}
-                    type="button"
-                    className="qq-sr-album-card"
-                    onClick={() => navigate({ name: 'album', id: al.id, title: al.name })}
-                  >
-                    <span className="qq-sr-album-cover"><Cover src={al.cover} seed={al.name} /></span>
-                    <strong><Highlight text={al.name} query={searchedQuery} /></strong>
-                    <em>{al.artist || '未知歌手'}</em>
-                    {al.publishTime ? <span>{formatTime(al.publishTime / 1000).replace(/^\d+:/, '')} 发行</span> : null}
-                  </button>
-                ))}
+            <div className="qq-sr-section-head qq-sr-songs-head">
+              <div className="qq-sr-section-title">
+                <h2>歌曲</h2>
+                <span>{loading ? '搜索中…' : total ? `${total} 首` : results.length ? `${results.length} 首` : ''}</span>
               </div>
+              {results.length > 0 && (
+                <div className="qq-sr-section-actions">
+                  <button type="button" onClick={() => playAll(results, 0).catch(() => undefined)}>
+                    <Play size={13} fill="currentColor" />播放
+                  </button>
+                  <button type="button" onClick={() => shufflePlay(results).catch(() => undefined)}>
+                    <Shuffle size={13} />随机
+                  </button>
+                </div>
+              )}
+            </div>
+            {loading ? (
+              <div className="qq-search-loading">
+                <Loader2 size={22} className="spin" />
+                <span>正在搜索 {searchedQuery}…</span>
+              </div>
+            ) : results.length === 0 ? (
+              <div className="qq-sr-empty">
+                <Search size={28} />
+                <strong>没有找到「{searchedQuery}」相关的歌曲</strong>
+                <span>换个音源或关键词再试试</span>
+              </div>
+            ) : (
+              <>
+                <div className="qq-sr-song-list qq-sr-song-list-full">{results.map((t, i) => renderSong(t, i))}</div>
+                <InfiniteScrollTrigger
+                  hasMore={hasMore}
+                  loading={loadingMore}
+                  onLoadMore={loadMore}
+                  endText={`已经到底啦 · 共 ${results.length} 首歌曲`}
+                />
+              </>
+            )}
+          </div>
+
+          {/* 歌单 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-playlists">
+            <div className="qq-sr-section-head">
+              <div className="qq-sr-section-title">
+                <h2>歌单</h2>
+                <span>{extraLoading ? '加载中…' : extraTotal.playlists ? `${extraTotal.playlists} 个` : playlists.length ? `${playlists.length} 个` : ''}</span>
+              </div>
+            </div>
+            {playlistSortChips}
+            {renderPlaylistList()}
+            {playlists.length > 0 && (
               <InfiniteScrollTrigger
-                hasMore={Boolean(extraHasMore.albums)}
+                hasMore={Boolean(extraHasMore.playlists)}
                 loading={extraMoreLoading}
                 onLoadMore={loadMoreExtra}
-                endText={`已经到底啦 · 共 ${albums.length} 张专辑`}
+                endText={`已经到底啦 · 共 ${playlists.length} 个歌单`}
               />
-            </>
-          )}
-        </div>
-      )}
-
-      {searched && tab === 'artists' && (
-        <div className="qq-search-results qq-sr-artists">
-          <div className="qq-sr-section-head">
-            <div className="qq-sr-section-title">
-              <h2>歌手</h2>
-              <span>{extraLoading ? '加载中…' : extraTotal.artists ? `${extraTotal.artists} 位` : artists.length ? `${artists.length} 位` : ''}</span>
-            </div>
+            )}
           </div>
-          {extraLoading && !artists.length ? (
-            <SkeletonRows count={4} />
-          ) : artists.length === 0 ? (
-            <div className="qq-sr-empty">
-              <UserRound size={30} />
-              <strong>暂无相关歌手</strong>
-              <span>试试其他关键词</span>
-            </div>
-          ) : (
-            <>
-              <div className="qq-sr-artist-list">
-                {artists.map((ar) => (
-                  <button
-                    key={ar.id}
-                    type="button"
-                    className="qq-sr-artist-row"
-                    onClick={() => navigate({ name: 'artist', id: ar.id, title: ar.name })}
-                  >
-                    <span className="qq-sr-artist-avatar"><Cover src={ar.pic} seed={ar.name} /></span>
-                    <span className="qq-sr-artist-info">
-                      <strong><Highlight text={ar.name} query={searchedQuery} /></strong>
-                      <em>
-                        {ar.alias?.length ? `${ar.alias.join(' / ')} · ` : ''}
-                        {ar.musicSize ? `${ar.musicSize} 首单曲` : '歌手'}
-                        {ar.albumSize ? ` · ${ar.albumSize} 张专辑` : ''}
-                      </em>
-                    </span>
-                    <ChevronRight size={22} className="qq-sr-chevron" />
-                  </button>
-                ))}
-              </div>
-              <InfiniteScrollTrigger
-                hasMore={Boolean(extraHasMore.artists)}
-                loading={extraMoreLoading}
-                onLoadMore={loadMoreExtra}
-                endText={`已经到底啦 · 共 ${artists.length} 位歌手`}
-              />
-            </>
-          )}
-        </div>
-      )}
 
-      {searched && tab === 'programs' && (
-        <div className="qq-search-results qq-sr-programs">
-          <div className="qq-sr-section-head">
-            <div className="qq-sr-section-title">
-              <h2>节目</h2>
-              <span>{extraLoading ? '加载中…' : extraTotal.programs ? `${extraTotal.programs} 个` : programs.length ? `${programs.length} 个` : ''}</span>
-            </div>
-          </div>
-          {extraLoading && !programs.length ? (
-            <SkeletonRows count={4} />
-          ) : programs.length === 0 ? (
-            <div className="qq-sr-empty">
-              <Radio size={30} />
-              <strong>暂无相关节目</strong>
-              <span>试试其他关键词，或到「听书」中探索</span>
-            </div>
-          ) : (
-            <>
-              <div className="qq-sr-program-list">
-                {programs.map((p) => (
-                  <button key={p.id} type="button" className="qq-sr-program-row" onClick={() => navigate({ name: 'listen' })}>
-                    <span className="qq-sr-program-cover"><Cover src={p.cover} seed={p.name} /></span>
-                    <span className="qq-sr-program-info">
-                      <strong><Highlight text={p.name} query={searchedQuery} /></strong>
-                      <span>{p.creator || '未知主播'}{p.category ? ` · ${p.category}` : ''}</span>
-                      <em>
-                        {p.trackCount ? `${p.trackCount} 期` : ''}
-                        {p.playCount ? ` · ${formatCount(p.playCount)} 次播放` : ''}
-                      </em>
-                    </span>
-                    <span className="qq-sr-program-play"><Play size={16} fill="currentColor" /></span>
-                  </button>
-                ))}
+          {/* 节目 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-programs">
+            <div className="qq-sr-section-head">
+              <div className="qq-sr-section-title">
+                <h2>节目</h2>
+                <span>{extraLoading ? '加载中…' : extraTotal.programs ? `${extraTotal.programs} 个` : programs.length ? `${programs.length} 个` : ''}</span>
               </div>
-              <InfiniteScrollTrigger
-                hasMore={Boolean(extraHasMore.programs)}
-                loading={extraMoreLoading}
-                onLoadMore={loadMoreExtra}
-                endText={`已经到底啦 · 共 ${programs.length} 个节目`}
-              />
-            </>
-          )}
-        </div>
-      )}
+            </div>
+            {extraLoading && !programs.length ? (
+              <SkeletonRows count={4} />
+            ) : programs.length === 0 ? (
+              <div className="qq-sr-empty">
+                <Radio size={30} />
+                <strong>暂无相关节目</strong>
+                <span>试试其他关键词，或到「听书」中探索</span>
+              </div>
+            ) : (
+              <>
+                <div className="qq-sr-program-list">
+                  {programs.map((p) => (
+                    <button key={p.id} type="button" className="qq-sr-program-row" onClick={() => navigate({ name: 'listen' })}>
+                      <span className="qq-sr-program-cover"><Cover src={p.cover} seed={p.name} /></span>
+                      <span className="qq-sr-program-info">
+                        <strong><Highlight text={p.name} query={searchedQuery} /></strong>
+                        <span>{p.creator || '未知主播'}{p.category ? ` · ${p.category}` : ''}</span>
+                        <em>
+                          {p.trackCount ? `${p.trackCount} 期` : ''}
+                          {p.playCount ? ` · ${formatCount(p.playCount)} 次播放` : ''}
+                        </em>
+                      </span>
+                      <span className="qq-sr-program-play"><Play size={16} fill="currentColor" /></span>
+                    </button>
+                  ))}
+                </div>
+                <InfiniteScrollTrigger
+                  hasMore={Boolean(extraHasMore.programs)}
+                  loading={extraMoreLoading}
+                  onLoadMore={loadMoreExtra}
+                  endText={`已经到底啦 · 共 ${programs.length} 个节目`}
+                />
+              </>
+            )}
+          </div>
 
-      {searched && tab === 'videos' && (
-        <div className="qq-search-results qq-sr-videos">
-          <div className="qq-sr-section-head">
-            <div className="qq-sr-section-title">
-              <h2>视频</h2>
-              <span>{extraLoading ? '加载中…' : extraTotal.videos ? `${extraTotal.videos} 个` : videos.length ? `${videos.length} 个` : ''}</span>
-            </div>
-          </div>
-          {extraLoading && !videos.length ? (
-            <SkeletonRows count={4} />
-          ) : videos.length === 0 ? (
-            <div className="qq-sr-empty">
-              <Film size={30} />
-              <strong>暂无相关视频</strong>
-              <span>试试其他关键词</span>
-            </div>
-          ) : (
-            <>
-              <div className="qq-sr-video-grid">
-                {videos.map((v) => (
-                  <button key={v.id} type="button" className="qq-sr-video-card" onClick={() => toast.info('视频播放', '当前版本暂支持音乐与音频播放')}>
-                    <span className="qq-sr-video-cover">
-                      <Cover src={v.cover} seed={v.title} />
-                      <span className="qq-sr-video-play"><Play size={18} fill="currentColor" /></span>
-                      {v.duration ? <em>{formatDuration(v.duration)}</em> : null}
-                    </span>
-                    <strong><Highlight text={v.title} query={searchedQuery} /></strong>
-                    <span>{v.creator || '未知作者'}{v.playCount ? ` · ${formatCount(v.playCount)} 播放` : ''}</span>
-                  </button>
-                ))}
+          {/* 专辑 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-albums">
+            <div className="qq-sr-section-head">
+              <div className="qq-sr-section-title">
+                <h2>专辑</h2>
+                <span>{extraLoading ? '加载中…' : extraTotal.albums ? `${extraTotal.albums} 张` : albums.length ? `${albums.length} 张` : ''}</span>
               </div>
-              <InfiniteScrollTrigger
-                hasMore={Boolean(extraHasMore.videos)}
-                loading={extraMoreLoading}
-                onLoadMore={loadMoreExtra}
-                endText={`已经到底啦 · 共 ${videos.length} 个视频`}
-              />
-            </>
-          )}
-        </div>
+            </div>
+            {extraLoading && !albums.length ? (
+              <SkeletonRows count={4} />
+            ) : albums.length === 0 ? (
+              <div className="qq-sr-empty">
+                <Disc3 size={30} />
+                <strong>暂无相关专辑</strong>
+                <span>试试其他关键词</span>
+              </div>
+            ) : (
+              <>
+                <div className="qq-sr-album-grid">
+                  {albums.map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      className="qq-sr-album-card"
+                      onClick={() => navigate({ name: 'album', id: al.id, title: al.name })}
+                    >
+                      <span className="qq-sr-album-cover"><Cover src={al.cover} seed={al.name} /></span>
+                      <strong><Highlight text={al.name} query={searchedQuery} /></strong>
+                      <em>{al.artist || '未知歌手'}</em>
+                      {al.publishTime ? <span>{formatTime(al.publishTime / 1000).replace(/^\d+:/, '')} 发行</span> : null}
+                    </button>
+                  ))}
+                </div>
+                <InfiniteScrollTrigger
+                  hasMore={Boolean(extraHasMore.albums)}
+                  loading={extraMoreLoading}
+                  onLoadMore={loadMoreExtra}
+                  endText={`已经到底啦 · 共 ${albums.length} 张专辑`}
+                />
+              </>
+            )}
+          </div>
+
+          {/* 歌手 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-artists">
+            <div className="qq-sr-section-head">
+              <div className="qq-sr-section-title">
+                <h2>歌手</h2>
+                <span>{extraLoading ? '加载中…' : extraTotal.artists ? `${extraTotal.artists} 位` : artists.length ? `${artists.length} 位` : ''}</span>
+              </div>
+            </div>
+            {extraLoading && !artists.length ? (
+              <SkeletonRows count={4} />
+            ) : artists.length === 0 ? (
+              <div className="qq-sr-empty">
+                <UserRound size={30} />
+                <strong>暂无相关歌手</strong>
+                <span>试试其他关键词</span>
+              </div>
+            ) : (
+              <>
+                <div className="qq-sr-artist-list">
+                  {artists.map((ar) => (
+                    <button
+                      key={ar.id}
+                      type="button"
+                      className="qq-sr-artist-row"
+                      onClick={() => navigate({ name: 'artist', id: ar.id, title: ar.name })}
+                    >
+                      <span className="qq-sr-artist-avatar"><Cover src={ar.pic} seed={ar.name} /></span>
+                      <span className="qq-sr-artist-info">
+                        <strong><Highlight text={ar.name} query={searchedQuery} /></strong>
+                        <em>
+                          {ar.alias?.length ? `${ar.alias.join(' / ')} · ` : ''}
+                          {ar.musicSize ? `${ar.musicSize} 首单曲` : '歌手'}
+                          {ar.albumSize ? ` · ${ar.albumSize} 张专辑` : ''}
+                        </em>
+                      </span>
+                      <ChevronRight size={22} className="qq-sr-chevron" />
+                    </button>
+                  ))}
+                </div>
+                <InfiniteScrollTrigger
+                  hasMore={Boolean(extraHasMore.artists)}
+                  loading={extraMoreLoading}
+                  onLoadMore={loadMoreExtra}
+                  endText={`已经到底啦 · 共 ${artists.length} 位歌手`}
+                />
+              </>
+            )}
+          </div>
+
+          {/* 视频 */}
+          <div className="qq-sr-pane qq-search-results qq-sr-videos">
+            <div className="qq-sr-section-head">
+              <div className="qq-sr-section-title">
+                <h2>视频</h2>
+                <span>{extraLoading ? '加载中…' : extraTotal.videos ? `${extraTotal.videos} 个` : videos.length ? `${videos.length} 个` : ''}</span>
+              </div>
+            </div>
+            {extraLoading && !videos.length ? (
+              <SkeletonRows count={4} />
+            ) : videos.length === 0 ? (
+              <div className="qq-sr-empty">
+                <Film size={30} />
+                <strong>暂无相关视频</strong>
+                <span>试试其他关键词</span>
+              </div>
+            ) : (
+              <>
+                <div className="qq-sr-video-grid">
+                  {videos.map((v) => (
+                    <button key={v.id} type="button" className="qq-sr-video-card" onClick={() => toast.info('视频播放', '当前版本暂支持音乐与音频播放')}>
+                      <span className="qq-sr-video-cover">
+                        <Cover src={v.cover} seed={v.title} />
+                        <span className="qq-sr-video-play"><Play size={18} fill="currentColor" /></span>
+                        {v.duration ? <em>{formatDuration(v.duration)}</em> : null}
+                      </span>
+                      <strong><Highlight text={v.title} query={searchedQuery} /></strong>
+                      <span>{v.creator || '未知作者'}{v.playCount ? ` · ${formatCount(v.playCount)} 播放` : ''}</span>
+                    </button>
+                  ))}
+                </div>
+                <InfiniteScrollTrigger
+                  hasMore={Boolean(extraHasMore.videos)}
+                  loading={extraMoreLoading}
+                  onLoadMore={loadMoreExtra}
+                  endText={`已经到底啦 · 共 ${videos.length} 个视频`}
+                />
+              </>
+            )}
+          </div>
+        </SwipePager>
       )}
     </div>
   )

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { SyncPayload, Track } from '@shared/types'
-import { localSyncId } from '@/lib/localSync'
+import {
+  favoriteAddedTime,
+  favoriteKey,
+  favoriteTrackSnapshot,
+  localSyncId,
+  reconcileFavoriteMeta,
+  supersedeFavoriteTombstones
+} from '@/lib/localSync'
 import { mergePayloads } from '@/store/sync'
+import type { FavoriteMetaEntry } from '@shared/types'
 
 function localTrack(partial: Partial<Track> = {}): Track {
   return {
@@ -174,6 +182,141 @@ describe('收藏取消的云同步合并', () => {
       deviceId: 'device-b',
       data: { favorites: [ne], playlists: [], history: [], searchHistory: [], settings: {} },
       tombstones: { deletedPlaylists: {}, favoriteMeta: { 'netease:1001': { addedAt: 1000 } } }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
+})
+
+function syncedLocal(track: Track): Track {
+  return { ...track, id: localSyncId(track), filePath: undefined }
+}
+
+function active(meta: FavoriteMetaEntry | undefined): boolean {
+  return Boolean(meta && meta.removedAt && meta.removedAt > (meta.addedAt || 0))
+}
+
+describe('收藏丢失回归：旧文件墓碑 vs 重新收藏', () => {
+  // 复现用户真实案例：手机里同一首歌旧文件（mp3，197433ms）昨天取消收藏留下墓碑；
+  // 今天换成 flac（197387ms，哈希不同）后一键全选收藏，合并时墓碑宽松匹配把新收藏删掉。
+  const mp3: Track = localTrack({ fileName: '孙燕姿 - 围绕.mp3', duration: 197_433 })
+  const flac: Track = localTrack({ fileName: '孙燕姿 - 围绕.flac', duration: 199_100 })
+  const mp3Key = localSyncId(mp3)
+  const flacKey = localSyncId(flac)
+  const tombstone: FavoriteMetaEntry = {
+    addedAt: 1000,
+    removedAt: 5000,
+    track: favoriteTrackSnapshot(mp3)
+  }
+
+  it('测试数据本身：两个版本哈希不同但被判定为同一首歌', () => {
+    expect(mp3Key).not.toBe(flacKey)
+    expect(favoriteKey(mp3)).not.toBe(favoriteKey(flac))
+  })
+
+  it('新收藏时间晚于旧墓碑时保留收藏，并中和旧墓碑', () => {
+    const localPayload = payload({
+      data: { favorites: [syncedLocal(flac)], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [mp3Key]: tombstone,
+          [flacKey]: { addedAt: 9000, track: favoriteTrackSnapshot(flac) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: { deletedPlaylists: {}, favoriteMeta: { [mp3Key]: tombstone } }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.map((t) => t.id)).toContain(flacKey)
+    expect(active(merged.payload.tombstones.favoriteMeta[mp3Key])).toBe(false)
+    // 再合并一次（幂等），收藏仍在
+    const again = mergePayloads(merged.payload, remotePayload)
+    expect(again.payload.data.favorites.map((t) => t.id)).toContain(flacKey)
+  })
+
+  it('反向：取消了很老的收藏，之后没有新的收藏时仍会被删除（旧能力不回退）', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: { deletedPlaylists: {}, favoriteMeta: { [mp3Key]: tombstone } }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [syncedLocal(mp3)], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: { deletedPlaylists: {}, favoriteMeta: { [mp3Key]: { addedAt: 1000 } } }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
+
+  it('本机手动再收藏时会把同歌旧墓碑标记为已覆盖', () => {
+    const meta: Record<string, FavoriteMetaEntry> = { [mp3Key]: { ...tombstone } }
+    supersedeFavoriteTombstones(meta, flac, 9000, flacKey)
+    expect(active(meta[mp3Key])).toBe(false)
+    expect(meta[mp3Key].removedAt).toBe(5000)
+  })
+
+  it('favoriteAddedTime 能从同歌其它键的快照推断出添加时间', () => {
+    const meta: Record<string, FavoriteMetaEntry> = {
+      [mp3Key]: tombstone,
+      [flacKey]: { addedAt: 9000, track: favoriteTrackSnapshot(flac) }
+    }
+    expect(favoriteAddedTime(meta, flac, flacKey)).toBe(9000)
+    expect(favoriteAddedTime(meta, mp3, flacKey)).toBe(9000)
+  })
+
+  it('reconcileFavoriteMeta：本地元数据解析换键后继承添加时间并中和旧墓碑', () => {
+    const meta: Record<string, FavoriteMetaEntry> = {
+      [mp3Key]: tombstone,
+      [flacKey]: { addedAt: 9000, track: favoriteTrackSnapshot(flac) }
+    }
+    const resolved = reconcileFavoriteMeta([flac], meta)
+    expect(active(resolved[mp3Key])).toBe(false)
+    expect(resolved[flacKey].addedAt).toBe(9000)
+  })
+})
+
+describe('收藏自愈：元数据里最后一次是收藏但收藏列表缺失', () => {
+  const mp3: Track = localTrack({ fileName: '孙燕姿 - 渴.mp3', duration: 282_540 })
+  const mp3Key = localSyncId(mp3)
+
+  it('旧墓碑早于添加时间时，合并从添加事件快照恢复收藏', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          'local:sync:oldfile': { addedAt: 1000, removedAt: 5000, track: favoriteTrackSnapshot(mp3) },
+          [mp3Key]: { addedAt: 9000, track: favoriteTrackSnapshot(mp3) }
+        }
+      }
+    })
+    const merged = mergePayloads(localPayload, payload())
+    const keys = merged.payload.data.favorites.map((t) => t.id)
+    expect(keys).toContain(mp3Key)
+    expect(active(merged.payload.tombstones.favoriteMeta['local:sync:oldfile'])).toBe(false)
+  })
+
+  it('添加之后又出现更新的取消记录时不恢复', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [mp3Key]: { addedAt: 9000, track: favoriteTrackSnapshot(mp3) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [mp3Key]: { addedAt: 9000, removedAt: 12000 } }
+      }
     })
     const merged = mergePayloads(localPayload, remotePayload)
     expect(merged.payload.data.favorites.length).toBe(0)

@@ -667,6 +667,7 @@ function registerIpc(): void {
   )
   ipcMain.handle('api:lyric', (_event, track: Track, force?: boolean) => api.getLyric(track, Boolean(force)))
   ipcMain.handle('api:pic', (_event, track: Track, size: number) => api.getPic(track, Number(size) || 500))
+  ipcMain.handle('api:bestCover', (_event, track: Track, size: number) => api.bestCover(track, Number(size) || 1000))
   ipcMain.handle('api:playUrl', (_event, track: Track, br: number, forceRefresh: boolean) =>
     api.getPlayUrl(track, Number(br) || 320, { forceRefresh: Boolean(forceRefresh) })
   )

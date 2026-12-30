@@ -34,6 +34,7 @@ import {
   type FlacUrlData
 } from '@shared/flac'
 import { toSimplified } from '@shared/tradSimp'
+import { coverQualityScore, pickCoverFromCandidates, upgradeNeteaseCover } from '@shared/cover'
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -1429,6 +1430,50 @@ export class MobileMusicApi {
           return null
         }
       }
+    })
+  }
+
+  /**
+   * 多源高质量封面：曲目自身封面 + 网易云 / 无损 / Joox 同曲搜索结果，
+   * 按画质打分选最高质量的一张（显示与下载共用）。
+   */
+  async bestCover(track: Track, size = 1000): Promise<string | null> {
+    if (track.pic && !track.pic.startsWith('http') && track.source === 'local') return track.pic
+    if (track.source === 'local' && !track.name) return track.pic || null
+    const key = `bestcover:v2:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${size}`
+    return this.cached(key, 24 * 60 * 60_000, async () => {
+      const candidates: { url: string; score: number }[] = []
+      const push = (url: string | null | undefined, base: number) => {
+        const u = toHttps(url)
+        if (!u || (!/^https?:\/\//i.test(u) && !u.startsWith('data:'))) return
+        const finalUrl = u.includes('126.net') ? upgradeNeteaseCover(u, size) : u
+        const score = coverQualityScore(finalUrl, base)
+        if (score < 0) return
+        if (!candidates.some((c) => c.url === finalUrl)) candidates.push({ url: finalUrl, score })
+      }
+      push(track.pic, track.source === 'netease' ? 96 : track.source === 'joox' ? 66 : track.source === 'flac' ? 58 : 50)
+      const query = `${track.name || ''} ${(track.artist || [])[0] || ''}`.trim()
+      if (query) {
+        const empty = (source: ApiSource): SearchResult => ({ items: [] as Track[], hasMore: false, source })
+        const neP = withTimeout(this.searchNetease(query, 1, 6).catch(() => empty('netease')), 3800, empty('netease'))
+        const flP = this.isSourceEnabled('flac')
+          ? withTimeout(this.searchFlac(query, 1, 6).catch(() => empty('flac')), 3600, empty('flac'))
+          : Promise.resolve(empty('flac'))
+        const jxP = this.isSourceEnabled('joox')
+          ? withTimeout(this.searchJoox(query, 1, 6).catch(() => empty('joox')), 4200, empty('joox'))
+          : Promise.resolve(empty('joox'))
+        const [ne, fl, jx] = await Promise.all([neP, flP, jxP])
+        const addFrom = (items: Track[], base: number) => {
+          const best = pickCoverFromCandidates(track, items, base)
+          if (best) push(best.url, base)
+        }
+        addFrom(ne.items, 100)
+        addFrom(fl.items, 62)
+        addFrom(jx.items, 74)
+      }
+      if (!candidates.length) return null
+      candidates.sort((a, b) => b.score - a.score)
+      return candidates[0].url
     })
   }
 

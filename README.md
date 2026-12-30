@@ -162,15 +162,15 @@ PQ音乐是一款基于 **Electron + React + TypeScript** 的多音源桌面音�
 ### 直接安装（Windows x64）
 在 `release/` 目录中：
 
-- Windows 已安装版为 1.7.6（修复本地音乐「全选喜欢」闪退：批量收藏合并为一次写入；修复静态歌词不显示翻译的问题并放宽歌词翻译时间轴匹配容差；搜索接口扩展为歌单/专辑/歌手/节目/视频分类搜索；播放器更多菜单支持右侧状态标注）。Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
-- `Pulque-Music-1.7.6-setup.exe`：Windows 安装版；`Pulque-Music-1.7.6-portable.exe`：Windows 便携版（按需重新生成）。
+- Windows 已安装版为 1.7.7（收藏丢失修复：墓碑按时间戳比较、新收藏中和旧墓碑、同步读-改-写原子化、收藏元数据键迁移与对账、持久化串行化；多源高质量封面检索并在下载时保存最佳封面；播放页/歌词页翻译开关外置；子窗口过渡动效去闪帧）。Windows 与 Android 版本号独立，只有桌面端改动时才需要重打 Windows 安装包。
+- `Pulque-Music-1.7.7-setup.exe`：Windows 安装版；`Pulque-Music-1.7.7-portable.exe`：Windows 便携版（按需重新生成）。
 
 > 当前构建未进行商业代码签名，Windows SmartScreen 可能提示「未知发布者」。选择「更多信息 → 仍要运行」即可。
 
 ### 直接安装（Android）
 在 `release/` 目录中：
 
-- `Pulque-Music-1.7.6-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
+- `Pulque-Music-1.7.7-android.apk`：签名 Release APK，支持 Android 7.0（API 24）及以上；首次启动请允许「音乐和音频」权限，用于本地音乐扫描；删除本地文件时需按提示授予「所有文件访问权限」。
 
 ### 从源码运行
 环境要求：Windows 10/11 x64、Node.js 20+、npm。

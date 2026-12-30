@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { uid } from '@/lib/utils'
-import { dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 interface LibraryState extends LibraryData {
   hydrated: boolean
@@ -72,12 +72,24 @@ function snapshot(state: LibraryState): LibraryData {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+let persistChain: Promise<unknown> = Promise.resolve()
+
+// 串行化持久化写入：多次快速修改（如一键全选收藏）时，保证最后落盘的永远是最新快照，
+// 不会出现早发出的慢写入覆盖晚发出的新写入。
+function writeLibrary(): void {
+  if (typeof window === 'undefined') return
+  const snap = snapshot(useLibraryStore.getState())
+  persistChain = persistChain
+    .catch(() => undefined)
+    .then(() => window.pulque.store.set('library', snap))
+    .catch(() => undefined)
+}
 
 function schedulePersist(): void {
   if (persistTimer) return
   persistTimer = setTimeout(() => {
     persistTimer = null
-    window.pulque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+    writeLibrary()
   }, 220)
 }
 
@@ -86,7 +98,7 @@ function persistNow(): void {
     clearTimeout(persistTimer)
     persistTimer = null
   }
-  window.pulque.store.set('library', snapshot(useLibraryStore.getState())).catch(() => undefined)
+  writeLibrary()
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
@@ -98,8 +110,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawFavorites = Array.isArray(d.favorites) ? d.favorites : []
     const rawPlaylists = Array.isArray(d.playlists) ? d.playlists : []
     const rawHistory = Array.isArray(d.history) ? d.history : []
+    const favorites = dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks))
+    const syncMeta = d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {}
     set({
-      favorites: dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks)),
+      favorites,
       playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
       history: resolveHistoryLocal(rawHistory, localTracks),
       searchHistory: Array.isArray(d.searchHistory) ? d.searchHistory : [],
@@ -107,7 +121,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localFolders: Array.isArray(d.localFolders) ? d.localFolders : [],
       localFiles: Array.isArray(d.localFiles) ? d.localFiles : [],
       lastScanAt: d.lastScanAt,
-      syncMeta: d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {},
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
       hydrated: true
     })
@@ -132,6 +146,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const key = favoriteKey(track)
       favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
+      // 旧文件/旧来源留下的取消墓碑不能删掉这次新的收藏
+      supersedeFavoriteTombstones(favoriteMeta, track, now, key)
     }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
@@ -151,9 +167,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const now = Date.now()
     const meta = get().syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const metaIndex = buildFavoriteMetaIndex(favoriteMeta)
     for (const track of accepted) {
       const key = favoriteKey(track)
       favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
+    }
+    for (const track of accepted) {
+      supersedeFavoriteTombstones(favoriteMeta, track, now, undefined, metaIndex)
     }
     set({ favorites: [...accepted, ...current], syncMeta: { ...meta, favoriteMeta } })
     persistNow()
@@ -366,11 +386,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         online: t.online || old.online
       }
     })
+    const state = get()
+    const favorites = dedupeSameTracks(resolveLocalFavorites(state.favorites, merged))
+    const syncMeta = state.syncMeta || {}
     set({
       localTracks: merged,
-      favorites: dedupeSameTracks(resolveLocalFavorites(get().favorites, merged)),
-      playlists: resolvePlaylistsLocal(get().playlists, merged),
-      history: resolveHistoryLocal(get().history, merged),
+      favorites,
+      playlists: resolvePlaylistsLocal(state.playlists, merged),
+      history: resolveHistoryLocal(state.history, merged),
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lastScanAt
     })
     schedulePersist()
@@ -447,8 +471,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawFavorites = Array.isArray(data.favorites) ? data.favorites : get().favorites
     const rawPlaylists = Array.isArray(data.playlists) ? data.playlists : get().playlists
     const rawHistory = Array.isArray(data.history) ? data.history : get().history
+    const favorites = dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks))
+    const syncMeta = data.syncMeta && typeof data.syncMeta === 'object' ? data.syncMeta : get().syncMeta || {}
     set({
-      favorites: dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks)),
+      favorites,
       playlists: resolvePlaylistsLocal(rawPlaylists, localTracks),
       history: resolveHistoryLocal(rawHistory, localTracks),
       searchHistory: Array.isArray(data.searchHistory) ? data.searchHistory : get().searchHistory,
@@ -456,7 +482,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localFolders: Array.isArray(data.localFolders) ? data.localFolders : get().localFolders,
       localFiles: Array.isArray(data.localFiles) ? data.localFiles : get().localFiles,
       lastScanAt: data.lastScanAt ?? get().lastScanAt,
-      syncMeta: data.syncMeta && typeof data.syncMeta === 'object' ? data.syncMeta : get().syncMeta
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) }
     })
     persistNow()
   },
@@ -475,13 +501,37 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const overrides = { ...(state.lyricOverrides || {}) }
     const updatedTrack = { ...oldTrack, ...patch }
     const newKey = favoriteKey(updatedTrack)
+    const nextFavorites = state.favorites.map(apply)
+    let syncMeta = state.syncMeta
     if (overrides[key] && newKey !== key) {
       overrides[newKey] = overrides[key]
       delete overrides[key]
     }
+    if (newKey !== key) {
+      // 本地歌曲元数据被补全后 localSyncId 会变：收藏时间/取消墓碑必须跟着迁移到新键，
+      // 否则旧键上的记录会变成“孤儿”，新键上的收藏会被当成没有添加时间或被旧墓碑误删。
+      const meta = state.syncMeta || {}
+      const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+      const oldEntry = favoriteMeta[key]
+      if (oldEntry) {
+        const existing = favoriteMeta[newKey]
+        const oldTime = Math.max(oldEntry.addedAt || 0, oldEntry.removedAt || 0)
+        const newTime = existing ? Math.max(existing.addedAt || 0, existing.removedAt || 0) : 0
+        if (!existing || oldTime >= newTime) {
+          favoriteMeta[newKey] = oldEntry.track
+            ? { ...oldEntry, track: favoriteTrackSnapshot(updatedTrack) }
+            : { ...oldEntry }
+        }
+        delete favoriteMeta[key]
+        syncMeta = { ...meta, favoriteMeta }
+      }
+      if (syncMeta) {
+        syncMeta = { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(nextFavorites, syncMeta.favoriteMeta) }
+      }
+    }
     set({
       localTracks: state.localTracks.map(apply),
-      favorites: state.favorites.map(apply),
+      favorites: nextFavorites,
       playlists: state.playlists.map((p) => {
         let changed = false
         const tracks = p.tracks.map((t) => {
@@ -492,7 +542,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         return changed ? { ...p, tracks, updatedAt: now } : p
       }),
       history: state.history.map((entry) => ({ ...entry, track: apply(entry.track) })),
-      lyricOverrides: overrides
+      lyricOverrides: overrides,
+      ...(syncMeta ? { syncMeta } : {})
     })
     schedulePersist()
   },
@@ -586,12 +637,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   applySyncData: (data) => {
     const localTracks = get().localTracks
+    const favorites = dedupeSameTracks(resolveLocalFavorites(data.favorites, localTracks))
+    const syncMeta = data.syncMeta || {}
     set({
-      favorites: dedupeSameTracks(resolveLocalFavorites(data.favorites, localTracks)),
+      favorites,
       playlists: resolvePlaylistsLocal(data.playlists, localTracks),
       history: resolveHistoryLocal(data.history, localTracks),
       searchHistory: data.searchHistory,
-      syncMeta: data.syncMeta || {},
+      // resolveLocalFavorites 会把本机歌曲解析成真实本地曲目（id/元数据变化会换同步键），
+      // 这里把 favoriteMeta 对齐到解析后的收藏键，保证添加时间与墓碑判定始终一致。
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lyricOverrides: data.lyricOverrides || get().lyricOverrides || {}
     })
     persistNow()
@@ -602,4 +657,10 @@ if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
     if (useLibraryStore.getState().hydrated) persistNow()
   })
+  // 安卓 WebView 切后台/被回收前不一定触发 beforeunload，页面隐藏时主动落盘一次。
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && useLibraryStore.getState().hydrated) persistNow()
+    })
+  }
 }

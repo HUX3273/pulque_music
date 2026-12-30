@@ -1,4 +1,4 @@
-import type { HistoryEntry, Track, UserPlaylist } from '@shared/types'
+import type { FavoriteMetaEntry, HistoryEntry, Track, UserPlaylist } from '@shared/types'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -506,4 +506,124 @@ export function favoriteTrackSnapshot(track: Track): Track {
 export function isSameFavoriteLoose(a: Track | null | undefined, b: Track | null | undefined): boolean {
   if (!a || !b) return false
   return isSameTrack(a, b)
+}
+
+/**
+ * 收藏元数据（syncMeta.favoriteMeta）同时承担两种角色：
+ * - 收藏事件：addedAt 晚于 removedAt（或没有 removedAt）
+ * - 取消收藏墓碑：removedAt 晚于 addedAt
+ * 合并与清理收藏时必须比较这两个时间，较新的用户操作生效。
+ */
+export type FavoriteMetaMap = Record<string, FavoriteMetaEntry>
+
+export function isFavoriteRemovalActive(entry: FavoriteMetaEntry | null | undefined): boolean {
+  return Boolean(entry && entry.removedAt && entry.removedAt > (entry.addedAt || 0))
+}
+
+export function isFavoriteAddActive(entry: FavoriteMetaEntry | null | undefined): boolean {
+  return Boolean(entry && (entry.addedAt || 0) > 0 && (!entry.removedAt || (entry.addedAt || 0) > entry.removedAt))
+}
+
+export interface FavoriteMetaIndex {
+  byName: Map<string, Array<{ key: string; entry: FavoriteMetaEntry; track: Track }>>
+}
+
+export function buildFavoriteMetaIndex(meta: FavoriteMetaMap | null | undefined): FavoriteMetaIndex {
+  const byName = new Map<string, Array<{ key: string; entry: FavoriteMetaEntry; track: Track }>>()
+  for (const [key, entry] of Object.entries(meta || {})) {
+    if (!entry || !entry.track) continue
+    const name = normalizeText(entry.track.name)
+    if (!name) continue
+    const item = { key, entry, track: entry.track }
+    const list = byName.get(name)
+    if (list) list.push(item)
+    else byName.set(name, [item])
+  }
+  return { byName }
+}
+
+function looseMetaMatches(
+  index: FavoriteMetaIndex,
+  track: Track,
+  skipKey?: string
+): Array<{ key: string; entry: FavoriteMetaEntry; track: Track }> {
+  const name = normalizeText(track.name)
+  if (!name) return []
+  const bucket = index.byName.get(name)
+  if (!bucket || !bucket.length) return []
+  return bucket.filter((item) => item.key !== skipKey && isSameFavoriteLoose(track, item.track))
+}
+
+/**
+ * 这首歌最近一次“收藏”的时间。先看自身键，再看同歌（宽松匹配）的其它键；
+ * 本地曲库元数据被补全（专辑/时长/歌手名变化）、换来源、换音质文件都会换键，
+ * 所以不能只看自身键。
+ */
+export function favoriteAddedTime(
+  meta: FavoriteMetaMap | null | undefined,
+  track: Track,
+  key = favoriteKey(track),
+  index?: FavoriteMetaIndex
+): number {
+  if (!meta || !track) return 0
+  const exact = meta[key]
+  if (exact && isFavoriteAddActive(exact)) return exact.addedAt || 0
+  let best = 0
+  for (const item of looseMetaMatches(index || buildFavoriteMetaIndex(meta), track, key)) {
+    if (isFavoriteAddActive(item.entry)) best = Math.max(best, item.entry.addedAt || 0)
+  }
+  return best
+}
+
+/**
+ * 新的收藏动作（含一键全选收藏）晚于旧的取消记录时，把旧的取消墓碑标记为“已被覆盖”，
+ * 避免它们在同歌换了键之后继续误删新收藏。
+ */
+export function supersedeFavoriteTombstones(
+  meta: FavoriteMetaMap,
+  track: Track,
+  now: number,
+  skipKey?: string,
+  index?: FavoriteMetaIndex
+): number {
+  let count = 0
+  const ownKey = skipKey || favoriteKey(track)
+  for (const item of looseMetaMatches(index || buildFavoriteMetaIndex(meta), track, ownKey)) {
+    const entry = meta[item.key]
+    if (!entry || !isFavoriteRemovalActive(entry)) continue
+    if (now > (entry.removedAt || 0)) {
+      meta[item.key] = { ...entry, addedAt: now }
+      count++
+    }
+  }
+  return count
+}
+
+/**
+ * 让 favoriteMeta 与当前实际收藏列表对齐（applySyncData / hydrate / 本地元数据变化后调用）：
+ * - 解析本地歌曲后收藏键可能改变，把原键上的添加时间迁移/推断到新键
+ * - 当前仍存在的收藏，若其添加时间晚于某条旧取消墓碑，则中和这条旧墓碑
+ */
+export function reconcileFavoriteMeta(
+  favorites: Track[],
+  meta: FavoriteMetaMap | null | undefined
+): FavoriteMetaMap {
+  const out: FavoriteMetaMap = { ...(meta || {}) }
+  if (!favorites || !favorites.length) return out
+  const index = buildFavoriteMetaIndex(out)
+  for (const fav of favorites) {
+    if (!fav) continue
+    const key = favoriteKey(fav)
+    const own = out[key]
+    let added = isFavoriteAddActive(own) ? own.addedAt || 0 : 0
+    if (!added) added = favoriteAddedTime(out, fav, key, index)
+    if (!added) continue
+    if (!own) {
+      out[key] = { addedAt: added }
+    } else if (!isFavoriteRemovalActive(own) && (own.addedAt || 0) < added) {
+      out[key] = { ...own, addedAt: added }
+    }
+    supersedeFavoriteTombstones(out, fav, added, key, index)
+  }
+  return out
 }

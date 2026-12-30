@@ -1,6 +1,6 @@
 {
   "name": "pulque-music",
-  "version": "1.7.6",
+  "version": "1.7.7",
   "description": "PQ音乐 - 为 Windows 打造的桌面音乐播放器、下载器与云同步客户端",
   "main": "out/main/index.js",
   "author": "Pulque Music",

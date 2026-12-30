@@ -125,7 +125,7 @@ export function MobileHistoryPage() {
                 onClick={() => playTrack(track, tracks).catch(() => undefined)}
               >
                 <div className="qq-history-cover">
-                  <Cover src={track.pic} seed={track.name} />
+                  <Cover src={track.pic} seed={track.name} track={track} />
                   <span><QqPlay size={14} /></span>
                 </div>
                 <div className="qq-history-info">

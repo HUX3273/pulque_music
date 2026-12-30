@@ -1,19 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import type { HomeData, OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
-import { useDownloadsStore } from '@/store/downloads'
 import { formatCount, safeError, sourceLabel } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { ShuageFeed } from '@/components/ShuageFeed'
-import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
+import { MobileSquarePage } from './MobileSquarePage'
+import { MobileListenPage } from './MobileListenPage'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -33,7 +32,13 @@ function readHomeCache(): HomeData | null {
   return null
 }
 
-const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书']
+const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书'] as const
+type HomeTab = (typeof HOME_TABS)[number]
+
+function tabIndexFromStore(tab: string): number {
+  const i = (HOME_TABS as readonly string[]).indexOf(tab)
+  return i >= 0 ? i : 0
+}
 
 function seededShuffle<T>(input: T[], seed: string): T[] {
   let h = 2166136261
@@ -78,28 +83,29 @@ export function MobileHomePage() {
   const [refreshing, setRefreshing] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const homeTab = useAppStore((s) => s.homeTab)
-  const setHomeTab = useAppStore((s) => s.setHomeTab)
-  const [activeTab, setActiveTab] = useState(homeTab === '刷歌' ? '刷歌' : '推荐')
-  const homeRef = useRef<HTMLDivElement | null>(null)
+  const [initialTabIndex] = useState(() => tabIndexFromStore(useAppStore.getState().homeTab || homeTab))
+  const [index, setIndex] = useState(initialTabIndex)
+  const indexRef = useRef(initialTabIndex)
+  const pagerRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const tabsBarRef = useRef<HTMLDivElement | null>(null)
+  const tabElsRef = useRef<(HTMLButtonElement | null)[]>([])
+  const [mountedPages, setMountedPages] = useState<number[]>(() => {
+    const set = new Set<number>([initialTabIndex])
+    if (initialTabIndex > 0) set.add(initialTabIndex - 1)
+    if (initialTabIndex < HOME_TABS.length - 1) set.add(initialTabIndex + 1)
+    return Array.from(set).sort((a, b) => a - b)
+  })
+  const mountedRef = useRef<Set<number>>(new Set(mountedPages))
   const [hidePrograms, setHidePrograms] = useState(false)
   const [tracksByPl, setTracksByPl] = useState<Record<string, Track[]>>({})
   const fetchedRef = useRef<Set<string>>(new Set())
   const navigate = useAppStore((s) => s.navigate)
-  const openComments = useAppStore((s) => s.openComments)
-  const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
-  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
-  const shufflePlay = usePlayerStore((s) => s.shufflePlay)
-  const currentTrack = usePlayerStore((s) => s.currentTrack)
-  const isPlaying = usePlayerStore((s) => s.isPlaying)
-  const currentIndex = usePlayerStore((s) => s.currentIndex)
-  const queue = usePlayerStore((s) => s.queue)
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const history = useLibraryStore((s) => s.history)
-  const downloadTasks = useDownloadsStore((s) => s.tasks)
   const [swipeLoading, setSwipeLoading] = useState(false)
 
   const load = async (force = false) => {
@@ -448,8 +454,7 @@ export function MobileHomePage() {
 
   const startSwipe = async () => {
     if (swipeLoading) return
-    setActiveTab('刷歌')
-    setHomeTab('刷歌')
+    useAppStore.getState().setHomeTab('刷歌')
     let pool = collectSwipePool()
     if (pool.length < 12) {
       setSwipeLoading(true)
@@ -522,35 +527,280 @@ export function MobileHomePage() {
     return t ? `${t.name} - ${t.artist[0] || '未知歌手'}` : pl.name
   }
 
-  const onTab = (tab: string) => {
-    if (tab === '推荐') {
-      setActiveTab('推荐')
-      setHomeTab('推荐')
-      return
-    }
-    if (tab === '刷歌') {
-      setHomeTab('刷歌')
-      startSwipe().catch(() => undefined)
-      return
-    }
-    if (tab === '乐馆') {
-      setHomeTab('乐馆')
-      navigate({ name: 'square' })
-      return
-    }
-    if (tab === '听书') {
-      setHomeTab('听书')
-      navigate({ name: 'listen' })
+  const ensureMounted = (i: number) => {
+    if (i < 0 || i >= HOME_TABS.length) return
+    if (mountedRef.current.has(i)) return
+    mountedRef.current.add(i)
+    setMountedPages(Array.from(mountedRef.current).sort((a, b) => a - b))
+  }
+
+  const startSwipeRef = useRef(startSwipe)
+  startSwipeRef.current = startSwipe
+
+  const applyTab = (next: number) => {
+    const tab = HOME_TABS[next]
+    if (!tab) return
+    useAppStore.getState().setHomeTab(tab)
+    if (tab === '刷歌') startSwipeRef.current().catch(() => undefined)
+  }
+
+  const resetTabStyles = () => {
+    const bar = tabsBarRef.current
+    if (bar) bar.classList.remove('dragging')
+    tabElsRef.current.forEach((el) => {
+      if (!el) return
+      el.style.fontSize = ''
+      el.style.fontWeight = ''
+      el.style.color = ''
+      const caret = el.querySelector<HTMLElement>('.qq-home-caret')
+      if (caret) {
+        caret.style.opacity = ''
+        caret.style.transform = ''
+      }
+    })
+  }
+
+  const paintTabs = (pos: number) => {
+    const bar = tabsBarRef.current
+    if (!bar) return
+    bar.classList.add('dragging')
+    const width = pagerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 412) || 412
+    const u = width / 1264
+    tabElsRef.current.forEach((el, i) => {
+      if (!el) return
+      const p = Math.max(0, Math.min(1, 1 - Math.abs(i - pos)))
+      el.style.fontSize = `${(u * (40 + 6 * p)).toFixed(2)}px`
+      el.style.fontWeight = p > 0.55 ? '800' : '600'
+      const r = Math.round(142 + (245 - 142) * p)
+      const g = Math.round(142 + (245 - 142) * p)
+      const b = Math.round(147 + (247 - 147) * p)
+      el.style.color = `rgb(${r}, ${g}, ${b})`
+      const caret = el.querySelector<HTMLElement>('.qq-home-caret')
+      if (caret) {
+        caret.style.opacity = String(p)
+        caret.style.transform = `scaleX(${0.35 + 0.65 * p})`
+      }
+    })
+  }
+
+  const animateTo = (target: number) => {
+    const track = trackRef.current
+    const width = pagerRef.current?.clientWidth || window.innerWidth || 412
+    if (track) {
+      track.style.transition = 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
+      track.style.transform = `translate3d(${-target * width}px, 0, 0)`
     }
   }
 
-  useHorizontalSwipe(homeRef, {
-    canNext: activeTab === '推荐',
-    canPrev: false,
-    onNext: () => onTab('刷歌'),
-    onPrev: () => undefined,
-    ignoreSelector: '.qq-home-tabs, .qq-hero-cards, .qq-song-columns, .qq-program-columns, .qq-recent-scroll, input'
-  })
+  const goTo = (target: number) => {
+    const next = Math.max(0, Math.min(HOME_TABS.length - 1, target))
+    if (next === indexRef.current) return
+    ensureMounted(next)
+    indexRef.current = next
+    setIndex(next)
+    animateTo(next)
+    applyTab(next)
+  }
+
+  useLayoutEffect(() => {
+    const track = trackRef.current
+    const width = pagerRef.current?.clientWidth || window.innerWidth || 412
+    if (track) {
+      track.style.transition = 'none'
+      track.style.transform = `translate3d(${-indexRef.current * width}px, 0, 0)`
+    }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      for (let i = 0; i < HOME_TABS.length; i++) ensureMounted(i)
+    }, 1200)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const viewport = pagerRef.current
+    if (!viewport) return
+    let resizeTimer = 0
+    const snapToIndex = () => {
+      const track = trackRef.current
+      const width = viewport.clientWidth || window.innerWidth || 412
+      if (!track) return
+      track.style.transition = 'none'
+      track.style.transform = `translate3d(${-indexRef.current * width}px, 0, 0)`
+    }
+    const onResize = () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(snapToIndex, 80)
+    }
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+    ro?.observe(viewport)
+    window.addEventListener('resize', onResize)
+
+    const IGNORE = 'input, textarea, select, .shuage-progress, .qq-square-charts, .qq-square-cats, .qq-listen-chips, [data-home-swipe-ignore]'
+    let start: { x: number; y: number; t: number } | null = null
+    let locked: 'h' | 'v' | null = null
+    let lastDx = 0
+    let raf = 0
+    let pendingDx = 0
+    let samples: { x: number; t: number }[] = []
+
+    const paintDrag = () => {
+      raf = 0
+      const track = trackRef.current
+      if (!track) return
+      const width = viewport.clientWidth || window.innerWidth || 412
+      const idx = indexRef.current
+      let shift = pendingDx
+      const atEdge = (idx === 0 && shift > 0) || (idx === HOME_TABS.length - 1 && shift < 0)
+      if (atEdge) shift *= 0.26
+      track.style.transform = `translate3d(${-idx * width + shift}px, 0, 0)`
+      const pos = Math.max(0, Math.min(HOME_TABS.length - 1, idx - shift / Math.max(1, width)))
+      paintTabs(pos)
+    }
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return
+      const target = e.target as HTMLElement | null
+      if (target && target.closest(IGNORE)) return
+      const t = e.touches[0]
+      start = { x: t.clientX, y: t.clientY, t: Date.now() }
+      locked = null
+      lastDx = 0
+      pendingDx = 0
+      samples = [{ x: t.clientX, t: Date.now() }]
+      ensureMounted(indexRef.current - 1)
+      ensureMounted(indexRef.current + 1)
+    }
+
+    const onMove = (e: TouchEvent) => {
+      if (!start) return
+      const t = e.touches[0]
+      if (!t) return
+      const dx = t.clientX - start.x
+      const dy = t.clientY - start.y
+      if (!locked) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+        if (Math.abs(dx) >= Math.abs(dy) * 1.12) {
+          locked = 'h'
+          const track = trackRef.current
+          if (track) {
+            track.style.transition = 'none'
+            track.style.willChange = 'transform'
+          }
+        } else {
+          locked = 'v'
+          start = null
+          return
+        }
+      }
+      if (locked !== 'h') return
+      if (e.cancelable) e.preventDefault()
+      lastDx = dx
+      pendingDx = dx
+      samples.push({ x: t.clientX, t: Date.now() })
+      if (samples.length > 6) samples.shift()
+      if (!raf) raf = window.requestAnimationFrame(paintDrag)
+    }
+
+    const finish = (commit: boolean, endEvent?: TouchEvent) => {
+      const st = start
+      start = null
+      if (raf) {
+        window.cancelAnimationFrame(raf)
+        raf = 0
+      }
+      if (!st) {
+        locked = null
+        lastDx = 0
+        return
+      }
+      if (locked !== 'h') {
+        // 兜底：部分安卓 WebView/输入法注入的滑动只派发 touchstart + touchend（没有任何 touchmove），
+        // 这时用起止坐标判断是否构成一次横向翻页，避免“滑了但没反应”。
+        const ct = endEvent?.changedTouches?.[0]
+        if (commit && ct) {
+          const width = viewport.clientWidth || window.innerWidth || 412
+          const dx = ct.clientX - st.x
+          const dy = ct.clientY - st.y
+          const dt = Math.max(1, Date.now() - st.t)
+          const isFlip = Math.abs(dx) >= Math.max(48, width * 0.22) && Math.abs(dx) > Math.abs(dy) * 1.35 && dt < 1500
+          if (isFlip) {
+            locked = null
+            lastDx = 0
+            const idx = indexRef.current
+            const target = Math.max(0, Math.min(HOME_TABS.length - 1, idx + (dx < 0 ? 1 : -1)))
+            resetTabStyles()
+            animateTo(target)
+            if (target !== idx) {
+              ensureMounted(target)
+              indexRef.current = target
+              setIndex(target)
+              applyTab(target)
+            }
+            return
+          }
+        }
+        locked = null
+        lastDx = 0
+        return
+      }
+      locked = null
+      const width = viewport.clientWidth || window.innerWidth || 412
+      const idx = indexRef.current
+      const dx = lastDx
+      lastDx = 0
+      const now = Date.now()
+      const first = samples.find((s) => now - s.t <= 120) || samples[0]
+      const last = samples[samples.length - 1]
+      const dt = Math.max(1, last.t - first.t)
+      const v = (last.x - first.x) / dt
+      let target = idx
+      if (commit && Math.abs(dx) > 0) {
+        const fast = Math.abs(v) > 0.42 && Math.abs(dx) > 20 && Math.sign(v) === Math.sign(dx)
+        const far = Math.abs(dx) > width * 0.22
+        if (fast || far) target = idx + (dx < 0 ? 1 : -1)
+      }
+      target = Math.max(0, Math.min(HOME_TABS.length - 1, target))
+      resetTabStyles()
+      animateTo(target)
+      if (target !== idx) {
+        ensureMounted(target)
+        indexRef.current = target
+        setIndex(target)
+        applyTab(target)
+      }
+    }
+
+    const onEnd = (e: TouchEvent) => finish(true, e)
+    const onCancel = () => finish(false)
+
+    viewport.addEventListener('touchstart', onStart, { passive: true })
+    viewport.addEventListener('touchmove', onMove, { passive: false })
+    viewport.addEventListener('touchend', onEnd, { passive: true })
+    viewport.addEventListener('touchcancel', onCancel, { passive: true })
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+      if (resizeTimer) window.clearTimeout(resizeTimer)
+      ro?.disconnect()
+      window.removeEventListener('resize', onResize)
+      viewport.removeEventListener('touchstart', onStart)
+      viewport.removeEventListener('touchmove', onMove)
+      viewport.removeEventListener('touchend', onEnd)
+      viewport.removeEventListener('touchcancel', onCancel)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const onTabClick = (i: number) => {
+    if (i === indexRef.current) {
+      const pages = pagerRef.current?.querySelectorAll<HTMLElement>('.qq-home-page')
+      pages?.[i]?.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    goTo(i)
+  }
 
   const playRedList = () => {
     if (!redTracks.length) {
@@ -560,49 +810,41 @@ export function MobileHomePage() {
     playAll(redTracks, 0).catch(() => undefined)
   }
 
-  const feedTrack = currentTrack
-  const feedFav = isFavoriteTrack(favorites, feedTrack)
-  const feedDownloaded = feedTrack
-    ? downloadTasks.some(
-        (task) =>
-          task.status === 'completed' &&
-          ((task.track.source === feedTrack.source && task.track.id === feedTrack.id) ||
-            Boolean(
-              task.resolvedTrack &&
-                task.resolvedTrack.source === feedTrack.source &&
-                task.resolvedTrack.id === feedTrack.id
-            ))
-      )
-    : false
   return (
-    <div className="mobile-page qq-home" ref={homeRef}>
-      <div className="qq-home-tabs">
-        {HOME_TABS.map((tab) => (
+    <div className="mobile-page qq-home qq-home-pager">
+      <div className="qq-home-tabs" ref={tabsBarRef}>
+        {HOME_TABS.map((tab, i) => (
           <button
             key={tab}
             type="button"
-            className={`qq-home-tab${activeTab === tab ? ' active' : ''}`}
-            onClick={() => onTab(tab)}
+            ref={(el) => {
+              tabElsRef.current[i] = el
+            }}
+            className={`qq-home-tab${index === i ? ' active' : ''}`}
+            onClick={() => onTabClick(i)}
           >
             {tab}
-            {activeTab === tab && <i className="qq-home-caret" />}
+            <i className="qq-home-caret" aria-hidden="true" />
           </button>
         ))}
       </div>
 
-      {activeTab === '刷歌' ? (
-        <div className="qq-swipe-feed-legacy" />
-      ) : loading && !data ? (
-        <div className="qq-home-skeleton">
-          <div className="qq-skel-cards">
-            <span /><span /><span />
-          </div>
-          <div className="qq-skel-row" />
-          <div className="qq-skel-row" />
-          <div className="qq-skel-row" />
-        </div>
-      ) : (
-        <>
+      <div className="qq-home-pager" ref={pagerRef}>
+        <div className="qq-home-track" ref={trackRef}>
+          <section className="qq-home-page qq-home-page-recommend" aria-hidden={index !== 0}>
+            {mountedPages.includes(0) && (
+              <div className="qq-home-recommend">
+                {loading && !data ? (
+                  <div className="qq-home-skeleton">
+                    <div className="qq-skel-cards">
+                      <span /><span /><span />
+                    </div>
+                    <div className="qq-skel-row" />
+                    <div className="qq-skel-row" />
+                    <div className="qq-skel-row" />
+                  </div>
+                ) : (
+                  <>
           <div className="qq-hero-cards">
             {(cards.length ? cards : [null, null, null]).map((pl, idx) => {
               const title = idx === 0 ? 'For You' : idx === 1 ? 'Daily 30' : 'Mood'
@@ -684,7 +926,7 @@ export function MobileHomePage() {
                         className="qq-song-row"
                         onClick={() => playTrack(track, redTracks).catch(() => undefined)}
                       >
-                        <Cover src={track.pic} seed={track.name} className="qq-song-cover" />
+                        <Cover src={track.pic} seed={track.name} track={track} className="qq-song-cover" />
                         <div className="qq-song-info">
                           <div className="qq-song-title-line">
                             <span className="qq-song-title">{track.name}</span>
@@ -754,38 +996,34 @@ export function MobileHomePage() {
             </section>
           )}
         </>
-      )}
-      {activeTab === '刷歌' && typeof document !== 'undefined'
-        ? createPortal(
-            <ShuageFeed
-              tabs={HOME_TABS}
-              activeTab={activeTab}
-              loading={swipeLoading}
-              onTab={onTab}
-              onExit={() => {
-                setActiveTab('推荐')
-                setHomeTab('推荐')
-              }}
-              onSwipe={switchSwipe}
-              onRefresh={() => {
-                startSwipe().catch(() => undefined)
-              }}
-              onSwipeTab={(dir) => {
-                if (dir > 0) {
-                  setHomeTab('乐馆')
-                  navigate({ name: 'square' })
-                } else {
-                  setActiveTab('推荐')
-                  setHomeTab('推荐')
-                }
-              }}
-              canSwipeNextTab
-              canSwipePrevTab
-            />,
-            document.body
-          )
-        : null}
+                )}
+              </div>
+            )}
+          </section>
 
+          <section className="qq-home-page qq-home-page-feed" aria-hidden={index !== 1}>
+            {mountedPages.includes(1) && (
+              <ShuageFeed
+                embedded
+                loading={swipeLoading}
+                onSwipe={switchSwipe}
+                onRefresh={() => {
+                  startSwipe().catch(() => undefined)
+                }}
+                onExit={() => goTo(0)}
+              />
+            )}
+          </section>
+
+          <section className="qq-home-page" aria-hidden={index !== 2}>
+            {mountedPages.includes(2) && <MobileSquarePage embedded active={index === 2} />}
+          </section>
+
+          <section className="qq-home-page" aria-hidden={index !== 3}>
+            {mountedPages.includes(3) && <MobileListenPage embedded active={index === 3} />}
+          </section>
+        </div>
+      </div>
     </div>
   )
 }
