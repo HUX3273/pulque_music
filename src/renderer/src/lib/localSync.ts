@@ -49,6 +49,42 @@ export function normalizeLocalTrackMeta(track: Track): Track {
   return { ...track, name, artist: artist.length ? artist : ['未知歌手'] }
 }
 
+/**
+ * 本地文件标签偶尔会把歌名与歌手写反（例如「周杰伦」/「晴天」）。
+ * 这类反向元数据会让同一首歌在手机、桌面上算出两个 localSyncId，导致取消收藏后云端旧收藏又复活。
+ * 这里用曲库内的歌手出现频次 + 文件名同时包含两项作为保守证据，把明显写反的本地曲目翻正。
+ */
+export function repairSwappedLocalTrackOrientations(tracks: Track[]): Track[] {
+  const artistCounts = new Map<string, number>()
+  for (const t of tracks) {
+    if (t.source !== 'local') continue
+    for (const a of knownArtists(t)) {
+      const key = normalizeText(a)
+      if (key) artistCounts.set(key, (artistCounts.get(key) || 0) + 1)
+    }
+  }
+  let changed = false
+  const out = tracks.map((t) => {
+    if (t.source !== 'local') return t
+    const artists = knownArtists(t)
+    if (artists.length !== 1 || !t.name) return t
+    const nameKey = normalizeText(t.name)
+    const artistKey = normalizeText(artists[0])
+    if (!nameKey || !artistKey || nameKey === artistKey) return t
+    // 当前“歌名”本来就是曲库里反复出现的歌手；当前“歌手”却很少作为歌手出现
+    if ((artistCounts.get(nameKey) || 0) < 2) return t
+    if ((artistCounts.get(artistKey) || 0) > 1) return t
+    const stem = normalizeText(
+      (t.fileName || '').replace(/\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|ape|aiff|webm)$/i, '')
+    )
+    // 文件名必须同时包含两项，避免仅凭频次误翻正常歌曲
+    if (!stem || !stem.includes(nameKey) || !stem.includes(artistKey)) return t
+    changed = true
+    return { ...t, name: artists[0], artist: [t.name] }
+  })
+  return changed ? out : tracks
+}
+
 export function localSyncId(track: Pick<Track, 'name' | 'artist' | 'album' | 'duration'>): string {
   const key = [normalizeText(track.name), artistKey(track), normalizeText(track.album || ''), String(durationSec(track))].join('|')
   return `local:sync:${hash(key)}`
@@ -409,6 +445,19 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
   }
 }
 
+/** 本地文件歌名/歌手被写反时，仍然判定为同一首歌（需两项交叉匹配且时长接近） */
+function isSwappedLocalTrack(a: Track, b: Track): boolean {
+  if (a.source !== 'local' || b.source !== 'local') return false
+  const aArtists = knownArtists(a)
+  const bArtists = knownArtists(b)
+  if (!aArtists.length || !bArtists.length) return false
+  if (!a.name || !b.name) return false
+  if (!durationWithinTolerance(a.duration, b.duration)) return false
+  const aArtistText = aArtists.join(' ')
+  const bArtistText = bArtists.join(' ')
+  return titlesCompatible(a.name, bArtistText) && titlesCompatible(b.name, aArtistText)
+}
+
 export function isSameTrack(a: Track, b: Track): boolean {
   if (!a || !b) return false
   if (a.source === b.source && a.id === b.id) return true
@@ -418,9 +467,8 @@ export function isSameTrack(a: Track, b: Track): boolean {
     if (a.filePath && b.filePath && a.filePath.replace(/\\/g, '/').toLowerCase() === b.filePath.replace(/\\/g, '/').toLowerCase()) {
       return true
     }
-    if (a.fileName && b.fileName) {
-      if (a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
-    }
+    if (a.fileName && b.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
+    if (isSwappedLocalTrack(a, b)) return true
   }
   // 新版匹配：统一全半角、括号/合作艺人/复制后缀，保留 Live/伴奏/Remix 等版本差异，按歌手交集与容差时长判断
   if (titlesCompatible(a.name || '', b.name || '')) {
@@ -579,16 +627,27 @@ export interface FavoriteMetaIndex {
   byName: Map<string, Array<{ key: string; entry: FavoriteMetaEntry; track: Track }>>
 }
 
+function metaTokens(track: Pick<Track, 'name' | 'artist'>): string[] {
+  const tokens = new Set<string>()
+  const name = normalizeText(track.name)
+  if (name) tokens.add(name)
+  const artists = (track.artist || []).map(normalizeText).filter(Boolean)
+  for (const a of artists) tokens.add(a)
+  if (artists.length > 1) tokens.add(artists.join(' '))
+  return [...tokens]
+}
+
 export function buildFavoriteMetaIndex(meta: FavoriteMetaMap | null | undefined): FavoriteMetaIndex {
   const byName = new Map<string, Array<{ key: string; entry: FavoriteMetaEntry; track: Track }>>()
   for (const [key, entry] of Object.entries(meta || {})) {
     if (!entry || !entry.track) continue
-    const name = normalizeText(entry.track.name)
-    if (!name) continue
-    const item = { key, entry, track: entry.track }
-    const list = byName.get(name)
-    if (list) list.push(item)
-    else byName.set(name, [item])
+    for (const token of metaTokens(entry.track)) {
+      const item = { key, entry, track: entry.track }
+      const list = byName.get(token)
+      if (list) {
+        if (!list.some((x) => x.key === key)) list.push(item)
+      } else byName.set(token, [item])
+    }
   }
   return { byName }
 }
@@ -598,11 +657,18 @@ function looseMetaMatches(
   track: Track,
   skipKey?: string
 ): Array<{ key: string; entry: FavoriteMetaEntry; track: Track }> {
-  const name = normalizeText(track.name)
-  if (!name) return []
-  const bucket = index.byName.get(name)
-  if (!bucket || !bucket.length) return []
-  return bucket.filter((item) => item.key !== skipKey && isSameFavoriteLoose(track, item.track))
+  const tokens = metaTokens(track)
+  if (!tokens.length) return []
+  const seen = new Map<string, { key: string; entry: FavoriteMetaEntry; track: Track }>()
+  for (const token of tokens) {
+    const bucket = index.byName.get(token)
+    if (!bucket || !bucket.length) continue
+    for (const item of bucket) {
+      if (item.key === skipKey || seen.has(item.key)) continue
+      if (isSameFavoriteLoose(track, item.track)) seen.set(item.key, item)
+    }
+  }
+  return [...seen.values()]
 }
 
 /**

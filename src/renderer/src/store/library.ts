@@ -4,7 +4,7 @@ import { songIdentityKey } from '@shared/cover'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 interface LibraryState extends LibraryData {
   hydrated: boolean
@@ -127,7 +127,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   hydrated: false,
   hydrate: (data) => {
     const d = data || {}
-    const localTracks = (Array.isArray(d.localTracks) ? d.localTracks : []).map(normalizeLocalTrackMeta)
+    const localTracks = repairSwappedLocalTrackOrientations(
+      (Array.isArray(d.localTracks) ? d.localTracks : []).map(normalizeLocalTrackMeta)
+    )
     const rawFavorites = Array.isArray(d.favorites) ? d.favorites : []
     const rawPlaylists = Array.isArray(d.playlists) ? d.playlists : []
     const rawHistory = Array.isArray(d.history) ? d.history : []
@@ -436,8 +438,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (t.filePath) prevByFile.set(t.filePath, t)
       prevByMeta.set(localSyncId(t), t)
     }
-    const merged = tracks.map((raw) => {
-      const t = normalizeLocalTrackMeta(raw)
+    const merged = repairSwappedLocalTrackOrientations(tracks.map(normalizeLocalTrackMeta)).map((t) => {
       const old = (t.filePath && prevByFile.get(t.filePath)) || prevByMeta.get(localSyncId(t))
       if (!old) return t
       return {
@@ -527,7 +528,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     schedulePersist()
   },
   replaceAll: (data) => {
-    const localTracks = (Array.isArray(data.localTracks) ? data.localTracks : get().localTracks).map(normalizeLocalTrackMeta)
+    const localTracks = repairSwappedLocalTrackOrientations(
+      (Array.isArray(data.localTracks) ? data.localTracks : get().localTracks).map(normalizeLocalTrackMeta)
+    )
     const rawFavorites = Array.isArray(data.favorites) ? data.favorites : get().favorites
     const rawPlaylists = Array.isArray(data.playlists) ? data.playlists : get().playlists
     const rawHistory = Array.isArray(data.history) ? data.history : get().history

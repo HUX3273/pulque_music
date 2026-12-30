@@ -4,8 +4,10 @@ import {
   favoriteAddedTime,
   favoriteKey,
   favoriteTrackSnapshot,
+  isSameTrack,
   localSyncId,
   reconcileFavoriteMeta,
+  repairSwappedLocalTrackOrientations,
   supersedeFavoriteTombstones
 } from '@/lib/localSync'
 import { mergePayloads } from '@/store/sync'
@@ -320,5 +322,140 @@ describe('收藏自愈：元数据里最后一次是收藏但收藏列表缺失'
     })
     const merged = mergePayloads(localPayload, remotePayload)
     expect(merged.payload.data.favorites.length).toBe(0)
+  })
+})
+
+describe('本地文件歌名/歌手写反导致的一键取消收藏复活', () => {
+  // 复现用户真实案例：部分本地文件标签把歌名与歌手写反，例如歌名=周杰伦、歌手=晴天。
+  // 新安卓端解析后 localSyncId 与云端正常方向的收藏不同，一键取消后云端旧收藏又合并回来。
+  const normal = localTrack({
+    name: '晴天',
+    artist: ['周杰伦'],
+    fileName: '周杰伦 - 晴天.mp3',
+    duration: 269_000
+  })
+  const swapped = localTrack({
+    name: '周杰伦',
+    artist: ['晴天'],
+    fileName: '周杰伦 - 晴天.mp3',
+    duration: 269_000
+  })
+  const normalKey = localSyncId(normal)
+  const swappedKey = localSyncId(swapped)
+
+  it('写反的本地曲目与正常曲目判定为同一首歌，且同步键确实不同', () => {
+    expect(swappedKey).not.toBe(normalKey)
+    expect(isSameTrack(normal, swapped)).toBe(true)
+    expect(isSameTrack(normal, localTrack({ id: 'local:other', filePath: '/Music/七里香.mp3', name: '七里香', artist: ['周杰伦'], duration: 299_000 }))).toBe(false)
+  })
+
+  it('手机用写反的键取消收藏后，云端正常方向的旧收藏不会复活', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [swappedKey]: { addedAt: 1000, removedAt: 5000, track: favoriteTrackSnapshot(swapped) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [syncedLocal(normal)], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [normalKey]: { addedAt: 1000, track: favoriteTrackSnapshot(normal) } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+    // 在正常方向的键上也补上墓碑，下一次合并 / 自愈不会再把它加回来
+    expect(active(merged.payload.tombstones.favoriteMeta[normalKey])).toBe(true)
+  })
+
+  it('收藏列表已空但存在正常方向的旧添加事件时，写反的取消墓碑能阻止自愈', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [swappedKey]: { addedAt: 1000, removedAt: 5000, track: favoriteTrackSnapshot(swapped) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [normalKey]: { addedAt: 1000, track: favoriteTrackSnapshot(normal) } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
+
+  it('写反墓碑之后用户在正常方向重新收藏，收藏仍然保留', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [swappedKey]: { addedAt: 1000, removedAt: 5000, track: favoriteTrackSnapshot(swapped) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [syncedLocal(normal)], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [normalKey]: { addedAt: 9000, track: favoriteTrackSnapshot(normal) } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.map((t) => t.id)).toContain(normalKey)
+  })
+
+  it('反向：正常键取消墓碑也能删除云端写反的旧收藏', () => {
+    const localPayload = payload({
+      data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [normalKey]: { addedAt: 1000, removedAt: 5000, track: favoriteTrackSnapshot(normal) }
+        }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: { favorites: [syncedLocal(swapped)], playlists: [], history: [], searchHistory: [], settings: {} },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [swappedKey]: { addedAt: 1000, track: favoriteTrackSnapshot(swapped) } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.favorites.length).toBe(0)
+  })
+
+  it('元数据只有写反方向的收藏事件时，仍能推断添加时间并对齐收藏键', () => {
+    const meta: Record<string, FavoriteMetaEntry> = {
+      [swappedKey]: { addedAt: 7000, track: favoriteTrackSnapshot(swapped) }
+    }
+    expect(favoriteAddedTime(meta, normal, normalKey)).toBe(7000)
+    const resolved = reconcileFavoriteMeta([normal], meta)
+    expect(resolved[normalKey]?.addedAt).toBe(7000)
+  })
+
+  it('保守修复：曲库频次与文件名共同确认写反时自动翻正，正常曲目不动', () => {
+    const other1 = localTrack({ name: '七里香', artist: ['周杰伦'], fileName: '周杰伦 - 七里香.mp3', duration: 299_000 })
+    const other2 = localTrack({ name: '稻香', artist: ['周杰伦'], fileName: '周杰伦 - 稻香.mp3', duration: 223_000 })
+    const repaired = repairSwappedLocalTrackOrientations([other1, other2, swapped])
+    const fixed = repaired.find((t) => t.fileName === '周杰伦 - 晴天.mp3')
+    expect(fixed?.name).toBe('晴天')
+    expect(fixed?.artist).toEqual(['周杰伦'])
+    // 正常方向的曲目保持不变
+    expect(repaired.find((t) => t.fileName === '周杰伦 - 七里香.mp3')?.name).toBe('七里香')
   })
 })

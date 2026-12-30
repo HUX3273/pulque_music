@@ -19,6 +19,7 @@ import { useSettingsStore } from './settings'
 import {
   buildFavoriteMetaIndex,
   favoriteAddedTime,
+  favoriteTrackSnapshot,
   isFavoriteAddActive,
   isFavoriteRemovalActive,
   isSameFavoriteLoose,
@@ -253,24 +254,36 @@ export function mergePayloads(
   const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
   const metaIndex = buildFavoriteMetaIndex(mergedFavoriteMeta)
 
+  // 同时按歌名与歌手名建索引：本地文件歌名/歌手写反时，取消墓碑仍要能找到云端旧收藏。
   const favNameIndex = new Map<string, string[]>()
   const indexFavorite = (key: string, track: Track) => {
+    const tokens = new Set<string>()
     const name = normalizeText(track.name)
-    if (!name) return
-    const list = favNameIndex.get(name)
-    if (list) list.push(key)
-    else favNameIndex.set(name, [key])
+    if (name) tokens.add(name)
+    const artistTokens = (track.artist || []).map(normalizeText).filter(Boolean)
+    for (const a of artistTokens) tokens.add(a)
+    if (artistTokens.length > 1) tokens.add(artistTokens.join(' '))
+    for (const token of tokens) {
+      const list = favNameIndex.get(token)
+      if (list) list.push(key)
+      else favNameIndex.set(token, [key])
+    }
   }
   for (const [key, track] of favMap) indexFavorite(key, track)
   const looseFavoriteKeys = (track: Track, skipKey?: string): string[] => {
+    const tokens = new Set<string>()
     const name = normalizeText(track.name)
-    if (!name) return []
-    const list = favNameIndex.get(name) || []
+    if (name) tokens.add(name)
+    const artistTokens = (track.artist || []).map(normalizeText).filter(Boolean)
+    for (const a of artistTokens) tokens.add(a)
+    if (artistTokens.length > 1) tokens.add(artistTokens.join(' '))
     const out: string[] = []
-    for (const key of list) {
-      if (key === skipKey || out.includes(key)) continue
-      const fav = favMap.get(key)
-      if (fav && isSameTrack(fav, track)) out.push(key)
+    for (const token of tokens) {
+      for (const key of favNameIndex.get(token) || []) {
+        if (key === skipKey || out.includes(key)) continue
+        const fav = favMap.get(key)
+        if (fav && isSameTrack(fav, track)) out.push(key)
+      }
     }
     return out
   }
@@ -316,9 +329,26 @@ export function mergePayloads(
       supersededAdds[key] = newerAdd
       continue
     }
-    if (favMap.has(key)) favMap.delete(key)
+    const removedSnapshots: Array<{ key: string; track: Track }> = []
+    if (favMap.has(key)) removedSnapshots.push({ key, track: favMap.get(key) as Track })
     if (meta.track) {
-      for (const fk of looseFavoriteKeys(meta.track, key)) favMap.delete(fk)
+      for (const fk of looseFavoriteKeys(meta.track, key)) {
+        const fav = favMap.get(fk)
+        if (fav) removedSnapshots.push({ key: fk, track: fav })
+      }
+    }
+    for (const item of removedSnapshots) {
+      favMap.delete(item.key)
+      // 取消墓碑的键和新设备解析出的键可能因歌名/歌手写反而不同：
+      // 在真正删掉收藏的那个键上也补一份同时间墓碑，避免下次合并再从旧添加事件自愈回来。
+      if (item.key !== key) {
+        const existing = mergedFavoriteMeta[item.key]
+        mergedFavoriteMeta[item.key] = {
+          addedAt: existing?.addedAt || 0,
+          removedAt,
+          track: favoriteTrackSnapshot(item.track)
+        }
+      }
     }
   }
   for (const [key, addedAt] of Object.entries(supersededAdds)) {
