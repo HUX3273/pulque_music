@@ -13,6 +13,7 @@ import { MarqueeText } from '@/components/MarqueeText'
 import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { ShuageFeed } from '@/components/ShuageFeed'
+import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 
 let mobileHomeCache: HomeData | null = null
 
@@ -32,7 +33,7 @@ function readHomeCache(): HomeData | null {
   return null
 }
 
-const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书', 'AI作歌']
+const HOME_TABS = ['推荐', '刷歌', '乐馆', '听书']
 
 function seededShuffle<T>(input: T[], seed: string): T[] {
   let h = 2166136261
@@ -76,7 +77,10 @@ export function MobileHomePage() {
   const [loading, setLoading] = useState(!initialDataRef.current)
   const [refreshing, setRefreshing] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState('推荐')
+  const homeTab = useAppStore((s) => s.homeTab)
+  const setHomeTab = useAppStore((s) => s.setHomeTab)
+  const [activeTab, setActiveTab] = useState(homeTab === '刷歌' ? '刷歌' : '推荐')
+  const homeRef = useRef<HTMLDivElement | null>(null)
   const [hidePrograms, setHidePrograms] = useState(false)
   const [tracksByPl, setTracksByPl] = useState<Record<string, Track[]>>({})
   const fetchedRef = useRef<Set<string>>(new Set())
@@ -364,19 +368,93 @@ export function MobileHomePage() {
     for (const t of favorites) push(t)
     for (const h of history) push(h.track)
     for (const t of forYouMix) push(t)
+    for (const t of dailyTracks) push(t)
     for (const t of Object.values(tracksByPl).flat()) push(t)
     for (const t of extra) push(t)
     return pool
   }
 
+  const buildSwipeQueue = (pool: Track[]): Track[] => {
+    const norm = (v: string) => (v || '').toLowerCase().replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
+    const affinity = new Map<string, number>()
+    for (const t of favorites) {
+      for (const a of t.artist || []) {
+        const key = norm(a)
+        if (key) affinity.set(key, (affinity.get(key) || 0) + 4)
+      }
+    }
+    history.slice(0, 80).forEach((h, idx) => {
+      const weight = Math.max(1, 3 - idx / 35)
+      for (const a of h.track.artist || []) {
+        const key = norm(a)
+        if (key) affinity.set(key, (affinity.get(key) || 0) + weight)
+      }
+    })
+    const playCounts = new Map<string, number>()
+    for (const h of history) {
+      const key = `${h.track.source}:${h.track.id}`
+      playCounts.set(key, (playCounts.get(key) || 0) + (h.playCount || 1))
+    }
+    const favKeys = new Set(favorites.map((t) => `${t.source}:${t.id}`))
+    const badTitle = /试听|片段|铃声|伴奏|纯音乐|dj版|加速版|降调版|cover|翻唱/i
+    const candidates = pool.filter((t) => {
+      if (!t || !t.name) return false
+      if (t.duration && t.duration > 0 && t.duration < 45_000) return false
+      const key = `${t.source}:${t.id}`
+      if (!favKeys.has(key) && badTitle.test(t.name)) return false
+      return true
+    })
+    const scored = candidates.map((t) => {
+      let score = 1 + Math.random() * 2.2
+      for (const a of t.artist || []) score += affinity.get(norm(a)) || 0
+      const key = `${t.source}:${t.id}`
+      if (favKeys.has(key)) score += 2
+      if (t.popularity && t.popularity > 1) score += Math.min(3, t.popularity)
+      const plays = playCounts.get(key) || 0
+      if (plays > 0) score += Math.min(3, Math.log2(plays + 1))
+      if (t.lossless) score += 0.4
+      return { t, score }
+    })
+    const queue: Track[] = []
+    const deferred: { t: Track; score: number }[] = []
+    const remaining = [...scored]
+    const artistCounts = new Map<string, number>()
+    while (queue.length < 50) {
+      if (!remaining.length) {
+        if (!deferred.length) break
+        remaining.push(...deferred.splice(0))
+        artistCounts.clear()
+        continue
+      }
+      const total = remaining.reduce((sum, item) => sum + item.score, 0)
+      let roll = Math.random() * total
+      let idx = 0
+      for (; idx < remaining.length - 1; idx++) {
+        roll -= remaining[idx].score
+        if (roll <= 0) break
+      }
+      const pick = remaining.splice(idx, 1)[0]
+      const primary = norm((pick.t.artist || [])[0] || '')
+      const count = artistCounts.get(primary) || 0
+      if (queue.length < 26 && count >= 2 && remaining.length > 4) {
+        deferred.push(pick)
+        continue
+      }
+      queue.push(pick.t)
+      if (primary) artistCounts.set(primary, count + 1)
+    }
+    return queue
+  }
+
   const startSwipe = async () => {
     if (swipeLoading) return
     setActiveTab('刷歌')
+    setHomeTab('刷歌')
     let pool = collectSwipePool()
-    if (pool.length < 8) {
+    if (pool.length < 12) {
       setSwipeLoading(true)
       try {
-        const ids = recommended.slice(0, 4).map((p) => p.id)
+        const ids = recommended.slice(0, 5).map((p) => p.id)
         const lists = await Promise.all(
           ids.map(async (id) => {
             const cached = tracksByPl[id]
@@ -400,9 +478,9 @@ export function MobileHomePage() {
           })
         }
         pool = collectSwipePool(extra)
-        if (pool.length < 8) {
+        if (pool.length < 12) {
           try {
-            const res = await window.pulque.api.search('热门 华语 流行', 'all', 1, 40)
+            const res = await window.pulque.api.search('热门 华语 流行 经典', 'all', 1, 40)
             for (const t of res.items || []) {
               if (!pool.some((p) => p.source === t.source && p.id === t.id)) pool.push(t)
             }
@@ -418,9 +496,14 @@ export function MobileHomePage() {
       toast.info('暂无歌曲可刷', '请稍后再试或先搜索一些歌曲')
       return
     }
-    const shuffled = seededShuffle(pool, `swipe:${Date.now()}`).slice(0, 50)
-    await playAll(shuffled, 0)
+    const queue = buildSwipeQueue(pool)
+    await playAll(queue.length ? queue : seededShuffle(pool, `swipe:${Date.now()}`).slice(0, 50), 0)
   }
+
+  useEffect(() => {
+    if (homeTab === '刷歌') startSwipe().catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const switchSwipe = async (dir: 1 | -1) => {
     const state = usePlayerStore.getState()
@@ -442,24 +525,32 @@ export function MobileHomePage() {
   const onTab = (tab: string) => {
     if (tab === '推荐') {
       setActiveTab('推荐')
+      setHomeTab('推荐')
       return
     }
     if (tab === '刷歌') {
+      setHomeTab('刷歌')
       startSwipe().catch(() => undefined)
       return
     }
     if (tab === '乐馆') {
+      setHomeTab('乐馆')
       navigate({ name: 'square' })
       return
     }
     if (tab === '听书') {
+      setHomeTab('听书')
       navigate({ name: 'listen' })
-      return
-    }
-    if (tab === 'AI作歌') {
-      navigate({ name: 'ai-lab' })
     }
   }
+
+  useHorizontalSwipe(homeRef, {
+    canNext: activeTab === '推荐',
+    canPrev: false,
+    onNext: () => onTab('刷歌'),
+    onPrev: () => undefined,
+    ignoreSelector: '.qq-home-tabs, .qq-hero-cards, .qq-song-columns, .qq-program-columns, .qq-recent-scroll, input'
+  })
 
   const playRedList = () => {
     if (!redTracks.length) {
@@ -484,7 +575,7 @@ export function MobileHomePage() {
       )
     : false
   return (
-    <div className="mobile-page qq-home">
+    <div className="mobile-page qq-home" ref={homeRef}>
       <div className="qq-home-tabs">
         {HOME_TABS.map((tab) => (
           <button
@@ -494,6 +585,7 @@ export function MobileHomePage() {
             onClick={() => onTab(tab)}
           >
             {tab}
+            {activeTab === tab && <i className="qq-home-caret" />}
           </button>
         ))}
       </div>
@@ -670,11 +762,25 @@ export function MobileHomePage() {
               activeTab={activeTab}
               loading={swipeLoading}
               onTab={onTab}
-              onExit={() => setActiveTab('推荐')}
+              onExit={() => {
+                setActiveTab('推荐')
+                setHomeTab('推荐')
+              }}
               onSwipe={switchSwipe}
               onRefresh={() => {
                 startSwipe().catch(() => undefined)
               }}
+              onSwipeTab={(dir) => {
+                if (dir > 0) {
+                  setHomeTab('乐馆')
+                  navigate({ name: 'square' })
+                } else {
+                  setActiveTab('推荐')
+                  setHomeTab('推荐')
+                }
+              }}
+              canSwipeNextTab
+              canSwipePrevTab
             />,
             document.body
           )

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckCircle2, Image as ImageIcon, Loader2, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { Captions, CaptionsOff, CheckCircle2, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
@@ -391,7 +391,40 @@ export function MobileFullPlayer() {
   const onMore = (e: React.MouseEvent) => {
     if (!currentTrack) return
     e.preventDefault()
-    openTrackMenu(currentTrack, { x: window.innerWidth - 18, y: 72, list: queue })
+    const hasTranslation = Boolean(parsed?.hasTranslation)
+    const extraItems = [
+      {
+        id: 'player-rate',
+        label: '播放倍速',
+        icon: <Gauge size={16} />,
+        right: `${rate}x`,
+        onClick: cycleRate
+      },
+      {
+        id: 'player-view',
+        label: view === 'cover' ? '跳转到歌词页' : '跳转到播放界面',
+        icon: view === 'cover' ? <MicVocal size={16} /> : <ImageIcon size={16} />,
+        right: view === 'cover' ? '歌词' : '封面',
+        onClick: () => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))
+      },
+      {
+        id: 'player-translation',
+        label: showLyricTranslation ? '隐藏歌词翻译' : '显示歌词翻译',
+        icon: hasTranslation ? (
+          showLyricTranslation ? <Languages size={16} /> : <Captions size={16} />
+        ) : (
+          <CaptionsOff size={16} />
+        ),
+        right: showLyricTranslation ? '开' : '关',
+        active: showLyricTranslation,
+        onClick: () => {
+          const next = !showLyricTranslation
+          useSettingsStore.getState().update({ desktopLyricShowTranslation: next })
+          toast.info(next ? '已显示歌词翻译' : '已隐藏歌词翻译', hasTranslation ? undefined : '当前歌词暂无翻译', 1500)
+        }
+      }
+    ]
+    openTrackMenu(currentTrack, { x: window.innerWidth - 18, y: 72, list: queue, extraItems })
   }
 
   const sleepLabel = sleepTimerAfterTrack
@@ -574,6 +607,9 @@ export function MobileFullPlayer() {
               </div>
               <button type="button" className="mobile-full-lyric-preview" onClick={() => setView('lyrics')}>
                 <span>{lyricWindow.current || (lyricLoading ? '歌词加载中…' : '暂无歌词')}</span>
+                {showLyricTranslation && lyricWindow.translation && (
+                  <em className="mobile-full-lyric-preview-trans">{lyricWindow.translation}</em>
+                )}
               </button>
             </div>
 
@@ -600,13 +636,6 @@ export function MobileFullPlayer() {
                 <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
                   <QqMoon size={24} />
                   {sleepActive && <i className="mobile-full-action-dot" />}
-                </button>
-                <button type="button" className="mobile-full-action" onClick={cycleRate} aria-label="倍速" title={`倍速 ${rate}x`}>
-                  <QqGauge size={24} />
-                  <span className="mobile-full-action-badge">{rate}x</span>
-                </button>
-                <button type="button" className="mobile-full-action" onClick={() => setView('lyrics')} aria-label="歌词" title="歌词">
-                  <QqLyrics size={24} />
                 </button>
               </div>
 
@@ -700,18 +729,11 @@ export function MobileFullPlayer() {
                   <QqMoon size={24} />
                   {sleepActive && <i className="mobile-full-action-dot" />}
                 </button>
-                <button type="button" className="mobile-full-action" onClick={cycleRate} aria-label="倍速" title={`倍速 ${rate}x`}>
-                  <QqGauge size={24} />
-                  <span className="mobile-full-action-badge">{rate}x</span>
-                </button>
                 <button type="button" className="mobile-full-action" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
                   <QqQueue size={24} />
                 </button>
                 <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
                   <QqComment size={24} />
-                </button>
-                <button type="button" className="mobile-full-action" onClick={() => setView('cover')} aria-label="封面" title="封面">
-                  <ImageIcon size={24} strokeWidth={1.8} />
                 </button>
                 <button type="button" className="mobile-full-play mobile-full-play-lyrics" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
                   {busy ? <Loader2 size={30} className="spin" /> : isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}

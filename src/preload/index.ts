@@ -45,6 +45,16 @@ const api = {
   api: {
     search: (keyword: string, source: ApiSource, page: number, limit: number) =>
       ipcRenderer.invoke('api:search', keyword, source, page, limit),
+    searchPlaylists: (keyword: string, page: number, limit: number) =>
+      ipcRenderer.invoke('api:searchPlaylists', keyword, page, limit),
+    searchAlbums: (keyword: string, page: number, limit: number) =>
+      ipcRenderer.invoke('api:searchAlbums', keyword, page, limit),
+    searchArtists: (keyword: string, page: number, limit: number) =>
+      ipcRenderer.invoke('api:searchArtists', keyword, page, limit),
+    searchPrograms: (keyword: string, page: number, limit: number) =>
+      ipcRenderer.invoke('api:searchPrograms', keyword, page, limit),
+    searchVideos: (keyword: string, page: number, limit: number) =>
+      ipcRenderer.invoke('api:searchVideos', keyword, page, limit),
     suggest: (keyword: string) => ipcRenderer.invoke('api:suggest', keyword),
     home: (force = false) => ipcRenderer.invoke('api:home', force),
     charts: () => ipcRenderer.invoke('api:charts'),

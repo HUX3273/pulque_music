@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -6,6 +6,7 @@ import { usePlayerStore } from '@/store/player'
 import { useSyncStore } from '@/store/sync'
 import { toast } from '@/store/toast'
 import { shareText } from '@/lib/share'
+import { Search as SearchIcon } from 'lucide-react'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
@@ -14,6 +15,7 @@ import { favoriteKey, isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
   QqBell,
+  QqChevronLeft,
   QqChevronRight,
   QqDownload,
   QqFilter,
@@ -26,7 +28,7 @@ import {
   QqStack
 } from '@/components/QqIcons'
 
-type LikedTab = 'songs' | 'albums' | 'artists' | 'playlists'
+type LikedTab = 'songs' | 'albums' | 'artists' | 'playlists' | 'videos'
 type SortKey = 'default' | 'title' | 'artist' | 'album' | 'plays' | 'recent' | 'mtime'
 
 const LIKED_SORT_OPTIONS: MobileSortOption[] = [
@@ -49,6 +51,8 @@ function norm(v: string): string {
 
 export function MobileLikedPage() {
   const navigate = useAppStore((s) => s.navigate)
+  const back = useAppStore((s) => s.back)
+  const historyIndex = useAppStore((s) => s.historyIndex)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openContextMenu = useAppStore((s) => s.openContextMenu)
@@ -67,8 +71,8 @@ export function MobileLikedPage() {
   const [tab, setTab] = useState<LikedTab>('songs')
   const [sort, setSort] = useState<SortKey>('default')
   const [sortOpen, setSortOpen] = useState(false)
-  const [filterOpen, setFilterOpen] = useState(false)
   const [filter, setFilter] = useState('')
+  const searchRef = useRef<HTMLInputElement | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
@@ -214,7 +218,8 @@ export function MobileLikedPage() {
     { key: 'songs', label: '歌曲', count: favorites.length },
     { key: 'albums', label: '专辑', count: albums.length },
     { key: 'artists', label: '歌手', count: artists.length },
-    { key: 'playlists', label: '自建歌单', count: playlists.length }
+    { key: 'playlists', label: '歌单', count: playlists.length },
+    { key: 'videos', label: '视频', count: 0 }
   ]
 
   const locatePlaying = () => {
@@ -228,7 +233,7 @@ export function MobileLikedPage() {
       return
     }
     const key = trackKey(target)
-    const rows = document.querySelectorAll<HTMLElement>('.qq-liked-list .qq-track-row')
+    const rows = document.querySelectorAll<HTMLElement>('.qq-liked-list .qq-ref-row')
     let el: HTMLElement | null = null
     for (const row of Array.from(rows)) {
       if (row.dataset.trackKey === key) {
@@ -240,26 +245,32 @@ export function MobileLikedPage() {
     else toast.info('当前歌曲不在当前列表中', target.name)
   }
 
-  return (
-    <div className="qq-subpage qq-liked">
-      <MobileQqHeader
-        title="我的收藏"
-        right={
-          <>
-            <button type="button" className="qq-head-btn" onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="批量管理">
-              <QqStack size={24} />
-            </button>
-            <button type="button" className="qq-head-btn" onClick={() => shareFavorites().catch(() => undefined)} disabled={!favorites.length} aria-label="分享我的收藏">
-              <QqShare size={24} />
-            </button>
-            <button type="button" className="qq-head-btn" onClick={openMore} aria-label="更多">
-              <QqMore size={24} />
-            </button>
-          </>
-        }
-      />
+  const handleBack = () => {
+    if (historyIndex > 0) back()
+    else navigate({ name: 'home' })
+  }
 
-      <div className="qq-liked-tabs">
+  return (
+    <div className="qq-subpage qq-liked qq-ref-page">
+      <header className="qq-ref-header qq-liked-header">
+        <button type="button" className="qq-ref-back" onClick={handleBack} aria-label="返回">
+          <QqChevronLeft size={28} />
+        </button>
+        <div className="qq-ref-title-center">我的收藏</div>
+        <div className="qq-ref-header-actions">
+          <button type="button" onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="批量管理">
+            <QqStack size={27} />
+          </button>
+          <button type="button" onClick={() => shareFavorites().catch(() => undefined)} disabled={!favorites.length} aria-label="分享我的收藏">
+            <QqShare size={27} />
+          </button>
+          <button type="button" onClick={openMore} aria-label="更多">
+            <QqMore size={27} />
+          </button>
+        </div>
+      </header>
+
+      <div className="qq-liked-tabs qq-ref-tabs">
         {tabs.map((t) => (
           <button
             key={t.key}
@@ -272,19 +283,21 @@ export function MobileLikedPage() {
         ))}
       </div>
 
-      {filterOpen && (
-        <div className="qq-inline-filter">
-          <input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="搜索收藏的歌曲、歌手或专辑"
-            autoFocus
-          />
-          {filter && (
-            <button type="button" onClick={() => setFilter('')}>清除</button>
-          )}
-        </div>
-      )}
+      <div className="qq-liked-search">
+        <SearchIcon size={20} />
+        <input
+          ref={searchRef}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="搜索我收藏的歌曲"
+          aria-label="搜索我收藏的歌曲"
+        />
+        {filter && (
+          <button type="button" onClick={() => setFilter('')} aria-label="清空搜索">
+            ×
+          </button>
+        )}
+      </div>
 
       {selectionMode && (
         <div className="qq-select-bar">
@@ -300,38 +313,28 @@ export function MobileLikedPage() {
 
       {tab === 'songs' && (
         <>
-          <div className="qq-play-toolbar">
+          <div className="qq-ref-toolbar">
             <button
               type="button"
-              className="qq-play-all"
+              className="qq-ref-playall"
               disabled={!favorites.length}
               onClick={() => playAll(visibleTracks, 0).catch(() => undefined)}
             >
               <span><QqPlay size={22} /></span>
-              全部播放({visibleTracks.length})
+              <strong>全部播放({visibleTracks.length})</strong>
             </button>
-          </div>
-          <div className="qq-control-row">
-            <button type="button" className={`qq-control-pill${sort !== 'default' ? ' active' : ''}`} onClick={() => setSortOpen(true)}>
-              <QqSort size={30} />
-              <span>排序：{LIKED_SORT_OPTIONS.find((o) => o.key === sort)?.label || '默认排序'}</span>
-            </button>
-            <button type="button" className={`qq-control-pill${filterOpen ? ' active' : ''}`} onClick={() => setFilterOpen((v) => !v)}>
-              <QqFilter size={30} />
-              <span>筛选</span>
-            </button>
-            <button type="button" className={`qq-control-pill${selectionMode ? ' active' : ''}`} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))}>
-              <QqStack size={30} />
-              <span>{selectionMode ? '完成' : '多选'}</span>
-            </button>
-            <button type="button" className="qq-control-pill" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length}>
-              <QqDownload size={30} />
-              <span>下载</span>
-            </button>
+            <div className="qq-ref-toolbar-icons">
+              <button type="button" className={filter ? 'active' : ''} onClick={() => searchRef.current?.focus()} aria-label="筛选"><QqFilter size={30} /></button>
+              <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={() => setSortOpen(true)} aria-label="排序"><QqSort size={30} /></button>
+              <button type="button" onClick={() => openDownloadDialog(downloadable, '我喜欢')} disabled={!downloadable.length} aria-label="下载全部"><QqDownload size={30} /></button>
+              <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqStack size={30} /></button>
+            </div>
           </div>
           <div className="qq-info-strip">
             {favorites.length
-              ? `已收藏 ${favorites.length} 首歌曲 · ${syncConfigured ? '新增歌曲将自动同步到云端' : '登录云账号后可跨设备同步'}`
+              ? syncConfigured
+                ? '新增歌曲将自动同步到云端'
+                : `已收藏 ${favorites.length} 首歌曲 · 登录云账号后可跨设备同步`
               : '还没有收藏的歌曲'}
           </div>
 
@@ -345,18 +348,19 @@ export function MobileLikedPage() {
               )}
             </div>
           ) : (
-            <div className="qq-liked-list">
+            <div className="qq-liked-list qq-ref-list">
               {visibleTracks.map((track, idx) => {
                 const key = trackKey(track)
                 const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
                 const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
                 const plays = playCounts.get(key) || 0
                 const checked = selected.has(key)
+                const fav = true
                 return (
                   <div
                     key={key}
                     data-track-key={key}
-                    className={`qq-track-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
+                    className={`qq-ref-row qq-liked-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
                     onClick={() => {
                       if (selectionMode) toggleSelect(key)
                       else playTrack(track, visibleTracks).catch(() => undefined)
@@ -365,24 +369,34 @@ export function MobileLikedPage() {
                     {selectionMode ? (
                       <span className={`qq-row-check${checked ? ' on' : ''}`}>{checked ? '✓' : ''}</span>
                     ) : (
-                      <span className="qq-row-index">{idx + 1}</span>
+                      <span className="qq-ref-index">{idx + 1}</span>
                     )}
-                    <div className="qq-row-body">
-                      <div className="qq-row-title">{track.name}</div>
-                      <div className="qq-row-sub">
-                        <span>{track.artist.join(' / ') || '未知歌手'}</span>
+                    <div className="qq-ref-row-body">
+                      <div className="qq-ref-row-title">{track.name}</div>
+                      <div className="qq-ref-row-sub">
+                        <span className="qq-ref-row-artist">{track.artist.join(' / ') || '未知歌手'}</span>
                         {vip && <em className="qq-mini-badge vip">VIP</em>}
                         {track.lossless && <em className="qq-mini-badge hq">HQ</em>}
                         {plays > 0 && (
-                          <span className="qq-row-plays">
-                            <QqHeadphones size={13} /> {plays}
+                          <span className="qq-ref-plays">
+                            <QqHeadphones size={15} /> {plays}
                           </span>
                         )}
                       </div>
                     </div>
                     {!selectionMode && (
-                      <div className="qq-row-actions">
-                        {playing && <span className="qq-row-bell"><QqBell size={24} /></span>}
+                      <div className="qq-ref-row-actions">
+                        <button
+                          type="button"
+                          className={fav ? 'active like' : ''}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleFavorite(track)
+                          }}
+                          aria-label="取消喜欢"
+                        >
+                          <QqHeart size={30} filled />
+                        </button>
                         <button
                           type="button"
                           onClick={(e) => {
@@ -391,10 +405,10 @@ export function MobileLikedPage() {
                           }}
                           aria-label="添加到歌单"
                         >
-                          <QqAddPlaylist size={27} />
+                          <QqAddPlaylist size={30} />
                         </button>
                         <button type="button" onClick={(e) => openTrackMenu(e, track)} aria-label="更多">
-                          <QqMore size={27} />
+                          <QqMore size={30} />
                         </button>
                       </div>
                     )}
@@ -421,7 +435,7 @@ export function MobileLikedPage() {
                 <strong>{al.name}</strong>
                 <span>{al.tracks[0]?.artist.join(' / ') || '未知歌手'} · {al.tracks.length} 首</span>
               </div>
-              <QqChevronRight size={20} />
+              <QqChevronRight size={22} />
             </button>
           ))}
         </div>
@@ -442,7 +456,7 @@ export function MobileLikedPage() {
                 <strong>{ar.name}</strong>
                 <span>{ar.tracks.length} 首收藏歌曲</span>
               </div>
-              <QqChevronRight size={20} />
+              <QqChevronRight size={22} />
             </button>
           ))}
         </div>
@@ -469,9 +483,17 @@ export function MobileLikedPage() {
                 <strong>{pl.name}</strong>
                 <span>{pl.tracks.length} 首歌曲</span>
               </div>
-              <QqChevronRight size={20} />
+              <QqChevronRight size={22} />
             </button>
           ))}
+        </div>
+      )}
+
+      {tab === 'videos' && (
+        <div className="qq-sub-empty">
+          <QqPlay size={42} />
+          <strong>暂无收藏视频</strong>
+          <span>收藏的 MV 与视频会出现在这里</span>
         </div>
       )}
 

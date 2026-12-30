@@ -52,10 +52,19 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
       .split(/\r?\n/)
       .map((l) => l.replace(TIME_TAG, '').trim())
       .filter((l) => l && !/^\[(ti|ar|al|by|offset|re|ve|length):/i.test(l))
+    const staticTrans = translationRaw
+      .split(/\r?\n/)
+      .map((l) => l.replace(TIME_TAG, '').trim())
+      .filter((l) => l && !/^\[(ti|ar|al|by|offset|re|ve|length):/i.test(l))
+    const lines = staticLines.map((text, index) => ({
+      time: -1,
+      text,
+      translation: staticTrans[index] && staticTrans[index] !== text ? staticTrans[index] : undefined
+    }))
     return {
-      lines: staticLines.map((text) => ({ time: -1, text })),
+      lines,
       synced: false,
-      hasTranslation: false,
+      hasTranslation: lines.some((l) => Boolean(l.translation)),
       raw: source
     }
   }
@@ -73,7 +82,7 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
           best = t
         }
       }
-      if (best && bestDiff <= 180 && best.text !== line.text) {
+      if (best && bestDiff <= 1200 && best.text !== line.text) {
         translation = best.text
       } else if (trans.length === main.lines.length && trans[index]?.text !== line.text) {
         translation = trans[index]?.text

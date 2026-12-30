@@ -34,6 +34,7 @@ export interface TrackMenuOptions {
   removeLabel?: string
   onReveal?: () => void
   hideDownload?: boolean
+  extraItems?: MenuItem[]
 }
 
 export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
@@ -67,6 +68,10 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
     onClick: () => player.addToQueue(track)
   })
   items.push({ separator: true })
+  if (options.extraItems && options.extraItems.length) {
+    items.push(...options.extraItems)
+    items.push({ separator: true })
+  }
   items.push({
     id: 'favorite',
     label: fav ? '取消喜欢' : '喜欢',

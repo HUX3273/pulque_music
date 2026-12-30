@@ -10,6 +10,8 @@ interface MobileTask extends DownloadTask {
   notifiedComplete?: boolean
   tagging?: boolean
   tagged?: boolean
+  nativeRetries?: number
+  queuedSince?: number
 }
 
 const STORAGE_KEY = 'qiyin_downloads'
@@ -25,7 +27,7 @@ const completeListeners = new Set<(task: DownloadTask) => void>()
 const speedState = new Map<string, { bytes: number; time: number }>()
 
 function cloneTask(task: MobileTask): DownloadTask {
-  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, ...rest } = task
+  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, nativeRetries, queuedSince, ...rest } = task
   return { ...rest, track: { ...task.track } }
 }
 
@@ -349,26 +351,48 @@ async function reconcile(): Promise<void> {
       if (prevStatus !== 'downloading') changed = true
     } else if (info.status === 'pending') {
       task.status = 'queued'
-      if (prevStatus !== 'queued') changed = true
+      if (!task.queuedSince) task.queuedSince = now
+      if (Date.now() - task.queuedSince > 20_000 && (task.nativeRetries || 0) < 2) {
+        const oldNativeId = task.nativeId
+        task.nativeId = undefined
+        task.queuedSince = undefined
+        task.nativeRetries = (task.nativeRetries || 0) + 1
+        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
+        task.status = 'queued'
+        task.error = undefined
+        task.speed = 0
+        task.eta = undefined
+        changed = true
+      } else if (prevStatus !== 'queued') changed = true
     } else if (info.status === 'paused') {
       const reason = info.reason || 0
-      const waitingRetry = reason === 1006 || reason === 1007 || reason === 1008
       if (info.totalBytes > 0 && info.receivedBytes >= info.totalBytes) {
         task.receivedBytes = info.totalBytes
         task.totalBytes = info.totalBytes
         if (!task.tagged && !task.tagging) completeWithTags(task).catch(() => undefined)
         else if (!task.tagging) markCompleted(task)
         changed = true
-      } else if (waitingRetry) {
+      } else if ((task.nativeRetries || 0) < 2) {
+        const oldNativeId = task.nativeId
+        task.nativeId = undefined
+        task.queuedSince = undefined
+        task.nativeRetries = (task.nativeRetries || 0) + 1
+        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
         task.status = 'queued'
-        task.error = '网络波动，等待系统重试…'
-      } else {
-        task.status = 'paused'
-        task.error = '系统下载暂停，点击继续下载'
+        task.error = undefined
+        task.progress = 0
+        task.receivedBytes = 0
+        task.totalBytes = 0
         task.speed = 0
         task.eta = undefined
+        changed = true
+      } else {
+        task.status = 'error'
+        task.error = `系统下载暂停（原因码 ${reason || '未知'}），请重试`
+        task.speed = 0
+        task.eta = undefined
+        changed = true
       }
-      if (prevStatus !== task.status) changed = true
     } else if (info.status === 'successful') {
       task.receivedBytes = info.totalBytes || task.receivedBytes
       task.totalBytes = info.totalBytes || task.totalBytes
@@ -440,6 +464,7 @@ async function runTask(task: MobileTask): Promise<void> {
     task.actualBr = resolved.br
     task.fallback = resolved.fallback
     task.status = 'downloading'
+    task.queuedSince = Date.now()
     task.error = undefined
     task.progress = 0
     task.receivedBytes = 0
@@ -537,8 +562,15 @@ export const mobileDownloads = {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (!task) return
-    const resumable = task.status === 'paused' || task.status === 'error' || (task.status === 'queued' && !task.nativeId)
+    const resumable = task.status === 'paused' || task.status === 'error' || (task.status === 'queued' && !task.nativeId) || task.status === 'queued'
     if (!resumable) return
+    if (task.nativeId) {
+      const oldNativeId = task.nativeId
+      task.nativeId = undefined
+      await PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
+    }
+    task.queuedSince = undefined
+    task.nativeRetries = 0
     task.status = 'queued'
     task.error = undefined
     task.progress = 0

@@ -9,12 +9,15 @@ import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { QqPlay, QqRefresh } from '@/components/QqIcons'
+import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 
 const CATEGORIES = ['全部', '华语', '流行', '摇滚', '民谣', '电子', '说唱', '轻音乐', '爵士', '古典', '影视原声', '动漫', '游戏', '夜晚', '学习', '工作', '运动', '治愈']
 
 export function MobileSquarePage() {
   const navigate = useAppStore((s) => s.navigate)
+  const setHomeTab = useAppStore((s) => s.setHomeTab)
   const playAll = usePlayerStore((s) => s.playAll)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const [cat, setCat] = useState('全部')
   const [order, setOrder] = useState<'hot' | 'new'>('hot')
   const [playlists, setPlaylists] = useState<OnlinePlaylist[]>([])
@@ -70,8 +73,20 @@ export function MobileSquarePage() {
   }
 
   useEffect(() => {
+    setHomeTab('乐馆')
     loadCharts().catch(() => undefined)
   }, [])
+
+  useHorizontalSwipe(rootRef, {
+    canNext: true,
+    canPrev: true,
+    onNext: () => navigate({ name: 'listen' }),
+    onPrev: () => {
+      setHomeTab('刷歌')
+      navigate({ name: 'home' })
+    },
+    ignoreSelector: '.qq-square-cats, .qq-square-charts, input'
+  })
 
   useEffect(() => {
     load(true).catch(() => undefined)
@@ -101,7 +116,7 @@ export function MobileSquarePage() {
   }
 
   return (
-    <div className="qq-subpage qq-square-page">
+    <div className="qq-subpage qq-square-page" ref={rootRef}>
       <MobileQqHeader
         title="乐馆"
         right={

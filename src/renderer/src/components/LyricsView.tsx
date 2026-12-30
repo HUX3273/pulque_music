@@ -80,9 +80,10 @@ export function LyricsView({
     return (
       <div ref={containerRef} className={cn('lyrics-view', `lyrics-${variant}`, 'lyrics-static', className)} style={rootStyle}>
         {parsed.lines.map((line, i) => (
-          <p key={i} className="lyric-static-line">
-            {line.text}
-          </p>
+          <div key={i} className="lyric-static-block">
+            <p className="lyric-static-line">{line.text}</p>
+            {showTranslation && line.translation && <p className="lyric-static-translation">{line.translation}</p>}
+          </div>
         ))}
       </div>
     )

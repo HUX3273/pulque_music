@@ -134,7 +134,7 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const syncNow = useSyncStore((s) => s.syncNow)
 
-  const [version, setVersion] = useState('1.7.5')
+  const [version, setVersion] = useState('1.7.6')
   const [profileOpen, setProfileOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
   const [confirmSheet, setConfirmSheet] = useState<ConfirmSheetState | null>(null)
@@ -163,7 +163,7 @@ export function MobileSettingsPage() {
     loadSyncStatus().catch(() => undefined)
     window.pulque.app
       .info()
-      .then((info) => setVersion(String(info.version || '1.7.5')))
+      .then((info) => setVersion(String(info.version || '1.7.6')))
       .catch(() => undefined)
   }, [loadSyncStatus])
 

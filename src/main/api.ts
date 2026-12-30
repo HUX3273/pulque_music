@@ -17,6 +17,9 @@ import type {
   PlayUrlResult,
   PlaylistPageResult,
   SearchResult,
+  SearchArtist,
+  SearchProgram,
+  SearchVideo,
   Track
 } from '@shared/types'
 import { qualityLabel } from '@shared/quality'
@@ -1005,6 +1008,141 @@ export class MusicApi {
         hasMore: Boolean(ne.hasMore || flac.hasMore || joox.hasMore),
         total: total || undefined,
         source: 'all'
+      }
+    })
+  }
+
+  async searchPlaylists(keyword: string, page = 1, limit = 20): Promise<{ items: OnlinePlaylist[]; hasMore: boolean; total?: number }> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, total: 0 }
+    return this.cached(`search:playlist:${normalizeText(q)}:${page}:${limit}`, 2 * 60_000, async () => {
+      try {
+        const offset = (page - 1) * limit
+        const data = await this.neGet(`/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1000&limit=${limit}&offset=${offset}`)
+        const r = data?.result || {}
+        const list: any[] = r.playlists || []
+        const total = Number(r.playlistCount || 0)
+        const items: OnlinePlaylist[] = list.map((p) => {
+          const playCount = Number(p.playCount || p.playcount || 0)
+          return {
+            id: String(p.id),
+            name: String(p.name || '未命名歌单'),
+            cover: neImage(p.coverImgUrl || p.picUrl, 500),
+            description: p.description ? String(p.description) : '',
+            creator: p.creator?.nickname ? String(p.creator.nickname) : '',
+            creatorAvatar: p.creator?.avatarUrl ? neImage(p.creator.avatarUrl, 100) : null,
+            trackCount: Number(p.trackCount || 0),
+            playCount,
+            updateTime: Number(p.updateTime || 0) || undefined,
+            createTime: Number(p.createTime || 0) || undefined,
+            isQuality: playCount >= 500_000
+          }
+        })
+        return { items, hasMore: total > offset + items.length, total: total || undefined }
+      } catch {
+        return { items: [], hasMore: false }
+      }
+    })
+  }
+
+  async searchAlbums(keyword: string, page = 1, limit = 20): Promise<{ items: AlbumSummary[]; hasMore: boolean; total?: number }> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, total: 0 }
+    return this.cached(`search:album:${normalizeText(q)}:${page}:${limit}`, 2 * 60_000, async () => {
+      try {
+        const offset = (page - 1) * limit
+        const data = await this.neGet(`/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=10&limit=${limit}&offset=${offset}`)
+        const r = data?.result || {}
+        const list: any[] = r.albums || []
+        const total = Number(r.albumCount || 0)
+        const items: AlbumSummary[] = list.map((a) => ({
+          id: String(a.id),
+          name: String(a.name || '未命名专辑'),
+          cover: neImage(a.picUrl || a.blurPicUrl, 500),
+          publishTime: a.publishTime ? Number(a.publishTime) : undefined,
+          trackCount: Number(a.size || a.trackCount || 0) || undefined,
+          artist: a.artist?.name ? String(a.artist.name) : (a.artists || []).map((x: any) => x?.name).filter(Boolean).join(' / ')
+        }))
+        return { items, hasMore: total > offset + items.length, total: total || undefined }
+      } catch {
+        return { items: [], hasMore: false }
+      }
+    })
+  }
+
+  async searchArtists(keyword: string, page = 1, limit = 20): Promise<{ items: SearchArtist[]; hasMore: boolean; total?: number }> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, total: 0 }
+    return this.cached(`search:artist:${normalizeText(q)}:${page}:${limit}`, 2 * 60_000, async () => {
+      try {
+        const offset = (page - 1) * limit
+        const data = await this.neGet(`/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=100&limit=${limit}&offset=${offset}`)
+        const r = data?.result || {}
+        const list: any[] = r.artists || []
+        const total = Number(r.artistCount || 0)
+        const items: SearchArtist[] = list.map((a) => ({
+          id: String(a.id),
+          name: String(a.name || '未知歌手'),
+          pic: neImage(a.picUrl || a.img1v1Url, 300),
+          alias: Array.isArray(a.alias) ? a.alias.map(String) : [],
+          musicSize: Number(a.musicSize || 0) || undefined,
+          albumSize: Number(a.albumSize || 0) || undefined
+        }))
+        return { items, hasMore: total > offset + items.length, total: total || undefined }
+      } catch {
+        return { items: [], hasMore: false }
+      }
+    })
+  }
+
+  async searchPrograms(keyword: string, page = 1, limit = 20): Promise<{ items: SearchProgram[]; hasMore: boolean; total?: number }> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, total: 0 }
+    return this.cached(`search:program:${normalizeText(q)}:${page}:${limit}`, 2 * 60_000, async () => {
+      try {
+        const offset = (page - 1) * limit
+        const data = await this.neGet(`/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1009&limit=${limit}&offset=${offset}`)
+        const r = data?.result || {}
+        const list: any[] = r.djRadios || []
+        const total = Number(r.djRadiosCount || 0)
+        const items: SearchProgram[] = list.map((p) => ({
+          id: String(p.id),
+          name: String(p.name || '未命名节目'),
+          cover: neImage(p.picUrl || p.coverUrl, 400),
+          creator: p.dj?.nickname ? String(p.dj.nickname) : (p.dj?.brand ? String(p.dj.brand) : ''),
+          trackCount: Number(p.programCount || p.trackCount || 0) || undefined,
+          playCount: Number(p.playCount || 0) || undefined,
+          description: p.desc ? String(p.desc) : p.description ? String(p.description) : '',
+          category: p.category ? String(p.category) : ''
+        }))
+        return { items, hasMore: total > offset + items.length, total: total || undefined }
+      } catch {
+        return { items: [], hasMore: false }
+      }
+    })
+  }
+
+  async searchVideos(keyword: string, page = 1, limit = 20): Promise<{ items: SearchVideo[]; hasMore: boolean; total?: number }> {
+    const q = keyword.trim()
+    if (!q) return { items: [], hasMore: false, total: 0 }
+    return this.cached(`search:video:${normalizeText(q)}:${page}:${limit}`, 2 * 60_000, async () => {
+      try {
+        const offset = (page - 1) * limit
+        const data = await this.neGet(`/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1014&limit=${limit}&offset=${offset}`)
+        const r = data?.result || {}
+        const list: any[] = r.videos || []
+        const total = Number(r.videoCount || 0)
+        const items: SearchVideo[] = list.map((v) => ({
+          id: String(v.vid || v.id || ''),
+          title: String(v.title || '未命名视频'),
+          cover: neImage(v.coverUrl || v.cover, 400),
+          creator: Array.isArray(v.creator) && v.creator[0]?.userName ? String(v.creator[0].userName) : '',
+          duration: Number(v.durationms || v.duration || 0) || undefined,
+          playCount: Number(v.playTime || 0) || undefined
+        }))
+        return { items, hasMore: total > offset + items.length, total: total || undefined }
+      } catch {
+        return { items: [], hasMore: false }
       }
     })
   }

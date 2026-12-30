@@ -10,8 +10,10 @@ import { toast } from '@/store/toast'
 import { openDownloadTaskMenu } from '@/lib/menus'
 import { formatBytes, formatDateTime, formatEta, formatSpeed, safeError } from '@/lib/utils'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { Cover } from '@/components/Cover'
 import {
   QqCheckList,
+  QqChevronLeft,
   QqDownload,
   QqDownloadCircle,
   QqMore,
@@ -46,6 +48,8 @@ function statusText(task: DownloadTask): string {
 
 export function MobileDownloadsPage() {
   const navigate = useAppStore((s) => s.navigate)
+  const back = useAppStore((s) => s.back)
+  const historyIndex = useAppStore((s) => s.historyIndex)
   const openContextMenu = useAppStore((s) => s.openContextMenu)
   const tasks = useDownloadsStore((s) => s.tasks)
   const settings = useSettingsStore((s) => s.settings)
@@ -192,14 +196,20 @@ export function MobileDownloadsPage() {
 
   return (
     <div className="qq-subpage qq-dlpage">
-      <MobileQqHeader
-        title="正在下载"
-        right={
-          <button type="button" className="qq-head-btn" onClick={openHeaderMenu} aria-label="下载管理">
-            <QqMore size={24} />
-          </button>
-        }
-      />
+      <header className="qq-ref-header qq-dl-header">
+        <button
+          type="button"
+          className="qq-ref-back"
+          onClick={() => (historyIndex > 0 ? back() : navigate({ name: 'home' }))}
+          aria-label="返回"
+        >
+          <QqChevronLeft size={28} />
+        </button>
+        <div className="qq-ref-title-center">正在下载</div>
+        <button type="button" className="qq-ref-more" onClick={openHeaderMenu} aria-label="下载管理">
+          <QqMore size={26} />
+        </button>
+      </header>
 
       <div className="qq-play-toolbar qq-dl-toolbar">
         {startCount > 0 ? (
@@ -247,6 +257,12 @@ export function MobileDownloadsPage() {
                 className={`qq-dl-row${task.status === 'completed' ? ' completed' : ''}${task.status === 'error' ? ' error' : ''}`}
                 onClick={() => openTask(task)}
               >
+                <div className="qq-dl-cover">
+                  <Cover src={task.track.pic} seed={task.track.name} />
+                  <span className={`qq-dl-cover-badge ${task.status}`}>
+                    {task.status === 'completed' ? <QqCheckList size={16} /> : task.status === 'error' ? '!' : task.status === 'paused' ? <QqPlay size={16} /> : <QqPause size={16} />}
+                  </span>
+                </div>
                 <div className="qq-dl-row-main">
                   <div className="qq-dl-title">
                     <span>{task.track.name}</span>

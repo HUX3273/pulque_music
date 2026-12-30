@@ -632,6 +632,21 @@ function registerIpc(): void {
   ipcMain.handle('api:search', (_event, keyword: string, source: any, page: number, limit: number) =>
     api.search(String(keyword || ''), source, Number(page) || 1, Number(limit) || 20)
   )
+  ipcMain.handle('api:searchPlaylists', (_event, keyword: string, page: number, limit: number) =>
+    api.searchPlaylists(String(keyword || ''), Number(page) || 1, Number(limit) || 20)
+  )
+  ipcMain.handle('api:searchAlbums', (_event, keyword: string, page: number, limit: number) =>
+    api.searchAlbums(String(keyword || ''), Number(page) || 1, Number(limit) || 20)
+  )
+  ipcMain.handle('api:searchArtists', (_event, keyword: string, page: number, limit: number) =>
+    api.searchArtists(String(keyword || ''), Number(page) || 1, Number(limit) || 20)
+  )
+  ipcMain.handle('api:searchPrograms', (_event, keyword: string, page: number, limit: number) =>
+    api.searchPrograms(String(keyword || ''), Number(page) || 1, Number(limit) || 20)
+  )
+  ipcMain.handle('api:searchVideos', (_event, keyword: string, page: number, limit: number) =>
+    api.searchVideos(String(keyword || ''), Number(page) || 1, Number(limit) || 20)
+  )
   ipcMain.handle('api:warmupMusicFree', () => {
     api.warmupMusicFree()
     return true

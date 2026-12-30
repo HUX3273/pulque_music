@@ -80,7 +80,7 @@ export function ContextMenu() {
               <button
                 key={item.id || `${item.label}-${i}`}
                 type="button"
-                className={cn('context-item', item.danger && 'danger')}
+                className={cn('context-item', item.danger && 'danger', item.active && 'active')}
                 disabled={item.disabled}
                 onClick={() => {
                   close()
@@ -88,7 +88,8 @@ export function ContextMenu() {
                 }}
               >
                 {item.icon && <span className="context-item-icon">{item.icon}</span>}
-                <span>{item.label}</span>
+                <span className="context-item-label">{item.label}</span>
+                {item.right && <span className="context-item-right">{item.right}</span>}
               </button>
             )
           )}

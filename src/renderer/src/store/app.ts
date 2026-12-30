@@ -28,6 +28,8 @@ export interface MenuItem {
   danger?: boolean
   disabled?: boolean
   separator?: boolean
+  right?: string
+  active?: boolean
   onClick?: () => void
 }
 
@@ -68,6 +70,8 @@ interface AppState {
   lyricMatchTrack: Track | null
   openLyricMatch: (track: Track) => void
   closeLyricMatch: () => void
+  homeTab: string
+  setHomeTab: (tab: string) => void
 }
 
 function pageKey(page: Page): string {
@@ -126,5 +130,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeLogin: () => set({ loginOpen: false }),
   lyricMatchTrack: null,
   openLyricMatch: (track) => set({ lyricMatchTrack: track }),
-  closeLyricMatch: () => set({ lyricMatchTrack: null })
+  closeLyricMatch: () => set({ lyricMatchTrack: null }),
+  homeTab: '推荐',
+  setHomeTab: (tab) => set({ homeTab: tab })
 }))

@@ -647,7 +647,7 @@ export default function App() {
           </div>
         </main>
         {!hideMini && <MobileMiniPlayer />}
-        {!isQqSubpage && <MobileNav />}
+        {!isQqSubpage && !isSearchPage && <MobileNav />}
         {fullPlayerOpen && (
           <Suspense fallback={null}>
             <MobileFullPlayer />

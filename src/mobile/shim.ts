@@ -113,7 +113,7 @@ export function installMobileShim(): void {
         } catch {
           nativeInfo = null
         }
-        const version = String(nativeInfo?.version || '1.7.5')
+        const version = String(nativeInfo?.version || '1.7.6')
         const versionCode = Number(nativeInfo?.build || 0) || 20
         return {
           version,
@@ -199,6 +199,11 @@ export function installMobileShim(): void {
     api: {
       search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
       searchFast: (keyword: string, limit: number) => mobileApi.searchFast(keyword, limit),
+      searchPlaylists: (keyword: string, page: number, limit: number) => mobileApi.searchPlaylists(keyword, page, limit),
+      searchAlbums: (keyword: string, page: number, limit: number) => mobileApi.searchAlbums(keyword, page, limit),
+      searchArtists: (keyword: string, page: number, limit: number) => mobileApi.searchArtists(keyword, page, limit),
+      searchPrograms: (keyword: string, page: number, limit: number) => mobileApi.searchPrograms(keyword, page, limit),
+      searchVideos: (keyword: string, page: number, limit: number) => mobileApi.searchVideos(keyword, page, limit),
       suggest: (keyword: string) => mobileApi.suggest(keyword),
       home: (force = false) => mobileApi.home(force),
       charts: () => mobileApi.charts(),

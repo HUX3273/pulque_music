@@ -70,6 +70,38 @@ export interface OnlinePlaylist {
   tracks?: Track[];
   isChart?: boolean;
   topTracks?: { name: string; artist: string }[];
+  updateTime?: number;
+  createTime?: number;
+  isQuality?: boolean;
+}
+
+export interface SearchArtist {
+  id: string;
+  name: string;
+  pic?: string | null;
+  alias: string[];
+  musicSize?: number;
+  albumSize?: number;
+}
+
+export interface SearchProgram {
+  id: string;
+  name: string;
+  cover?: string | null;
+  creator?: string;
+  trackCount?: number;
+  playCount?: number;
+  description?: string;
+  category?: string;
+}
+
+export interface SearchVideo {
+  id: string;
+  title: string;
+  cover?: string | null;
+  creator?: string;
+  duration?: number;
+  playCount?: number;
 }
 
 export interface UserPlaylist {
@@ -127,6 +159,7 @@ export interface AlbumSummary {
   cover?: string | null;
   publishTime?: number;
   trackCount?: number;
+  artist?: string;
 }
 
 export interface ArtistDetail {

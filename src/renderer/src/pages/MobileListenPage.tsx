@@ -8,11 +8,16 @@ import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { QqPlay, QqSearch } from '@/components/QqIcons'
+import { useAppStore } from '@/store/app'
+import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 
 const LISTEN_CHIPS = ['有声书', '播客', '历史', '相声', '儿童故事', '悬疑小说', '英语听力', '电台']
 
 export function MobileListenPage() {
   const playTrack = usePlayerStore((s) => s.playTrack)
+  const navigate = useAppStore((s) => s.navigate)
+  const setHomeTab = useAppStore((s) => s.setHomeTab)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const [query, setQuery] = useState('有声书')
   const [searchedQuery, setSearchedQuery] = useState('')
   const [results, setResults] = useState<Track[]>([])
@@ -65,6 +70,7 @@ export function MobileListenPage() {
   }
 
   useEffect(() => {
+    setHomeTab('听书')
     runSearch('有声书', 1, false).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -77,8 +83,19 @@ export function MobileListenPage() {
     runSearch(keyword, 1, false).catch(() => undefined)
   }
 
+  useHorizontalSwipe(rootRef, {
+    canNext: false,
+    canPrev: true,
+    onNext: () => undefined,
+    onPrev: () => {
+      setHomeTab('乐馆')
+      navigate({ name: 'square' })
+    },
+    ignoreSelector: 'input, .qq-listen-chips'
+  })
+
   return (
-    <div className="qq-subpage qq-listen-page">
+    <div className="qq-subpage qq-listen-page" ref={rootRef}>
       <MobileQqHeader title="听书" />
       <div className="qq-listen-search">
         <div className="qq-listen-input">

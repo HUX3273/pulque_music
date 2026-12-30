@@ -7,6 +7,7 @@ interface LibraryState extends LibraryData {
   hydrated: boolean
   hydrate: (data: Partial<LibraryData> | null) => void
   toggleFavorite: (track: Track) => boolean
+  addFavorites: (tracks: Track[]) => number
   removeFavorites: (tracks: Track[]) => number
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
   isFavorite: (trackId: string) => boolean
@@ -135,6 +136,28 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
     return !exists
+  },
+  addFavorites: (tracks) => {
+    if (!tracks.length) return 0
+    const current = get().favorites
+    const accepted: Track[] = []
+    const checkList = [...current]
+    for (const track of tracks) {
+      if (checkList.some((t) => isSameTrack(t, track))) continue
+      accepted.push(track)
+      checkList.push(track)
+    }
+    if (!accepted.length) return 0
+    const now = Date.now()
+    const meta = get().syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    for (const track of accepted) {
+      const key = favoriteKey(track)
+      favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
+    }
+    set({ favorites: [...accepted, ...current], syncMeta: { ...meta, favoriteMeta } })
+    persistNow()
+    return accepted.length
   },
   removeFavorites: (tracks) => {
     if (!tracks.length) return 0

@@ -2561,3 +2561,24 @@
 .local-cleanup-btn.danger { background: #ff453a; border-color: #ff453a; color: #fff; }
 .local-cleanup-btn:disabled { opacity: 0.45; cursor: default; }
 .local-cleanup-spin { animation: lyricMatchSpin 0.9s linear infinite; }
+
+/* Context menu right-side status for player controls */
+.context-item-label { flex: 1; min-width: 0; }
+.context-item-right {
+  margin-left: auto;
+  padding-left: 14px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.context-item.active .context-item-right { color: var(--accent-text); }
+.lyric-static-block { margin-bottom: 4px; }
+.lyric-static-translation {
+  margin: 2px 0 0;
+  font-size: 0.82em;
+  line-height: 1.5;
+  color: var(--text-3);
+  opacity: 0.88;
+}
