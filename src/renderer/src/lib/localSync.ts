@@ -1,4 +1,10 @@
 import type { FavoriteMetaEntry, HistoryEntry, Track, UserPlaylist } from '@shared/types'
+import {
+  artistsCompatible,
+  durationWithinTolerance,
+  localTrackQualityScore,
+  titlesCompatible
+} from '@shared/localCleanup'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -408,9 +414,21 @@ export function isSameTrack(a: Track, b: Track): boolean {
   if (a.source === b.source && a.id === b.id) return true
   if (a.online && a.online.source === b.source && String(a.online.id) === String(b.id)) return true
   if (b.online && b.online.source === a.source && String(b.online.id) === String(a.id)) return true
-  if (a.source === 'local' && b.source === 'local' && a.fileName && b.fileName) {
-    if (a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
+  if (a.source === 'local' && b.source === 'local') {
+    if (a.filePath && b.filePath && a.filePath.replace(/\\/g, '/').toLowerCase() === b.filePath.replace(/\\/g, '/').toLowerCase()) {
+      return true
+    }
+    if (a.fileName && b.fileName) {
+      if (a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
+    }
   }
+  // 新版匹配：统一全半角、括号/合作艺人/复制后缀，保留 Live/伴奏/Remix 等版本差异，按歌手交集与容差时长判断
+  if (titlesCompatible(a.name || '', b.name || '')) {
+    if (artistsCompatible(a.artist, b.artist) && durationWithinTolerance(a.duration, b.duration)) {
+      return true
+    }
+  }
+  // 兼容旧逻辑（保留繁简转换兜底）
   const an = normalizeText(a.name)
   const bn = normalizeText(b.name)
   if (!an || !bn || an !== bn) return false
@@ -431,14 +449,47 @@ export function isFavoriteTrack(favorites: Track[], track: Track | null | undefi
   return Boolean(findFavoriteMatch(favorites, track))
 }
 
+function trackPreferenceScore(track: Track): number {
+  let score = localTrackQualityScore(track)
+  if (track.source === 'local' && track.filePath) score += 6000
+  if (track.online) score += 40
+  if (track.pic) score += 35
+  if (track.album) score += 15
+  if (track.artist && track.artist.length && !track.artist.every((a) => !a || a === '未知歌手' || a === '<unknown>')) score += 15
+  return score
+}
+
+function mergePreferredTrack(keep: Track, other: Track): Track {
+  const merged: Track = { ...keep }
+  if (!merged.pic && other.pic) merged.pic = other.pic
+  if (!merged.album && other.album) merged.album = other.album
+  if (!merged.duration && other.duration) merged.duration = other.duration
+  if (!merged.filePath && other.filePath) merged.filePath = other.filePath
+  if (!merged.fileName && other.fileName) merged.fileName = other.fileName
+  if (!merged.online && other.online) merged.online = { ...other.online }
+  const keepArtistBad = !merged.artist?.length || merged.artist.every((a) => !a || a === '未知歌手' || a === '<unknown>')
+  if (keepArtistBad && other.artist?.length) merged.artist = [...other.artist]
+  return merged
+}
+
+/**
+ * 同一首歌去重：优先保留可播放、音质更高、元数据更完整的一份，并把另一份的封面/专辑/在线引用合并进来。
+ */
 export function dedupeSameTracks(tracks: Track[]): Track[] {
   const out: Track[] = []
   for (const track of tracks) {
     const idx = out.findIndex((item) => isSameTrack(item, track))
     if (idx < 0) {
       out.push(track)
-    } else if (!out[idx].filePath && track.filePath) {
-      out[idx] = track
+    } else {
+      const existing = out[idx]
+      const existingScore = trackPreferenceScore(existing)
+      const candidateScore = trackPreferenceScore(track)
+      if (candidateScore > existingScore) {
+        out[idx] = mergePreferredTrack(track, existing)
+      } else {
+        out[idx] = mergePreferredTrack(existing, track)
+      }
     }
   }
   return out

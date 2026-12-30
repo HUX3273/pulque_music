@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from '@shared/types'
-import { analyzeLocalTracks } from '@shared/localCleanup'
+import { analyzeLocalTracks, localTrackQualityGrade } from '@shared/localCleanup'
 
 function local(partial: Partial<Track> & Pick<Track, 'id' | 'name'>): Track {
   return {
@@ -50,7 +50,7 @@ describe('本地音乐体检', () => {
   it('不把不同版本或不同歌手误判为重复', () => {
     const studio = local({ id: 'local:f', name: '晴天', duration: 240_000 })
     const live = local({ id: 'local:g', name: '晴天 (Live)', duration: 300_000, artist: ['周杰伦'] })
-    const cover = local({ id: 'local:h', name: '晴天', artist: ['某翻唱歌手'], duration: 240_000 })
+    const cover = local({ id: 'local:h', name: '晴天', artist: ['某翻唱歌手'], duration: 240_000, filePath: '/Music/晴天-cover.mp3' })
     const report = analyzeLocalTracks([studio, live, cover])
     expect(report.summary.duplicates).toBe(0)
   })
@@ -59,5 +59,50 @@ describe('本地音乐体检', () => {
     const flac = local({ id: 'local:i', name: '以父之名', lossless: true, format: 'FLAC', bitrate: 700_000, size: 30_000_000 })
     const report = analyzeLocalTracks([flac])
     expect(report.items.length).toBe(0)
+  })
+
+  it('统一全角/括号/feat./复制后缀后仍能识别重复，并保留高质量版本', () => {
+    const original = local({ id: 'local:j', name: '晴天（feat. 某人）', bitrate: 128_000, size: 4_000_000 })
+    const copy = local({ id: 'local:k', name: '01. 晴天 (1)', bitrate: 128_000, size: 4_100_000, filePath: '/Music/晴天 (1).mp3' })
+    const remaster = local({ id: 'local:l', name: '晴天 (Remastered)', bitrate: 320_000, size: 9_500_000, filePath: '/Music/晴天 remaster.mp3' })
+    const report = analyzeLocalTracks([original, copy, remaster])
+    expect(report.summary.duplicates).toBe(2)
+    const kept = report.items.find((i) => i.track.id === 'local:l')
+    expect(kept?.suggestedDelete).toBe(false)
+    expect(kept?.reasons.some((r) => r.code === 'duplicate-keep')).toBe(true)
+    expect(report.items.filter((i) => i.suggestedDelete).map((i) => i.track.id).sort()).toEqual(['local:j', 'local:k'])
+  })
+
+  it('同一文件路径被重复扫描会合并为重复项', () => {
+    const a = local({ id: 'local:m', name: '夜曲', filePath: '/Music/夜曲.mp3' })
+    const b = local({ id: 'local:n', name: '夜曲 (副本)', filePath: '/Music/夜曲.mp3', size: 9_000_000 })
+    const report = analyzeLocalTracks([a, b])
+    expect(report.summary.duplicates).toBe(1)
+    expect(report.items.find((i) => i.suggestedDelete)?.reasons.some((r) => /同一音频文件/.test(r.detail))).toBe(true)
+  })
+
+  it('缺失码率时按文件体积估算低码率，时长缺失的小文件只提示不自动勾选', () => {
+    const estimatedLow = local({ id: 'local:o', name: '估算低质', bitrate: undefined, size: 1_500_000, duration: 200_000 })
+    const broken = local({ id: 'local:p', name: '损坏文件', bitrate: undefined, duration: 0, size: 120_000, filePath: '/Music/broken.mp3' })
+    const report = analyzeLocalTracks([estimatedLow, broken])
+    const low = report.items.find((i) => i.track.id === 'local:o')
+    expect(low?.suggestedDelete).toBe(true)
+    expect(low?.reasons.some((r) => r.code === 'low-bitrate' && /估算/.test(r.detail))).toBe(true)
+    const corrupt = report.items.find((i) => i.track.id === 'local:p')
+    expect(corrupt?.reasons.some((r) => r.code === 'corrupt')).toBe(true)
+    expect(corrupt?.suggestedDelete).toBe(false)
+    expect(report.summary.flagged).toBe(1)
+  })
+
+  it('提供健康度评分与质量等级标签', () => {
+    const flac = local({ id: 'local:q', name: '高质量', lossless: true, format: 'FLAC', sampleRate: 96_000, bitrate: 2_500_000, size: 60_000_000, filePath: '/Music/hq.flac' })
+    const low = local({ id: 'local:r', name: '低质量', bitrate: 64_000, size: 2_000_000, filePath: '/Music/low.mp3' })
+    const report = analyzeLocalTracks([flac, low])
+    expect(report.summary.cleanScore).toBeLessThan(100)
+    expect(report.summary.cleanScore).toBeGreaterThanOrEqual(0)
+    expect(report.summary.totalBytes).toBe(62_000_000)
+    expect(localTrackQualityGrade(flac)).toEqual({ label: 'Hi-Res', level: 'hires' })
+    expect(localTrackQualityGrade(low)).toEqual({ label: '64K', level: 'low' })
+    expect(report.items.find((i) => i.track.id === 'local:r')?.qualityGrade).toBe('64K')
   })
 })

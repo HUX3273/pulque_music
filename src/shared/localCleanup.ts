@@ -1,178 +1,431 @@
-import type { Track } from './types'
+import type { Track } from './types';
 
-export type LocalCleanupReasonCode = 'duplicate' | 'duplicate-keep' | 'preview' | 'low-bitrate' | 'small-file' | 'low-sample-rate'
+export type LocalCleanupReasonCode =
+  | 'duplicate'
+  | 'duplicate-keep'
+  | 'preview'
+  | 'low-bitrate'
+  | 'small-file'
+  | 'low-sample-rate'
+  | 'corrupt';
 
 export interface LocalCleanupReason {
-  code: LocalCleanupReasonCode
-  label: string
-  detail: string
+  code: LocalCleanupReasonCode;
+  label: string;
+  detail: string;
 }
 
 export interface LocalCleanupItem {
-  key: string
-  track: Track
-  reasons: LocalCleanupReason[]
-  suggestedDelete: boolean
-  duplicateOf?: string
-  groupSize?: number
-  qualityScore: number
+  key: string;
+  track: Track;
+  reasons: LocalCleanupReason[];
+  suggestedDelete: boolean;
+  duplicateOf?: string;
+  groupSize?: number;
+  qualityScore: number;
+  qualityGrade?: string;
 }
 
 export interface LocalCleanupSummary {
-  scanned: number
-  flagged: number
-  duplicates: number
-  previews: number
-  lowQuality: number
-  reclaimable: number
+  scanned: number;
+  flagged: number;
+  duplicates: number;
+  previews: number;
+  lowQuality: number;
+  reclaimable: number;
+  cleanScore: number;
+  totalBytes: number;
 }
 
 export interface LocalCleanupReport {
-  items: LocalCleanupItem[]
-  summary: LocalCleanupSummary
+  items: LocalCleanupItem[];
+  summary: LocalCleanupSummary;
 }
 
+const LOSSY_FORMATS = /^(MP3|AAC|M4A|OGG|OPUS|WMA|WEBM|AMR|MID|M4B)$/i;
+const LOSSLESS_FORMATS = /^(FLAC|ALAC|WAV|AIFF|AIF|APE|WV|WAVPACK|DSF|DFF|TAK|TTA)$/i;
+const UNKNOWN_ARTISTS = new Set(['未知歌手', '未知艺术家', 'unknown', '<unknown>', 'va', '群星', '未知']);
+
+/** 归一化文本：全角转半角、小写、去常见标点与空白 */
 function norm(input: string): string {
-  return (input || '')
+  return String(input || '')
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～]/g, '')
+    .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～&＆+＋]/g, '');
 }
 
-function artistKey(track: Pick<Track, 'artist'>): string {
-  return (track.artist || [])
-    .map((a) => norm(String(a || '')))
-    .filter((a) => a && a !== '未知歌手' && a !== 'unknown' && a !== '<unknown>')
-    .sort()
-    .join('/')
+/** 歌手名拆分：支持 / & 、 , ; × × feat. 等合作标记 */
+export function splitArtistNames(artists: string[]): string[] {
+  const tokens: string[] = [];
+  for (const raw of artists || []) {
+    const text = String(raw || '')
+      .normalize('NFKC')
+      .replace(/[（(【\[].*?[)）】\]]/g, ' ');
+    const parts = text.split(/\s*(?:\/|&|＆|、|，|,|;|；|×|\+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b|\band\b|与|和)\s*/i);
+    for (const part of parts) {
+      const cleaned = norm(part);
+      if (!cleaned || UNKNOWN_ARTISTS.has(cleaned)) continue;
+      if (!tokens.includes(cleaned)) tokens.push(cleaned);
+    }
+  }
+  return tokens;
 }
 
-function formatSize(bytes?: number): string {
-  const v = Number(bytes || 0)
-  if (v <= 0) return '0 B'
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(0)} KB`
-  return `${(v / 1024 / 1024).toFixed(1)} MB`
+/** 判断两组歌手是否有交集（支持一人包含另一人别名/乐队后缀的情况） */
+export function artistsCompatible(a: string[] | undefined, b: string[] | undefined): boolean {
+  const la = splitArtistNames(a || []);
+  const lb = splitArtistNames(b || []);
+  if (!la.length || !lb.length) return true;
+  return la.some((x) =>
+    lb.some((y) => x === y || (x.length >= 2 && y.length >= 2 && (x.includes(y) || y.includes(x))))
+  );
 }
 
-function formatDuration(ms?: number): string {
-  const total = Math.max(0, Math.round((ms || 0) / 1000))
-  const m = Math.floor(total / 60)
-  const s = total % 60
-  return `${m}:${String(s).padStart(2, '0')}`
+/** 时长容差：短歌 4 秒起，随歌曲长度放宽到最多 12 秒 */
+export function durationWithinTolerance(aMs?: number, bMs?: number): boolean {
+  const a = Number(aMs || 0);
+  const b = Number(bMs || 0);
+  if (!a || !b) return true;
+  const min = Math.min(a, b);
+  const tolerance = Math.max(4000, Math.min(12000, min * 0.05));
+  return Math.abs(a - b) <= tolerance;
+}
+
+const EDITION_RULES: Array<{ tag: string; re: RegExp }> = [
+  { tag: 'live', re: /\blive\b|现场|演唱会|音乐节|unplugged/i },
+  { tag: 'instrumental', re: /伴奏|伴唱|消音|卡拉ok|karaoke|off\s*vocal|纯音乐版|\binstrumental\b/i },
+  { tag: 'remix', re: /remix|混音|\bdj\b|dj版|mashup|电音版/i },
+  { tag: 'acoustic', re: /acoustic|不插电|吉他版|钢琴版|piano\s*版|piano\s*version/i },
+  { tag: 'cover', re: /\bcover\b|翻唱/i },
+  { tag: 'demo', re: /\bdemo\b|小样|试唱/i },
+  { tag: 'spedup', re: /sped\s*up|加速版|变速版/i },
+  { tag: 'slowed', re: /slowed|降速版|慢速版|慢放版/i },
+  { tag: 'rerecord', re: /taylor'?s version|重录|2024版|2023版/i }
+];
+
+export interface TitleInfo {
+  /** 归一化后的核心歌名 */
+  base: string;
+  /** 版本/演绎标记，如 live / remix / instrumental；不同版本不会被误合并 */
+  edition: string;
+  rawBase: string;
+}
+
+/** 从歌名/文件名提取核心歌名与版本标记 */
+export function getTitleInfo(rawName: string): TitleInfo {
+  let text = String(rawName || '').normalize('NFKC').trim();
+  // 去音频扩展名
+  text = text.replace(/\.(?:mp3|flac|m4a|aac|ogg|opus|wav|wma|ape|aiff?|webm|dsf|dff)$/i, '');
+  // 去开头音轨编号：01. / 01 - / 01_
+  text = text.replace(/^\s*\d{1,3}\s*[._\-、)]\s*(?=\S)/, '');
+
+  const editions = new Set<string>();
+  for (const rule of EDITION_RULES) {
+    if (rule.re.test(text)) editions.add(rule.tag);
+  }
+
+  // 去掉复制文件后缀：(1)、(2)、副本、copy、复件
+  text = text.replace(/[（(\[【]\s*(?:\d{1,2}|副本|复件|copy(?:\s*\d+)?)\s*[)）\]】]/gi, ' ');
+  text = text.replace(/\s*[-_—–]\s*(?:副本|复件|copy)(?:\s*\d+)?\s*$/gi, ' ');
+
+  // 去合作艺人标记（feat. / ft. / featuring ...），直到括号/结尾
+  text = text.replace(/\s*(?:\bfeat\.?|\bft\.?|\bfeaturing\b)\s+[^()（）[\]【】]*/gi, ' ');
+
+  // 去版本括号与其余括号内容（版本标记已在上面识别，不会丢失“不同版本”的判断）
+  let base = text.replace(/[（(\[【{][^()（）[\]【】{}]*[)）\]】}]/g, ' ');
+  // 去无括号的尾部版本词
+  base = base
+    .replace(
+      /\b(?:live|remix|acoustic|instrumental|karaoke|demo|cover|sped\s*up|slowed|remaster(?:ed)?|version)\b/gi,
+      ' '
+    )
+    .replace(
+      /(?:现场版?|演唱会版?|伴奏版?|伴唱版?|纯音乐版?|消音版?|混音版?|dj版?|翻唱版?|吉他版?|钢琴版?|不插电版?|加速版?|降速版?|慢速版?|慢放版?|重制版?|重录版?|试听版?|片段版?|铃声版?|高潮版?)/g,
+      ' '
+    );
+  base = base.replace(/[\s\-_—–·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～&＆+＋]/g, '');
+
+  const rawBase = base || norm(text);
+  return { base: rawBase, edition: [...editions].sort().join('+'), rawBase };
+}
+
+/** 两个歌名是否属于同一首歌（同版本、同核心歌名） */
+export function titlesCompatible(a: string, b: string): boolean {
+  const ia = getTitleInfo(a);
+  const ib = getTitleInfo(b);
+  if (!ia.base || !ib.base) return false;
+  if (ia.base !== ib.base) return false;
+  // 版本标记必须一致：现场版/伴奏/Remix 等不会被误当原版
+  return ia.edition === ib.edition;
+}
+
+export function shouldUseLossless(track: Track): boolean {
+  const fmt = String(track.format || '').toUpperCase();
+  return Boolean(track.lossless || LOSSLESS_FORMATS.test(fmt));
+}
+
+/** 估算有效码率（bps）：优先元数据，其次由文件大小/时长推算 */
+export function effectiveBitrate(track: Track): number {
+  if (shouldUseLossless(track)) return Math.max(Number(track.bitrate || 0), 1411200);
+  const bitrate = Number(track.bitrate || 0);
+  if (bitrate > 0) return bitrate;
+  const size = Number(track.size || 0);
+  const duration = Number(track.duration || 0);
+  if (size > 0 && duration > 1000) return Math.max(0, (size * 8) / (duration / 1000));
+  return 0;
+}
+
+export function isLossyFormat(track: Track): boolean {
+  if (shouldUseLossless(track)) return false;
+  const fmt = String(track.format || '').toUpperCase();
+  if (!fmt) return !track.lossless;
+  return LOSSY_FORMATS.test(fmt) || !LOSSLESS_FORMATS.test(fmt);
 }
 
 export function localTrackQualityScore(track: Track): number {
-  let score = 0
-  if (track.lossless) score += 10000
-  if (track.bitrate && track.bitrate > 0) score += Math.min(5000, (track.bitrate / 1000) * 20)
-  if (track.sampleRate && track.sampleRate > 0) score += Math.min(2000, (track.sampleRate / 1000) * 2)
-  if (track.size && track.size > 0) score += Math.min(300, track.size / 1024 / 1024)
-  if (track.metaVerified) score += 50
-  return score
+  let score = 0;
+  const lossless = shouldUseLossless(track);
+  const bitrate = effectiveBitrate(track);
+  const sampleRate = Number(track.sampleRate || 0);
+
+  if (lossless) {
+    score += 40000;
+    // Hi-Res 采样率加成
+    if (sampleRate > 48000) score += Math.min(6000, ((sampleRate - 48000) / 1000) * 240);
+    else if (sampleRate > 0) score += (sampleRate / 44100) * 800;
+    // 无损格式优先级：FLAC/ALAC/WAV 等稍微区分
+    const fmt = String(track.format || '').toUpperCase();
+    if (fmt === 'FLAC' || fmt === 'ALAC' || fmt === 'WAV' || fmt === 'AIFF' || fmt === 'APE') score += 600;
+  } else {
+    score += Math.min(20000, (bitrate / 1000) * 80);
+    if (sampleRate > 0) score += Math.min(1600, (sampleRate / 44100) * 600);
+  }
+  if (track.size && track.size > 0) score += Math.min(400, (track.size / 1024 / 1024) * 2);
+  if (track.metaVerified) score += 80;
+  if (track.pic) score += 30;
+  // 完整歌曲相对片段略优先
+  if (track.duration && track.duration > 70000) score += 40;
+  return score;
+}
+
+export interface QualityGrade {
+  label: string;
+  level: 'hires' | 'lossless' | 'high' | 'standard' | 'low';
+}
+
+export function localTrackQualityGrade(track: Track): QualityGrade {
+  const lossless = shouldUseLossless(track);
+  const sampleRate = Number(track.sampleRate || 0);
+  const bitrate = effectiveBitrate(track);
+  if (lossless) {
+    if (sampleRate > 48000) return { label: 'Hi-Res', level: 'hires' };
+    return { label: track.format ? String(track.format).toUpperCase() : '无损', level: 'lossless' };
+  }
+  if (bitrate >= 256000) return { label: `${Math.round(bitrate / 1000)}K`, level: 'high' };
+  if (bitrate >= 128000) return { label: `${Math.round(bitrate / 1000)}K`, level: 'standard' };
+  if (bitrate > 0) return { label: `${Math.round(bitrate / 1000)}K`, level: 'low' };
+  return { label: String(track.format || '音频').toUpperCase(), level: 'standard' };
 }
 
 function qualityLabel(track: Track): string {
-  if (track.lossless) return `${track.format || '无损'} 无损`
-  if (track.bitrate && track.bitrate > 0) return `${track.format || '音频'} ${Math.round(track.bitrate / 1000)} kbps`
-  return track.format || '音频'
+  const grade = localTrackQualityGrade(track);
+  if (grade.level === 'hires') {
+    return `${grade.label} 超清母带${track.sampleRate ? `（${Math.round(track.sampleRate / 100) / 10} kHz）` : ''}`;
+  }
+  if (grade.level === 'lossless') return `${grade.label} 无损`;
+  const bitrate = effectiveBitrate(track);
+  if (bitrate > 0) return `${track.format || '音频'} ${Math.round(bitrate / 1000)} kbps`;
+  return track.format || '音频';
 }
 
-function durationCompatible(a: Track, b: Track): boolean {
-  if (!a.duration || !b.duration) return true
-  return Math.abs(a.duration - b.duration) <= 20_000
+function formatSize(bytes?: number): string {
+  const v = Number(bytes || 0);
+  if (v <= 0) return '0 B';
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(0)} KB`;
+  return `${(v / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function duplicateGroupKey(track: Track): string {
-  const name = norm(track.name)
-  if (!name) return ''
-  return `${name}|${artistKey(track)}`
+function formatDuration(ms?: number): string {
+  const total = Math.max(0, Math.round((ms || 0) / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-const TRIAL_PATTERN = /试听|片段|preview|sample|trial|铃声|ringtone|剪辑|高潮版|30秒|60秒/i
+const TRIAL_PATTERN =
+  /试听|片段|预览|preview|sample|trial|铃声|ringtone|剪辑|高潮版|试听版|广告|snippet|teaser|\b30s\b|\b60s\b/i;
+
+/** 规范化本地文件路径，便于发现重复扫描的同一文件 */
+function pathKey(track: Track): string {
+  return String(track.filePath || '').trim().replace(/\\/g, '/').toLowerCase();
+}
+
+function fileNameKey(track: Track): string {
+  return String(track.fileName || '').trim().toLowerCase();
+}
+
+function samePhysicalFile(a: Track, b: Track): boolean {
+  const pa = pathKey(a);
+  const pb = pathKey(b);
+  if (pa && pb && pa === pb) return true;
+  const fa = fileNameKey(a);
+  const fb = fileNameKey(b);
+  if (fa && fb && fa === fb) {
+    // 同名文件需时长或体积接近，避免不同文件夹里同名但不同的歌被误判
+    const durationOk = durationWithinTolerance(a.duration, b.duration);
+    const sizeOk = Boolean(a.size && b.size && a.size === b.size);
+    if (durationOk && (sizeOk || (a.duration && b.duration))) return true;
+  }
+  return false;
+}
+
+/** 本地曲目是否重复：同文件，或同歌名（同版本）+ 兼容歌手 + 兼容时长 */
+export function areLocalTracksDuplicate(a: Track, b: Track): boolean {
+  if (!a || !b) return false;
+  if (samePhysicalFile(a, b)) return true;
+  if (!titlesCompatible(a.name, b.name)) return false;
+  if (!artistsCompatible(a.artist, b.artist)) return false;
+  if (!durationWithinTolerance(a.duration, b.duration)) return false;
+  // 双方都有专辑且完全不同的专辑名，降低误合并可能（同名不同曲）
+  const aa = norm(a.album || '');
+  const ba = norm(b.album || '');
+  if (aa && ba && aa !== ba) {
+    // 同名同歌手但专辑不同：可能是单曲版 vs 专辑版，仍可能是重复；但若时长差异明显则不算
+    if (a.duration && b.duration && Math.abs(a.duration - b.duration) > 4000) return false;
+  }
+  return true;
+}
+
+function addReason(
+  reasonsMap: Map<string, LocalCleanupReason[]>,
+  suggested: Map<string, boolean>,
+  key: string,
+  reason: LocalCleanupReason,
+  suggestDelete: boolean
+): void {
+  const list = reasonsMap.get(key) || [];
+  if (!list.some((r) => r.code === reason.code && r.detail === reason.detail)) list.push(reason);
+  reasonsMap.set(key, list);
+  if (suggestDelete) suggested.set(key, true);
+  else if (!suggested.has(key)) suggested.set(key, false);
+}
+
+function compareQuality(a: Track, b: Track): number {
+  const scoreDiff = localTrackQualityScore(b) - localTrackQualityScore(a);
+  if (scoreDiff !== 0) return scoreDiff;
+  const bitrateDiff = effectiveBitrate(b) - effectiveBitrate(a);
+  if (bitrateDiff !== 0) return bitrateDiff;
+  const sizeDiff = (b.size || 0) - (a.size || 0);
+  if (sizeDiff !== 0) return sizeDiff;
+  return (b.metaVerified ? 1 : 0) - (a.metaVerified ? 1 : 0);
+}
 
 export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
-  const locals = (tracks || []).filter((t) => t && t.source === 'local')
-  const reasonsMap = new Map<string, LocalCleanupReason[]>()
-  const suggested = new Map<string, boolean>()
-  const duplicateOf = new Map<string, string>()
-  const groupSizeMap = new Map<string, number>()
-  const scores = new Map<string, number>()
+  const locals = (tracks || []).filter((t) => t && t.source === 'local');
+  const reasonsMap = new Map<string, LocalCleanupReason[]>();
+  const suggested = new Map<string, boolean>();
+  const duplicateOf = new Map<string, string>();
+  const groupSizeMap = new Map<string, number>();
+  const scores = new Map<string, number>();
 
-  const keyOf = (t: Track) => `${t.source}:${t.id}`
-  const addReason = (key: string, reason: LocalCleanupReason, suggestDelete: boolean) => {
-    const list = reasonsMap.get(key) || []
-    if (!list.some((r) => r.code === reason.code && r.detail === reason.detail)) list.push(reason)
-    reasonsMap.set(key, list)
-    if (suggestDelete) suggested.set(key, true)
-    else if (!suggested.has(key)) suggested.set(key, false)
+  const keyOf = (t: Track) => `${t.source}:${t.id}`;
+  for (const t of locals) scores.set(keyOf(t), localTrackQualityScore(t));
+
+  // 重复聚类：按核心歌名 + 版本分桶，桶内再用歌手/时长/文件路径做兼容性聚类
+  interface Cluster {
+    members: Track[];
   }
+  const clusters: Cluster[] = [];
+  const buckets = new Map<string, number[]>();
+  const pathToCluster = new Map<string, number>();
 
-  for (const t of locals) scores.set(keyOf(t), localTrackQualityScore(t))
-
-  // Duplicate clusters by normalized title + artist (compatible durations only)
-  const groups = new Map<string, Track[]>()
-  for (const t of locals) {
-    const key = duplicateGroupKey(t)
-    if (!key) continue
-    const list = groups.get(key)
-    if (list) list.push(t)
-    else groups.set(key, [t])
-  }
-  for (const group of groups.values()) {
-    if (group.length < 2) continue
-    const clusters: Track[][] = []
-    for (const t of group) {
-      const cluster = clusters.find((c) => c.every((x) => durationCompatible(x, t)))
-      if (cluster) cluster.push(t)
-      else clusters.push([t])
-    }
-    for (const cluster of clusters) {
-      if (cluster.length < 2) continue
-      const sorted = [...cluster].sort((a, b) => {
-        const diff = (scores.get(keyOf(b)) || 0) - (scores.get(keyOf(a)) || 0)
-        if (diff !== 0) return diff
-        return (b.size || 0) - (a.size || 0)
-      })
-      const keep = sorted[0]
-      const keepKey = keyOf(keep)
-      groupSizeMap.set(keepKey, cluster.length)
-      addReason(
-        keepKey,
-        {
-          code: 'duplicate-keep',
-          label: '重复组 · 建议保留',
-          detail: `同组共 ${cluster.length} 个文件，音质最佳（${qualityLabel(keep)}）`
-        },
-        false
-      )
-      for (const other of sorted.slice(1)) {
-        const otherKey = keyOf(other)
-        groupSizeMap.set(otherKey, cluster.length)
-        duplicateOf.set(otherKey, keep.name)
-        addReason(
-          otherKey,
-          {
-            code: 'duplicate',
-            label: '重复文件',
-            detail: `与「${keep.name}」重复（同歌名/歌手），建议保留 ${qualityLabel(keep)} 版本`
-          },
-          true
-        )
+  for (const track of locals) {
+    const info = getTitleInfo(track.name);
+    const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
+    let clusterIndex = -1;
+    const pKey = pathKey(track);
+    if (pKey && pathToCluster.has(pKey)) clusterIndex = pathToCluster.get(pKey) as number;
+    if (clusterIndex < 0 && bucketKey) {
+      const candidates = buckets.get(bucketKey) || [];
+      for (const ci of candidates) {
+        if (clusters[ci].members.some((member) => areLocalTracksDuplicate(member, track))) {
+          clusterIndex = ci;
+          break;
+        }
       }
     }
+    if (clusterIndex < 0) {
+      clusters.push({ members: [track] });
+      clusterIndex = clusters.length - 1;
+      if (bucketKey) {
+        const list = buckets.get(bucketKey);
+        if (list) list.push(clusterIndex);
+        else buckets.set(bucketKey, [clusterIndex]);
+      }
+    } else {
+      clusters[clusterIndex].members.push(track);
+    }
+    if (pKey) pathToCluster.set(pKey, clusterIndex);
   }
 
-  // Preview / low-quality heuristics for every local track
-  for (const t of locals) {
-    const key = keyOf(t)
-    const nameText = `${t.name || ''} ${t.fileName || ''} ${t.album || ''}`
-    const hasTrialKeyword = TRIAL_PATTERN.test(nameText)
-    const shortDuration = Boolean(t.duration && t.duration > 0 && t.duration <= 65_000)
-    const isPreview = hasTrialKeyword || shortDuration
-    if (isPreview) {
-      const parts: string[] = []
-      if (shortDuration) parts.push(`时长仅 ${formatDuration(t.duration)}`)
-      if (hasTrialKeyword) parts.push('标题/文件名含试听、片段或铃声特征')
+  for (const cluster of clusters) {
+    const members = cluster.members;
+    if (members.length < 2) continue;
+    const sorted = [...members].sort(compareQuality);
+    const keep = sorted[0];
+    const keepKey = keyOf(keep);
+    const totalSize = members.reduce((sum, t) => sum + (t.size || 0), 0);
+    groupSizeMap.set(keepKey, members.length);
+    addReason(
+      reasonsMap,
+      suggested,
+      keepKey,
+      {
+        code: 'duplicate-keep',
+        label: '重复组 · 建议保留',
+        detail: `同组共 ${members.length} 个文件（共 ${formatSize(totalSize)}），此版本音质最佳（${qualityLabel(keep)}）`
+      },
+      false
+    );
+    for (const other of sorted.slice(1)) {
+      const otherKey = keyOf(other);
+      const sameFile = samePhysicalFile(keep, other);
+      groupSizeMap.set(otherKey, members.length);
+      duplicateOf.set(otherKey, keep.name);
+      const sizeNote = other.size ? `，可释放 ${formatSize(other.size)}` : '';
       addReason(
+        reasonsMap,
+        suggested,
+        otherKey,
+        {
+          code: 'duplicate',
+          label: sameFile ? '重复文件（同一文件）' : '重复文件',
+          detail: sameFile
+            ? `与「${keep.name}」指向同一音频文件${sizeNote}`
+            : `与「${keep.name}」同歌名同版本/歌手，保留 ${qualityLabel(keep)} 版本（${formatSize(keep.size)}）${sizeNote}`
+        },
+        true
+      );
+    }
+  }
+
+  // 试听片段 / 低质 / 损坏检测
+  for (const t of locals) {
+    const key = keyOf(t);
+    const nameText = `${t.name || ''} ${t.fileName || ''} ${t.album || ''}`;
+    const hasTrialKeyword = TRIAL_PATTERN.test(nameText);
+    const duration = Number(t.duration || 0);
+    const shortDuration = duration > 0 && duration <= 65_000;
+    const ultraShort = duration > 0 && duration <= 15_000;
+    const isPreview = hasTrialKeyword || shortDuration;
+    if (isPreview) {
+      const parts: string[] = [];
+      if (ultraShort) parts.push(`时长仅 ${formatDuration(duration)}，极短`);
+      else if (shortDuration) parts.push(`时长仅 ${formatDuration(duration)}`);
+      if (hasTrialKeyword) parts.push('标题/文件名含试听、片段或铃声特征');
+      addReason(
+        reasonsMap,
+        suggested,
         key,
         {
           code: 'preview',
@@ -180,48 +433,75 @@ export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
           detail: `${parts.join('，')}，可能不是完整歌曲`
         },
         true
-      )
+      );
     }
-    if (!t.lossless && t.bitrate && t.bitrate > 0 && t.bitrate < 128_000) {
+
+    // 无法读取时长且文件异常小：疑似损坏或未扫描完整（仅提示，不建议一键删除）
+    if ((!duration || duration <= 0) && t.size && t.size > 0 && t.size < 200_000) {
       addReason(
+        reasonsMap,
+        suggested,
         key,
         {
-          code: 'low-bitrate',
-          label: '低码率',
-          detail: `${Math.round(t.bitrate / 1000)} kbps，低于 128 kbps 标准音质`
+          code: 'corrupt',
+          label: '疑似损坏/不完整',
+          detail: `无法读取时长且仅 ${formatSize(t.size)}，建议试听后手动处理`
         },
-        true
-      )
+        false
+      );
     }
-    if (!t.lossless && t.sampleRate && t.sampleRate > 0 && t.sampleRate < 32_000) {
-      addReason(
-        key,
-        {
-          code: 'low-sample-rate',
-          label: '低采样率',
-          detail: `${Math.round(t.sampleRate / 100) / 10} kHz，低于 32 kHz`
-        },
-        true
-      )
-    }
-    if (!isPreview && !t.lossless && t.size && t.size > 0 && t.size < 1_200_000) {
-      addReason(
-        key,
-        {
-          code: 'small-file',
-          label: '文件体积偏小',
-          detail: `仅 ${formatSize(t.size)}，可能是低音质或短片段`
-        },
-        true
-      )
+
+    if (isLossyFormat(t)) {
+      const bitrate = effectiveBitrate(t);
+      const estimated = !(Number(t.bitrate || 0) > 0);
+      if (bitrate > 0 && bitrate < 128_000) {
+        addReason(
+          reasonsMap,
+          suggested,
+          key,
+          {
+            code: 'low-bitrate',
+            label: bitrate < 64_000 ? '极低码率' : '低码率',
+            detail: `${estimated ? '约 ' : ''}${Math.round(bitrate / 1000)} kbps${estimated ? '（按文件体积估算）' : ''}，低于 128 kbps 标准音质`
+          },
+          true
+        );
+      }
+      const sampleRate = Number(t.sampleRate || 0);
+      if (sampleRate > 0 && sampleRate < 32_000) {
+        addReason(
+          reasonsMap,
+          suggested,
+          key,
+          {
+            code: 'low-sample-rate',
+            label: '低采样率',
+            detail: `${Math.round(sampleRate / 100) / 10} kHz，低于 32 kHz，高频细节损失明显`
+          },
+          true
+        );
+      }
+      if (!isPreview && duration > 0 && t.size && t.size > 0 && t.size < 1_200_000) {
+        addReason(
+          reasonsMap,
+          suggested,
+          key,
+          {
+            code: 'small-file',
+            label: '文件体积偏小',
+            detail: `仅 ${formatSize(t.size)}，可能是低音质或短片段`
+          },
+          true
+        );
+      }
     }
   }
 
-  const items: LocalCleanupItem[] = []
+  const items: LocalCleanupItem[] = [];
   for (const t of locals) {
-    const key = keyOf(t)
-    const reasons = reasonsMap.get(key)
-    if (!reasons || !reasons.length) continue
+    const key = keyOf(t);
+    const reasons = reasonsMap.get(key);
+    if (!reasons || !reasons.length) continue;
     items.push({
       key,
       track: t,
@@ -229,26 +509,49 @@ export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
       suggestedDelete: Boolean(suggested.get(key)),
       duplicateOf: duplicateOf.get(key),
       groupSize: groupSizeMap.get(key),
-      qualityScore: scores.get(key) || 0
-    })
+      qualityScore: scores.get(key) || 0,
+      qualityGrade: localTrackQualityGrade(t).label
+    });
   }
 
-  items.sort((a, b) => {
-    if (a.suggestedDelete !== b.suggestedDelete) return a.suggestedDelete ? -1 : 1
-    const sizeDiff = (b.track.size || 0) - (a.track.size || 0)
-    if (sizeDiff !== 0) return sizeDiff
-    return (a.track.name || '').localeCompare(b.track.name || '', 'zh-CN')
-  })
+  const severity = (item: LocalCleanupItem): number => {
+    const codes = item.reasons.map((r) => r.code);
+    if (codes.includes('preview') || codes.includes('corrupt')) return 0;
+    if (codes.includes('duplicate')) return 1;
+    if (codes.includes('low-bitrate') || codes.includes('low-sample-rate')) return 2;
+    return 3;
+  };
 
-  const deleteItems = items.filter((i) => i.suggestedDelete)
+  items.sort((a, b) => {
+    if (a.suggestedDelete !== b.suggestedDelete) return a.suggestedDelete ? -1 : 1;
+    const sev = severity(a) - severity(b);
+    if (sev !== 0) return sev;
+    const sizeDiff = (b.track.size || 0) - (a.track.size || 0);
+    if (sizeDiff !== 0) return sizeDiff;
+    return (a.track.name || '').localeCompare(b.track.name || '', 'zh-CN');
+  });
+
+  const deleteItems = items.filter((i) => i.suggestedDelete);
+  const totalBytes = locals.reduce((sum, t) => sum + (t.size || 0), 0);
+  const reclaimable = deleteItems.reduce((sum, i) => sum + (i.track.size || 0), 0);
+  const wastePenalty = totalBytes > 0 ? (reclaimable / totalBytes) * 60 : 0;
+  const flaggedPenalty = locals.length > 0 ? Math.min(30, (deleteItems.length / locals.length) * 30) : 0;
+  const cleanScore = locals.length
+    ? Math.max(0, Math.min(100, Math.round(100 - wastePenalty - flaggedPenalty)))
+    : 100;
+
   const summary: LocalCleanupSummary = {
     scanned: locals.length,
     flagged: deleteItems.length,
     duplicates: deleteItems.filter((i) => i.reasons.some((r) => r.code === 'duplicate')).length,
     previews: items.filter((i) => i.reasons.some((r) => r.code === 'preview')).length,
-    lowQuality: deleteItems.filter((i) => i.reasons.some((r) => r.code === 'low-bitrate' || r.code === 'small-file' || r.code === 'low-sample-rate')).length,
-    reclaimable: deleteItems.reduce((sum, i) => sum + (i.track.size || 0), 0)
-  }
+    lowQuality: deleteItems.filter((i) =>
+      i.reasons.some((r) => r.code === 'low-bitrate' || r.code === 'small-file' || r.code === 'low-sample-rate')
+    ).length,
+    reclaimable,
+    cleanScore,
+    totalBytes
+  };
 
-  return { items, summary }
+  return { items, summary };
 }

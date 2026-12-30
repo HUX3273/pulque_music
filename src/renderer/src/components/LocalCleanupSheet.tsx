@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, Check, FileAudio, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
-import { analyzeLocalTracks, type LocalCleanupItem } from '@shared/localCleanup'
+import {
+  analyzeLocalTracks,
+  localTrackQualityGrade,
+  type LocalCleanupItem,
+  type LocalCleanupReport
+} from '@shared/localCleanup'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
@@ -14,27 +19,88 @@ interface LocalCleanupSheetProps {
   onClose: () => void
 }
 
+type CleanupFilter = 'all' | 'duplicate' | 'preview' | 'low' | 'keep'
+
+const EMPTY_REPORT: LocalCleanupReport = {
+  items: [],
+  summary: {
+    scanned: 0,
+    flagged: 0,
+    duplicates: 0,
+    previews: 0,
+    lowQuality: 0,
+    reclaimable: 0,
+    cleanScore: 100,
+    totalBytes: 0
+  }
+}
+
+const FILTER_LABELS: Record<CleanupFilter, string> = {
+  all: '全部',
+  duplicate: '重复',
+  preview: '片段',
+  low: '低质',
+  keep: '保留'
+}
+
+function itemMatchesFilter(item: LocalCleanupItem, filter: CleanupFilter): boolean {
+  const codes = new Set(item.reasons.map((r) => r.code))
+  if (filter === 'all') return true
+  if (filter === 'duplicate') return codes.has('duplicate') || codes.has('duplicate-keep')
+  if (filter === 'preview') return codes.has('preview') || codes.has('corrupt')
+  if (filter === 'low') return codes.has('low-bitrate') || codes.has('small-file') || codes.has('low-sample-rate')
+  return !item.suggestedDelete
+}
+
 export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   const localTracks = useLibraryStore((s) => s.localTracks)
   const removeLocalTrack = useLibraryStore((s) => s.removeLocalTrack)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [deleting, setDeleting] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [filter, setFilter] = useState<CleanupFilter>('all')
+  const [rescanTick, setRescanTick] = useState(0)
 
-  const report = useMemo(() => (open ? analyzeLocalTracks(localTracks) : { items: [], summary: { scanned: 0, flagged: 0, duplicates: 0, previews: 0, lowQuality: 0, reclaimable: 0 } }), [localTracks, open])
+  const report = useMemo<LocalCleanupReport>(
+    () => (open ? analyzeLocalTracks(localTracks) : EMPTY_REPORT),
+    [localTracks, open, rescanTick]
+  )
+
+  const counts = useMemo(() => {
+    const result: Record<CleanupFilter, number> = { all: 0, duplicate: 0, preview: 0, low: 0, keep: 0 }
+    for (const item of report.items) {
+      result.all++
+      for (const key of Object.keys(result) as CleanupFilter[]) {
+        if (key !== 'all' && itemMatchesFilter(item, key)) result[key]++
+      }
+    }
+    return result
+  }, [report])
 
   useEffect(() => {
     if (!open) return
     setSelected(new Set(report.items.filter((i) => i.suggestedDelete && i.track.filePath).map((i) => i.key)))
+    setConfirming(false)
+    setFilter('all')
   }, [open, report])
+
+  useEffect(() => {
+    if (!confirming) return
+    const timer = window.setTimeout(() => setConfirming(false), 6000)
+    return () => window.clearTimeout(timer)
+  }, [confirming])
 
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deleting) onClose()
+      if (e.key === 'Escape' && !deleting) {
+        if (confirming) setConfirming(false)
+        else onClose()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, deleting, onClose])
+  }, [open, deleting, confirming, onClose])
 
   if (!open) return null
 
@@ -42,8 +108,11 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   const selectedItems = selectableItems.filter((i) => selected.has(i.key))
   const selectedBytes = selectedItems.reduce((sum, i) => sum + (i.track.size || 0), 0)
 
+  const visibleItems = report.items.filter((item) => itemMatchesFilter(item, filter))
+
   const toggle = (item: LocalCleanupItem) => {
     if (!item.track.filePath) return
+    setConfirming(false)
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(item.key)) next.delete(item.key)
@@ -53,21 +122,30 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   }
 
   const selectSuggested = () => {
+    setConfirming(false)
     setSelected(new Set(report.items.filter((i) => i.suggestedDelete && i.track.filePath).map((i) => i.key)))
   }
 
-  const deleteSelected = async () => {
+  const selectVisible = () => {
+    setConfirming(false)
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const item of visibleItems) {
+        if (item.track.filePath && item.suggestedDelete) next.add(item.key)
+      }
+      return next
+    })
+  }
+
+  const executeDelete = async () => {
     if (deleting) return
     const targets = report.items.filter((i) => selected.has(i.key) && i.track.filePath)
     if (!targets.length) {
       toast.info('请先勾选要删除的文件')
       return
     }
-    const ok = window.confirm(
-      `确定永久删除选中的 ${targets.length} 个本地音频文件吗？\n文件将从磁盘删除，无法恢复；同时会从收藏、歌单、历史与下载记录中移除。`
-    )
-    if (!ok) return
     setDeleting(true)
+    setConfirming(false)
     try {
       const paths = targets.map((i) => i.track.filePath).filter(Boolean) as string[]
       const res = await window.pulque.local.deleteFiles(paths)
@@ -107,7 +185,20 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
     }
   }
 
+  const handleDeleteClick = () => {
+    if (!selectedItems.length) {
+      toast.info('请先勾选要删除的文件')
+      return
+    }
+    if (!confirming) {
+      setConfirming(true)
+      return
+    }
+    void executeDelete()
+  }
+
   const { summary } = report
+  const scoreTone = summary.cleanScore >= 90 ? 'great' : summary.cleanScore >= 70 ? 'good' : 'warn'
 
   return createPortal(
     <div
@@ -121,33 +212,53 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
         <div className="local-cleanup-head">
           <div className="local-cleanup-head-text">
             <h3>本地音乐体检</h3>
-            <p>扫描试听片段、低码率/小文件与重复歌曲，确认后手动勾选清理</p>
+            <p>同文件/同版本查重、试听片段、低码率/小体积与损坏文件，确认后手动勾选清理</p>
           </div>
           <button type="button" className="local-cleanup-close" onClick={onClose} disabled={deleting} aria-label="关闭">
             <X size={18} />
           </button>
         </div>
 
-        <div className="local-cleanup-summary">
-          <div className="local-cleanup-stat">
-            <strong>{summary.scanned}</strong>
-            <span>已扫描</span>
+        <div className="local-cleanup-hero">
+          <div className={`local-cleanup-score ${scoreTone}`} aria-label={`曲库健康度 ${summary.cleanScore}`}>
+            <div
+              className="local-cleanup-score-ring"
+              style={{ background: `conic-gradient(currentColor ${summary.cleanScore * 3.6}deg, rgba(255, 255, 255, 0.1) 0deg)` }}
+            >
+              <div className="local-cleanup-score-inner">
+                <strong>{summary.cleanScore}</strong>
+                <span>健康度</span>
+              </div>
+            </div>
+            <p>
+              {summary.flagged
+                ? `发现 ${summary.flagged} 个建议清理文件，共可释放 ${formatBytes(summary.reclaimable)}`
+                : summary.scanned
+                  ? '曲库音质状态良好，没有需要清理的文件'
+                  : '还没有扫描到本地歌曲'}
+            </p>
           </div>
-          <div className="local-cleanup-stat warn">
-            <strong>{summary.duplicates}</strong>
-            <span>重复文件</span>
-          </div>
-          <div className="local-cleanup-stat warn">
-            <strong>{summary.previews}</strong>
-            <span>试听/片段</span>
-          </div>
-          <div className="local-cleanup-stat warn">
-            <strong>{summary.lowQuality}</strong>
-            <span>低质文件</span>
-          </div>
-          <div className="local-cleanup-stat good">
-            <strong>{formatBytes(summary.reclaimable)}</strong>
-            <span>可释放</span>
+          <div className="local-cleanup-summary">
+            <div className="local-cleanup-stat">
+              <strong>{summary.scanned}</strong>
+              <span>已扫描</span>
+            </div>
+            <div className="local-cleanup-stat warn">
+              <strong>{summary.duplicates}</strong>
+              <span>重复文件</span>
+            </div>
+            <div className="local-cleanup-stat warn">
+              <strong>{summary.previews}</strong>
+              <span>试听/片段</span>
+            </div>
+            <div className="local-cleanup-stat warn">
+              <strong>{summary.lowQuality}</strong>
+              <span>低质文件</span>
+            </div>
+            <div className="local-cleanup-stat good">
+              <strong>{formatBytes(summary.reclaimable)}</strong>
+              <span>可释放</span>
+            </div>
           </div>
         </div>
 
@@ -160,73 +271,125 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
           </div>
         ) : (
           <>
+            <div className="local-cleanup-filters" role="tablist" aria-label="清理分类">
+              {(Object.keys(FILTER_LABELS) as CleanupFilter[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === key}
+                  className={`local-cleanup-filter${filter === key ? ' active' : ''}`}
+                  onClick={() => {
+                    setConfirming(false)
+                    setFilter(key)
+                  }}
+                >
+                  {FILTER_LABELS[key]}
+                  <em>{counts[key]}</em>
+                </button>
+              ))}
+            </div>
+
             <div className="local-cleanup-toolbar">
-              <span>发现 {report.items.length} 项需要留意，其中 {summary.flagged} 项建议清理</span>
+              <span>{filter === 'all' ? `发现 ${report.items.length} 项需要留意，其中 ${summary.flagged} 项建议清理` : `${FILTER_LABELS[filter]}分类下 ${visibleItems.length} 项`}</span>
               <div>
                 <button type="button" onClick={selectSuggested} disabled={deleting}>勾选建议项</button>
-                <button type="button" onClick={() => setSelected(new Set())} disabled={deleting}>清空</button>
+                <button type="button" onClick={selectVisible} disabled={deleting || filter === 'keep'}>勾选本类</button>
+                <button type="button" onClick={() => { setConfirming(false); setSelected(new Set()) }} disabled={deleting}>清空</button>
               </div>
             </div>
-            <div className="local-cleanup-list">
-              {report.items.map((item) => {
-                const track = item.track
-                const checked = selected.has(item.key)
-                const selectable = Boolean(track.filePath)
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`local-cleanup-item${checked ? ' selected' : ''}${item.suggestedDelete ? ' suggested' : ' keep'}`}
-                    onClick={() => toggle(item)}
-                    disabled={!selectable}
-                  >
-                    <span className={`local-cleanup-check${checked ? ' on' : ''}`}>{checked ? <Check size={13} /> : null}</span>
-                    <span className="local-cleanup-cover">
-                      <FileAudio size={20} />
-                    </span>
-                    <span className="local-cleanup-info">
-                      <span className="local-cleanup-title">
-                        <strong>{track.name}</strong>
-                        <em className={item.suggestedDelete ? 'delete' : 'keep'}>
-                          {item.suggestedDelete ? <><AlertTriangle size={11} />建议清理</> : <><Sparkles size={11} />建议保留</>}
-                        </em>
+
+            {visibleItems.length === 0 ? (
+              <div className="local-cleanup-empty compact">
+                <Sparkles size={26} />
+                <strong>这个分类很干净</strong>
+                <span>切换到其他分类看看</span>
+                <button type="button" className="local-cleanup-btn" onClick={() => setFilter('all')}>查看全部</button>
+              </div>
+            ) : (
+              <div className="local-cleanup-list">
+                {visibleItems.map((item) => {
+                  const track = item.track
+                  const checked = selected.has(item.key)
+                  const selectable = Boolean(track.filePath)
+                  const grade = localTrackQualityGrade(track)
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={`local-cleanup-item${checked ? ' selected' : ''}${item.suggestedDelete ? ' suggested' : ' keep'}`}
+                      onClick={() => toggle(item)}
+                      disabled={!selectable}
+                    >
+                      <span className={`local-cleanup-check${checked ? ' on' : ''}`}>{checked ? <Check size={13} /> : null}</span>
+                      <span className="local-cleanup-cover">
+                        <FileAudio size={20} />
                       </span>
-                      <span className="local-cleanup-meta">
-                        {(track.artist || []).join(' / ') || '未知歌手'}
-                        {track.format ? ` · ${track.format}` : ''}
-                        {track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}
-                        {track.duration ? ` · ${formatDuration(track.duration)}` : ''}
-                        {track.size ? ` · ${formatBytes(track.size)}` : ''}
+                      <span className="local-cleanup-info">
+                        <span className="local-cleanup-title">
+                          <strong>{track.name}</strong>
+                          <span className={`local-cleanup-grade ${grade.level}`}>{grade.label}</span>
+                          <em className={item.suggestedDelete ? 'delete' : 'keep'}>
+                            {item.suggestedDelete ? <><AlertTriangle size={11} />建议清理</> : <><Sparkles size={11} />建议保留</>}
+                          </em>
+                        </span>
+                        <span className="local-cleanup-meta">
+                          {(track.artist || []).join(' / ') || '未知歌手'}
+                          {track.format ? ` · ${track.format}` : ''}
+                          {track.bitrate ? ` · ${Math.round(track.bitrate / 1000)} kbps` : ''}
+                          {track.duration ? ` · ${formatDuration(track.duration)}` : ''}
+                          {track.size ? ` · ${formatBytes(track.size)}` : ''}
+                        </span>
+                        <span className="local-cleanup-reasons">
+                          {item.reasons.map((r, idx) => (
+                            <span key={`${r.code}-${idx}`} className={`local-cleanup-reason ${r.code}`}>
+                              <b>{r.label}</b>
+                              {r.detail}
+                            </span>
+                          ))}
+                        </span>
+                        {track.fileName ? <span className="local-cleanup-file">{track.fileName}</span> : null}
                       </span>
-                      <span className="local-cleanup-reasons">
-                        {item.reasons.map((r, idx) => (
-                          <span key={`${r.code}-${idx}`} className={`local-cleanup-reason ${r.code}`}>
-                            <b>{r.label}</b>
-                            {r.detail}
-                          </span>
-                        ))}
-                      </span>
-                      {track.fileName ? <span className="local-cleanup-file">{track.fileName}</span> : null}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-            <div className="local-cleanup-footer">
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className={`local-cleanup-footer${confirming ? ' confirming' : ''}`}>
               <div className="local-cleanup-count">
-                <strong>已选 {selectedItems.length} 首</strong>
-                <span>可释放 {formatBytes(selectedBytes)}</span>
+                {confirming ? (
+                  <>
+                    <strong className="danger">将永久删除 {selectedItems.length} 首</strong>
+                    <span>文件无法恢复，确认后立即删除</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>已选 {selectedItems.length} 首</strong>
+                    <span>可释放 {formatBytes(selectedBytes)}</span>
+                  </>
+                )}
               </div>
               <div className="local-cleanup-actions">
-                <button type="button" className="local-cleanup-btn" onClick={onClose} disabled={deleting}>取消</button>
                 <button
                   type="button"
-                  className="local-cleanup-btn danger"
-                  onClick={() => deleteSelected().catch(() => undefined)}
+                  className="local-cleanup-btn"
+                  onClick={() => {
+                    if (confirming) setConfirming(false)
+                    else onClose()
+                  }}
+                  disabled={deleting}
+                >
+                  {confirming ? '再想想' : '取消'}
+                </button>
+                <button
+                  type="button"
+                  className={`local-cleanup-btn danger${confirming ? ' confirm' : ''}`}
+                  onClick={handleDeleteClick}
                   disabled={deleting || !selectedItems.length}
                 >
-                  {deleting ? <Loader2 size={15} className="local-cleanup-spin" /> : <Trash2 size={15} />}
-                  删除所选
+                  {deleting ? <Loader2 size={15} className="local-cleanup-spin" /> : confirming ? <AlertTriangle size={15} /> : <Trash2 size={15} />}
+                  {confirming ? `确认删除 ${selectedItems.length} 首` : '删除所选'}
                 </button>
               </div>
             </div>

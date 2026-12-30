@@ -7,6 +7,7 @@ import { usePlayerStore } from './store/player'
 import { useDownloadsStore } from './store/downloads'
 import { hydrateLyricsCache } from './store/lyrics'
 import { applyAppearance } from './lib/appearance'
+import { initFavoriteAutoDownload } from './lib/favoriteAutoDownload'
 import './styles/index.css'
 
 async function boot(): Promise<void> {
@@ -23,6 +24,7 @@ async function boot(): Promise<void> {
     useLibraryStore.getState().hydrate(libraryData)
     usePlayerStore.getState().hydrate(playerData, settingsData || {})
     await useDownloadsStore.getState().hydrate()
+    await initFavoriteAutoDownload()
   } catch (err) {
     console.error('Boot hydration failed', err)
   }

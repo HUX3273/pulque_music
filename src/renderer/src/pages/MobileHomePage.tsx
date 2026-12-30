@@ -57,6 +57,10 @@ export function MobileHomePage() {
   const [data, setData] = useState<HomeData | null>(initialDataRef.current)
   const [loading, setLoading] = useState(!initialDataRef.current)
   const [refreshing, setRefreshing] = useState(false)
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const [pullState, setPullState] = useState<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle')
+  const refreshingRef = useRef(refreshing)
+  refreshingRef.current = refreshing
   const [busyId, setBusyId] = useState<string | null>(null)
   const homeTab = useAppStore((s) => s.homeTab)
   const [initialTabIndex] = useState(() => tabIndexFromStore(useAppStore.getState().homeTab || homeTab))
@@ -91,6 +95,11 @@ export function MobileHomePage() {
     try {
       const d = await window.pulque.api.home(force)
       mobileHomeCache = d
+      if (force) {
+        // 下拉刷新 / 换一批：清空歌单曲目抓取标记并换一组混合种子，确保推荐内容真的换新
+        fetchedRef.current.clear()
+        setRefreshNonce((n) => n + 1)
+      }
       try {
         localStorage.setItem('qiyin_home_cache', JSON.stringify({ at: Date.now(), data: d }))
       } catch {
@@ -109,6 +118,9 @@ export function MobileHomePage() {
     if (initialDataRef.current) load(true).catch(() => undefined)
     else load().catch(() => undefined)
   }, [])
+
+  const loadRef = useRef(load)
+  loadRef.current = load
 
   const recommended = data?.recommended || []
   const charts = data?.charts || []
@@ -153,8 +165,8 @@ export function MobileHomePage() {
   // 首页推荐多样性：红心栏最多保留 3 首用户收藏，其余位置放多歌单里未收藏/未听过的「同频好歌」
   const redTracks = useMemo(() => {
     const discovery = dedupeTrackLists([forYouTracks, ...Object.values(tracksByPl)])
-    return buildRedTracks(favorites, historyTracks, discovery, `red:${todayKey()}`, 9)
-  }, [favorites, historyTracks, forYouTracks, tracksByPl])
+    return buildRedTracks(favorites, historyTracks, discovery, `red:${todayKey()}:${refreshNonce}`, 9)
+  }, [favorites, historyTracks, forYouTracks, tracksByPl, refreshNonce])
 
   const redColumns = useMemo(() => {
     const cols: Track[][] = []
@@ -169,8 +181,8 @@ export function MobileHomePage() {
       ...charts.slice(0, 3).map((pl) => tracksByPl[pl.id]),
       forYouTracks
     ])
-    return buildDailyMix(favorites, all, `daily:${todayKey()}`, 30)
-  }, [favorites, recommended, charts, tracksByPl, forYouTracks])
+    return buildDailyMix(favorites, all, `daily:${todayKey()}:${refreshNonce}`, 30)
+  }, [favorites, recommended, charts, tracksByPl, forYouTracks, refreshNonce])
 
   const forYouMix = useMemo(() => {
     const discovery = dedupeTrackLists([
@@ -179,8 +191,8 @@ export function MobileHomePage() {
       ...charts.slice(0, 3).map((pl) => tracksByPl[pl.id]),
       ...Object.values(tracksByPl)
     ])
-    return buildDiscoveryMix(discovery, favorites, historyTracks, 50, `foryou:${todayKey()}`)
-  }, [favorites, historyTracks, forYouTracks, recommended, charts, tracksByPl])
+    return buildDiscoveryMix(discovery, favorites, historyTracks, 50, `foryou:${todayKey()}:${refreshNonce}`)
+  }, [favorites, historyTracks, forYouTracks, recommended, charts, tracksByPl, refreshNonce])
 
   const playForYou = async () => {
     let tracks = forYouMix
@@ -197,7 +209,7 @@ export function MobileHomePage() {
           }
         })
       )
-      tracks = buildDiscoveryMix(lists.flat(), favorites, historyTracks, 50, `foryou:${todayKey()}`)
+      tracks = buildDiscoveryMix(lists.flat(), favorites, historyTracks, 50, `foryou:${todayKey()}:${refreshNonce}`)
     }
     if (!tracks.length) {
       toast.info('正在准备 For You', '请稍后再试')
@@ -222,7 +234,7 @@ export function MobileHomePage() {
           }
         })
       )
-      tracks = buildDailyMix(favorites, lists.flat(), `daily:${todayKey()}`, 30)
+      tracks = buildDailyMix(favorites, lists.flat(), `daily:${todayKey()}:${refreshNonce}`, 30)
       if (tracks.length) setTracksByPl((prev) => ({ ...prev, [recommended[0]?.id || 'daily']: lists[0] || [] }))
     }
     if (!tracks.length) {
@@ -763,6 +775,148 @@ export function MobileHomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 1.7.13 首页推荐页下拉刷新：只在推荐页顶部、向下拖动达到阈值后松手触发刷新
+  useEffect(() => {
+    const viewport = pagerRef.current
+    if (!viewport) return
+    const THRESHOLD = 60
+    const MAX_PULL = 120
+    let start: { x: number; y: number } | null = null
+    let active = false
+    let pulling = false
+    let dist = 0
+    let raf = 0
+    let settleTimer = 0
+    let refreshingLocal = false
+    let state: 'idle' | 'pulling' | 'ready' | 'refreshing' = 'idle'
+
+    const getScroll = () => viewport.querySelector<HTMLElement>('.qq-home-page-recommend')
+    const getPtr = () => getScroll()?.querySelector<HTMLElement>('.qq-home-ptr') || null
+    const setPullUiState = (next: typeof state) => {
+      if (state === next) return
+      state = next
+      setPullState(next)
+    }
+    const paint = () => {
+      raf = 0
+      const ptr = getPtr()
+      if (!ptr) return
+      ptr.style.height = `${dist}px`
+      ptr.style.setProperty('--ptr-rot', `${Math.min(1, dist / THRESHOLD) * 180}deg`)
+      ptr.style.setProperty('--ptr-op', String(Math.max(0.25, Math.min(1, dist / 36))))
+    }
+    const schedulePaint = () => {
+      if (!raf) raf = window.requestAnimationFrame(paint)
+    }
+    const collapse = (delay = 0) => {
+      if (settleTimer) window.clearTimeout(settleTimer)
+      const ptr = getPtr()
+      if (ptr) {
+        ptr.classList.remove('dragging')
+        ptr.style.height = '0px'
+        ptr.style.setProperty('--ptr-op', '0')
+      }
+      settleTimer = window.setTimeout(() => {
+        if (active || pulling || refreshingLocal) return
+        setPullUiState('idle')
+        getPtr()?.style.removeProperty('--ptr-rot')
+      }, 320 + delay)
+    }
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return
+      if (indexRef.current !== 0 || refreshingLocal || refreshingRef.current) return
+      const scroll = getScroll()
+      if (!scroll || scroll.scrollTop > 0.5) return
+      if (scroll.querySelector('.qq-home-skeleton')) return
+      const t = e.touches[0]
+      start = { x: t.clientX, y: t.clientY }
+      active = true
+      pulling = false
+      dist = 0
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active || !start || e.touches.length !== 1) return
+      const t = e.touches[0]
+      const dx = t.clientX - start.x
+      const dy = t.clientY - start.y
+      if (!pulling) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return
+        const scroll = getScroll()
+        if (!scroll) return
+        if (dy > 0 && dy > Math.abs(dx) * 1.08 && scroll.scrollTop <= 0.5) {
+          pulling = true
+          if (settleTimer) window.clearTimeout(settleTimer)
+          const ptr = getPtr()
+          if (ptr) {
+            ptr.classList.add('dragging')
+            ptr.style.height = '0px'
+          }
+          setPullUiState('pulling')
+        } else {
+          active = false
+          start = null
+          return
+        }
+      }
+      if (e.cancelable) e.preventDefault()
+      const raw = Math.max(0, dy)
+      // 跟手阶段 1:1 跟随手指，超过 64px 后逐渐阻尼，最高 120px
+      const eased = raw <= 64 ? raw : 64 + (raw - 64) * 0.38
+      dist = Math.min(MAX_PULL, eased)
+      schedulePaint()
+      if (dist >= THRESHOLD) setPullUiState('ready')
+      else if (dist > 0) setPullUiState('pulling')
+    }
+
+    const finish = (cancelled: boolean) => {
+      if (!active) return
+      active = false
+      start = null
+      if (!pulling) return
+      pulling = false
+      const ptr = getPtr()
+      if (!ptr) {
+        setPullUiState('idle')
+        return
+      }
+      ptr.classList.remove('dragging')
+      if (!cancelled && dist >= THRESHOLD) {
+        refreshingLocal = true
+        ptr.style.height = '58px'
+        ptr.style.setProperty('--ptr-rot', '180deg')
+        ptr.style.setProperty('--ptr-op', '1')
+        setPullUiState('refreshing')
+        Promise.resolve(loadRef.current(true))
+          .catch(() => undefined)
+          .finally(() => {
+            refreshingLocal = false
+            collapse()
+          })
+      } else {
+        collapse()
+      }
+    }
+
+    const onTouchEnd = () => finish(false)
+    const onTouchCancel = () => finish(true)
+
+    viewport.addEventListener('touchstart', onTouchStart, { passive: true })
+    viewport.addEventListener('touchmove', onTouchMove, { passive: false })
+    viewport.addEventListener('touchend', onTouchEnd, { passive: true })
+    viewport.addEventListener('touchcancel', onTouchCancel, { passive: true })
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+      if (settleTimer) window.clearTimeout(settleTimer)
+      viewport.removeEventListener('touchstart', onTouchStart)
+      viewport.removeEventListener('touchmove', onTouchMove)
+      viewport.removeEventListener('touchend', onTouchEnd)
+      viewport.removeEventListener('touchcancel', onTouchCancel)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const onTabClick = (i: number) => {
     if (i === indexRef.current) {
       const pages = pagerRef.current?.querySelectorAll<HTMLElement>('.qq-home-page')
@@ -802,6 +956,18 @@ export function MobileHomePage() {
       <div className="qq-home-pager" ref={pagerRef}>
         <div className="qq-home-track" ref={trackRef}>
           <section className="qq-home-page qq-home-page-recommend" aria-hidden={index !== 0}>
+            <div className={`qq-home-ptr${pullState !== 'idle' ? ` ${pullState}` : ''}`} aria-hidden={pullState === 'idle'}>
+              <div className="qq-home-ptr-inner">
+                <QqRefresh size={18} className={pullState === 'refreshing' ? 'spin' : ''} />
+              </div>
+              <span className="qq-home-ptr-label">
+                {pullState === 'refreshing'
+                  ? '正在刷新推荐…'
+                  : pullState === 'ready'
+                    ? '松开刷新推荐'
+                    : '下拉刷新推荐'}
+              </span>
+            </div>
             {mountedPages.includes(0) && (
               <div className="qq-home-recommend">
                 {loading && !data ? (

@@ -374,6 +374,12 @@ export interface DesktopLyricPayload {
   color: string;
   opacity: number;
   showTranslation: boolean;
+  /** 当前歌词行已播放进度（0-1），用于逐字卡拉OK高亮 */
+  progress?: number;
+  /** 当前歌词行总时长（毫秒） */
+  lineDurationMs?: number;
+  /** 当前行是否有逐字进度（无歌词/纯音乐/非同步歌词为 false） */
+  hasKaraoke?: boolean;
 }
 
 export interface AppPaths {

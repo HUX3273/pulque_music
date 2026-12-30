@@ -2,12 +2,10 @@ package com.qiyin.music;
 
 import android.app.Activity;
 import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -64,41 +62,245 @@ public class PulqueNativePlugin extends Plugin {
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final String MUSIC_SUBDIR = "PQ音乐";
-    private BroadcastReceiver playbackReceiver;
+    private PlaybackService.ActionListener actionListener;
+    private static volatile PulqueNativePlugin pluginRef;
 
-    @Override
-    public void load() {
-        playbackReceiver = new BroadcastReceiver() {
+    public static void emitDesktopLyricVisible(final boolean visible) {
+        emitEvent("desktopLyricVisible", visible, 0f, 0f, null);
+    }
+
+    public static void emitDesktopLyricLocked(final boolean locked) {
+        emitEvent("desktopLyricLocked", locked, 0f, 0f, null);
+    }
+
+    public static void emitDesktopLyricSettings(final boolean showTranslation, final float fontSize) {
+        emitEvent("desktopLyricSettings", showTranslation, fontSize, 0f, null);
+    }
+
+    private static void emitEvent(final String event, final boolean boolVal, final float numVal, final float extra, final Object ignored) {
+        final PulqueNativePlugin plugin = pluginRef;
+        if (plugin == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
-            public void onReceive(Context context, Intent intent) {
+            public void run() {
                 try {
-                    String action = intent.getStringExtra("action");
                     JSObject data = new JSObject();
-                    data.put("action", action);
-                    if (intent.hasExtra("position")) data.put("position", intent.getLongExtra("position", -1));
-                    notifyListeners("playbackAction", data);
+                    if ("desktopLyricVisible".equals(event)) {
+                        data.put("visible", boolVal);
+                    } else if ("desktopLyricLocked".equals(event)) {
+                        data.put("locked", boolVal);
+                    } else if ("desktopLyricSettings".equals(event)) {
+                        data.put("showTranslation", boolVal);
+                        data.put("fontSize", numVal);
+                    }
+                    plugin.notifyListeners(event, data);
                 } catch (Exception ignored) {
                 }
             }
+        });
+    }
+
+    @Override
+    public void load() {
+        pluginRef = this;
+        // 播放服务与插件同进程：直接回调插件，不再依赖容易在后台/重建时丢失的广播接收器。
+        actionListener = new PlaybackService.ActionListener() {
+            @Override
+            public void onPlaybackAction(final String action, final long position, final long id) {
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            JSObject data = new JSObject();
+                            data.put("action", action);
+                            data.put("id", id);
+                            if (position >= 0) data.put("position", position);
+                            notifyListeners("playbackAction", data);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            }
         };
-        IntentFilter filter = new IntentFilter(PlaybackService.ACTION_JS);
-        if (Build.VERSION.SDK_INT >= 33) {
-            getContext().registerReceiver(playbackReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            getContext().registerReceiver(playbackReceiver, filter);
+        PlaybackService.setActionListener(actionListener);
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        // 回到前台/解锁后补发未确认的通知栏控制指令
+        PlaybackService.flushPendingActions();
+        Context ctx = getContext();
+        if (ctx != null) {
+            // 用户可能刚在系统设置里授予“显示在其他应用上层”权限，自动恢复桌面歌词开启意图
+            PlaybackService.onAppResumedWithOverlayPermission(ctx);
+            // 同步可能是通知栏/悬浮窗工具栏在后台修改的桌面歌词状态
+            emitDesktopLyricVisible(PlaybackService.lyricState.visible);
+            emitDesktopLyricLocked(PlaybackService.lyricState.locked);
+            emitDesktopLyricSettings(PlaybackService.lyricState.showTranslation, PlaybackService.lyricState.fontSize);
         }
     }
 
     @Override
     protected void handleOnDestroy() {
-        if (playbackReceiver != null) {
+        PlaybackService.clearActionListener(actionListener);
+        actionListener = null;
+        if (pluginRef == this) pluginRef = null;
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void hasDesktopLyricPermission(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", PlaybackService.canDrawOverlays(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestDesktopLyricPermission(PluginCall call) {
+        Context ctx = getContext();
+        boolean granted = PlaybackService.canDrawOverlays(ctx);
+        if (!granted && ctx != null) {
+            PlaybackService.requestLyricPermissionPending(ctx);
             try {
-                getContext().unregisterReceiver(playbackReceiver);
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + ctx.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
             } catch (Exception ignored) {
             }
-            playbackReceiver = null;
         }
-        super.handleOnDestroy();
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getDesktopLyricState(PluginCall call) {
+        PlaybackService.ensureLyricStateLoaded(getContext());
+        PlaybackService.LyricState s = PlaybackService.lyricState;
+        JSObject ret = new JSObject();
+        synchronized (s) {
+            ret.put("visible", s.visible);
+            ret.put("locked", s.locked);
+            ret.put("playing", s.playing);
+            ret.put("showTranslation", s.showTranslation);
+            ret.put("fontSize", s.fontSize);
+            ret.put("opacity", s.opacity);
+            ret.put("color", s.color);
+            ret.put("granted", PlaybackService.canDrawOverlays(getContext()));
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateDesktopLyric(PluginCall call) {
+        Context ctx = getContext();
+        PlaybackService.ensureLyricStateLoaded(ctx);
+        PlaybackService.LyricState s = PlaybackService.lyricState;
+        synchronized (s) {
+            Boolean visible = call.getBoolean("visible");
+            if (visible != null) s.visible = visible;
+            Boolean locked = call.getBoolean("locked");
+            if (locked != null) s.locked = locked;
+            Boolean playing = call.getBoolean("playing");
+            if (playing != null) s.playing = playing;
+            Boolean showTrans = call.getBoolean("showTranslation");
+            if (showTrans != null) s.showTranslation = showTrans;
+            Boolean hasKaraoke = call.getBoolean("hasKaraoke");
+            if (hasKaraoke != null) s.hasKaraoke = hasKaraoke;
+            String current = call.getString("current");
+            if (current != null) s.current = current;
+            String next = call.getString("next");
+            if (next != null) s.next = next;
+            String translation = call.getString("translation");
+            if (translation != null) s.translation = translation;
+            String color = call.getString("color");
+            if (color != null) s.color = color;
+            Double fontSize = call.getDouble("fontSize");
+            if (fontSize != null) s.fontSize = Math.max(24f, Math.min(48f, fontSize.floatValue()));
+            Double opacity = call.getDouble("opacity");
+            if (opacity != null) s.opacity = Math.max(0.45f, Math.min(1f, opacity.floatValue()));
+            Double progress = call.getDouble("progress");
+            if (progress != null) s.progress = Math.max(0f, Math.min(1f, progress.floatValue()));
+            Integer lineDuration = call.getInt("lineDurationMs");
+            if (lineDuration != null) s.lineDurationMs = Math.max(0, lineDuration);
+        }
+        PlaybackService.persistLyricState(ctx);
+        PlaybackService.applyLyricState(ctx, false);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setDesktopLyricVisible(PluginCall call) {
+        Context ctx = getContext();
+        PlaybackService.ensureLyricStateLoaded(ctx);
+        Boolean visibleObj = call.getBoolean("visible");
+        boolean visible = visibleObj != null && visibleObj;
+        if (visible && !PlaybackService.canDrawOverlays(ctx)) {
+            JSObject ret = new JSObject();
+            ret.put("granted", false);
+            call.resolve(ret);
+            return;
+        }
+        synchronized (PlaybackService.lyricState) {
+            PlaybackService.lyricState.visible = visible;
+            // 关闭桌面歌词时自动解除锁定，避免下次开启后仍处于点击穿透、无法操作的状态
+            if (!visible) PlaybackService.lyricState.locked = false;
+        }
+        PlaybackService.persistLyricState(ctx);
+        PlaybackService.applyLyricState(ctx, false);
+        PlaybackService.refreshLyricSystemUi(ctx);
+        emitDesktopLyricVisible(visible);
+        if (!visible) emitDesktopLyricLocked(false);
+        JSObject ret = new JSObject();
+        ret.put("granted", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setDesktopLyricLocked(PluginCall call) {
+        Context ctx = getContext();
+        PlaybackService.ensureLyricStateLoaded(ctx);
+        Boolean lockedObj = call.getBoolean("locked");
+        boolean locked = lockedObj != null && lockedObj;
+        synchronized (PlaybackService.lyricState) {
+            PlaybackService.lyricState.locked = locked;
+        }
+        PlaybackService.persistLyricState(ctx);
+        PlaybackService.applyLyricState(ctx, false);
+        PlaybackService.refreshLyricSystemUi(ctx);
+        emitDesktopLyricLocked(locked);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getPendingPlaybackActions(PluginCall call) {
+        try {
+            JSArray arr = new JSArray();
+            for (PlaybackService.PendingAction pa : PlaybackService.getPendingActions()) {
+                JSObject o = new JSObject();
+                o.put("id", pa.id);
+                o.put("action", pa.action);
+                if (pa.position >= 0) o.put("position", pa.position);
+                arr.put(o);
+            }
+            JSObject ret = new JSObject();
+            ret.put("actions", arr);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("读取待处理播放指令失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void ackPlaybackAction(PluginCall call) {
+        try {
+            Double id = call.getDouble("id");
+            if (id != null) PlaybackService.acknowledgeAction(id.longValue());
+        } catch (Exception ignored) {
+        }
+        call.resolve();
     }
 
     private String sanitizeFileName(String input) {

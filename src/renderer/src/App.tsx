@@ -11,6 +11,7 @@ import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
 import { getLyricWindow } from '@/lib/lrc'
 import { compareVersions, safeError } from '@/lib/utils'
+import { songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
 import { TitleBar } from '@/components/TitleBar'
 import { Sidebar } from '@/components/Sidebar'
@@ -77,6 +78,7 @@ export default function App() {
   const duration = usePlayerStore((s) => s.duration)
   const favorites = useLibraryStore((s) => s.favorites)
   const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
+  const coverOverrides = useLibraryStore((s) => s.coverOverrides)
   const currentTime = usePlayerStore((s) => s.currentTime)
   const queueLength = usePlayerStore((s) => s.queue.length)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
@@ -85,6 +87,7 @@ export default function App() {
 
   const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricWindow = getLyricWindow(parsedLyrics, currentTime)
+  const lyricSyncTick = Math.floor(currentTime / 2000)
 
   useEffect(() => {
     if (!currentTrack) return
@@ -292,12 +295,29 @@ export default function App() {
       useSettingsStore.getState().update({ desktopLyricLocked: locked })
     })
     const offVisible = window.pulque.lyrics.onVisibleChange((visible) => {
+      const prev = usePlayerStore.getState().desktopLyricVisible
       usePlayerStore.setState({ desktopLyricVisible: visible })
       useSettingsStore.getState().update({ desktopLyricVisible: visible })
+      if (visible && !prev) toast.success('桌面歌词已开启', '可拖动悬浮歌词，点击歌词显示控制栏', 2400)
     })
+    const offSettings = (window.pulque.lyrics as any).onSettingsChange?.(
+      (patch: { showTranslation?: boolean; fontSize?: number }) => {
+        const cur = useSettingsStore.getState().settings
+        const next: Partial<typeof cur> = {}
+        if (typeof patch?.showTranslation === 'boolean' && patch.showTranslation !== cur.desktopLyricShowTranslation) {
+          next.desktopLyricShowTranslation = patch.showTranslation
+        }
+        if (typeof patch?.fontSize === 'number') {
+          const fs = Math.round(patch.fontSize)
+          if (fs !== cur.desktopLyricFontSize) next.desktopLyricFontSize = fs
+        }
+        if (Object.keys(next).length) useSettingsStore.getState().update(next)
+      }
+    )
     return () => {
       offLock()
       offVisible()
+      offSettings?.()
     }
   }, [])
 
@@ -314,6 +334,8 @@ export default function App() {
     document.title = currentTrack
       ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · PQ音乐`
       : 'PQ音乐'
+    const overrideCover = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)]?.url || '' : ''
+    const effectiveCover = overrideCover || currentTrack?.pic || ''
     if ('mediaSession' in navigator) {
       try {
         if (currentTrack) {
@@ -322,8 +344,8 @@ export default function App() {
             artist: currentTrack.artist.join(' / '),
             album: currentTrack.album || '',
             artwork:
-              currentTrack.pic && /^https?:\/\//i.test(currentTrack.pic)
-                ? [{ src: currentTrack.pic, sizes: '500x500', type: 'image/jpeg' }]
+              effectiveCover && /^(https?:\/\/|data:image\/)/i.test(effectiveCover)
+                ? [{ src: effectiveCover, sizes: '500x500', type: 'image/jpeg' }]
                 : []
           })
         } else {
@@ -333,7 +355,7 @@ export default function App() {
         // ignore
       }
     }
-  }, [currentTrack, isPlaying, queueLength])
+  }, [currentTrack, isPlaying, queueLength, coverOverrides])
 
   useEffect(() => {
     if (!isMobileApp()) return
@@ -348,17 +370,19 @@ export default function App() {
     // 首帧渲染期间主线程繁忙，startForegroundService 极易 5 秒超时导致启动崩溃
     if (!playbackEngagedRef.current) return
     const isFavorite = isFavoriteTrack(favorites, currentTrack)
+    const overrideCover = coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
+    const effectiveCover = overrideCover || currentTrack.pic || ''
     playback.updateState?.({
       title: currentTrack.name,
       artist: currentTrack.artist.join(' / ') || '未知歌手',
       album: currentTrack.album || '',
-      cover: currentTrack.pic || '',
+      cover: effectiveCover,
       isPlaying,
       isFavorite,
       duration: duration || currentTrack.duration || 0,
       position: usePlayerStore.getState().currentTime || 0
     })
-  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites])
+  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides])
 
   useEffect(() => {
     if (!isMobileApp() || !currentTrack) return
@@ -375,16 +399,16 @@ export default function App() {
     if (!isMobileApp()) return
     const playback = (window.pulque as any).playback
     if (!playback?.onAction) return
-    const off = playback.onAction((action: string, data?: any) => {
+    const off = playback.onAction(async (action: string, data?: any) => {
       const p = usePlayerStore.getState()
       if (action === 'play') {
-        if (!p.isPlaying) p.togglePlay().catch(() => undefined)
+        if (!p.isPlaying) await p.togglePlay()
       } else if (action === 'pause') {
-        if (p.isPlaying) p.togglePlay().catch(() => undefined)
+        if (p.isPlaying) await p.togglePlay()
       } else if (action === 'next') {
-        p.next().catch(() => undefined)
+        await p.next()
       } else if (action === 'prev') {
-        p.prev(true).catch(() => undefined)
+        await p.prev(true)
       } else if (action === 'stop') {
         p.stop()
       } else if (action === 'seek') {
@@ -447,6 +471,18 @@ export default function App() {
   }, [currentTrack?.id, currentTrack?.source])
 
   useEffect(() => {
+    const lines = parsedLyrics?.lines || []
+    let lyricProgress = 0
+    let lyricLineDurationMs = 0
+    let hasKaraoke = false
+    if (currentTrack && parsedLyrics?.synced && lyricWindow.index >= 0 && lines[lyricWindow.index]) {
+      const start = lines[lyricWindow.index].time
+      const end = lyricWindow.index + 1 < lines.length ? lines[lyricWindow.index + 1].time : start + 8
+      const span = Math.max(0.6, end - start)
+      lyricLineDurationMs = Math.round(span * 1000)
+      lyricProgress = Math.max(0, Math.min(1, (currentTime / 1000 - start) / span))
+      hasKaraoke = true
+    }
     const payload: DesktopLyricPayload = {
       visible: desktopLyricVisible,
       locked: desktopLyricLocked,
@@ -457,7 +493,10 @@ export default function App() {
       fontSize: settings.desktopLyricFontSize,
       color: settings.desktopLyricColor,
       opacity: settings.desktopLyricOpacity,
-      showTranslation: settings.desktopLyricShowTranslation
+      showTranslation: settings.desktopLyricShowTranslation,
+      progress: lyricProgress,
+      lineDurationMs: lyricLineDurationMs,
+      hasKaraoke
     }
     window.pulque.lyrics.update(payload).catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -469,6 +508,8 @@ export default function App() {
     lyricWindow.current,
     lyricWindow.next,
     lyricWindow.translation,
+    lyricSyncTick,
+    parsedLyrics,
     settings.desktopLyricFontSize,
     settings.desktopLyricColor,
     settings.desktopLyricOpacity,

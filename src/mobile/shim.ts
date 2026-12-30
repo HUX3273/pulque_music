@@ -303,14 +303,122 @@ export function installMobileShim(): void {
       }
     },
     lyrics: {
-      setVisible: async () => true,
-      update: async () => true,
-      setLocked: async () => true,
-      close: async () => true,
-      getState: async () => null,
+      setVisible: async (visible: boolean) => {
+        try {
+          if (visible) {
+            const perm: any = await (PulqueNative as any).hasDesktopLyricPermission?.()
+            if (perm && perm.granted === false) {
+              await (PulqueNative as any).requestDesktopLyricPermission?.()
+              return false
+            }
+          }
+          const res: any = await (PulqueNative as any).setDesktopLyricVisible?.({ visible })
+          if (res && res.granted === false) return false
+          return true
+        } catch {
+          return true
+        }
+      },
+      update: async (payload: any) => {
+        try {
+          await (PulqueNative as any).updateDesktopLyric?.(payload)
+          return true
+        } catch {
+          return true
+        }
+      },
+      setLocked: async (locked: boolean) => {
+        try {
+          await (PulqueNative as any).setDesktopLyricLocked?.({ locked })
+          return true
+        } catch {
+          return true
+        }
+      },
+      close: async () => {
+        try {
+          await (PulqueNative as any).setDesktopLyricVisible?.({ visible: false })
+          return true
+        } catch {
+          return true
+        }
+      },
+      getState: async () => {
+        try {
+          return (await (PulqueNative as any).getDesktopLyricState?.()) ?? null
+        } catch {
+          return null
+        }
+      },
+      hasPermission: async () => {
+        try {
+          const res: any = await (PulqueNative as any).hasDesktopLyricPermission?.()
+          return res?.granted !== false
+        } catch {
+          return true
+        }
+      },
+      requestPermission: async () => {
+        try {
+          const res: any = await (PulqueNative as any).requestDesktopLyricPermission?.()
+          return Boolean(res?.granted)
+        } catch {
+          return false
+        }
+      },
       onState: noop,
-      onLockChange: noop,
-      onVisibleChange: noop
+      onLockChange: (cb: (locked: boolean) => void) => {
+        let disposed = false
+        let handle: any = null
+        PulqueNative.addListener('desktopLyricLocked', (data: any) => {
+          if (!disposed) cb(Boolean(data?.locked))
+        })
+          .then((h: any) => {
+            if (disposed) h.remove?.()
+            else handle = h
+          })
+          .catch(() => undefined)
+        return () => {
+          disposed = true
+          handle?.remove?.()
+        }
+      },
+      onVisibleChange: (cb: (visible: boolean) => void) => {
+        let disposed = false
+        let handle: any = null
+        PulqueNative.addListener('desktopLyricVisible', (data: any) => {
+          if (!disposed) cb(Boolean(data?.visible))
+        })
+          .then((h: any) => {
+            if (disposed) h.remove?.()
+            else handle = h
+          })
+          .catch(() => undefined)
+        return () => {
+          disposed = true
+          handle?.remove?.()
+        }
+      },
+      onSettingsChange: (cb: (patch: { showTranslation?: boolean; fontSize?: number }) => void) => {
+        let disposed = false
+        let handle: any = null
+        PulqueNative.addListener('desktopLyricSettings', (data: any) => {
+          if (disposed) return
+          cb({
+            showTranslation: typeof data?.showTranslation === 'boolean' ? data.showTranslation : undefined,
+            fontSize: typeof data?.fontSize === 'number' ? data.fontSize : undefined
+          })
+        })
+          .then((h: any) => {
+            if (disposed) h.remove?.()
+            else handle = h
+          })
+          .catch(() => undefined)
+        return () => {
+          disposed = true
+          handle?.remove?.()
+        }
+      }
     },
     player: {
       sync: async () => true,
@@ -328,10 +436,55 @@ export function installMobileShim(): void {
       onAction: (cb: (action: string, data?: any) => void) => {
         let handle: any = null
         let disposed = false
-        PulqueNative.addListener('playbackAction', (data: any) => cb(String(data?.action || ''), data))
+        const seen = new Set<string>()
+        const dispatch = (data: any) => {
+          if (disposed) return
+          const action = String(data?.action || '')
+          if (!action) return
+          const rawId = data?.id
+          const key = rawId != null ? String(rawId) : ''
+          if (key) {
+            if (seen.has(key)) return
+            seen.add(key)
+            if (seen.size > 300) {
+              const first = seen.values().next().value
+              if (first) seen.delete(first)
+            }
+          }
+          let result: any
+          try {
+            result = cb(action, data)
+          } catch {
+            result = undefined
+          }
+          Promise.resolve(result)
+            .catch(() => undefined)
+            .finally(() => {
+              if (rawId == null) return
+              const ack = (PulqueNative as any).ackPlaybackAction
+              if (typeof ack === 'function') {
+                Promise.resolve(ack.call(PulqueNative, { id: Number(rawId) })).catch(() => undefined)
+              }
+            })
+        }
+        const drain = () => {
+          const getPending = (PulqueNative as any).getPendingPlaybackActions
+          if (typeof getPending !== 'function') return
+          Promise.resolve(getPending.call(PulqueNative))
+            .then((res: any) => {
+              const list = Array.isArray(res?.actions) ? res.actions : []
+              for (const a of list) dispatch(a)
+            })
+            .catch(() => undefined)
+        }
+        PulqueNative.addListener('playbackAction', dispatch)
           .then((h: any) => {
             if (disposed) h.remove?.()
-            else handle = h
+            else {
+              handle = h
+              // 原生端会保留未确认的控制指令：注册监听后立即拉取一次，避免页面重建/后台恢复期间丢指令
+              drain()
+            }
           })
           .catch(() => undefined)
         return () => {

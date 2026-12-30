@@ -4,6 +4,7 @@ import { Check } from 'lucide-react'
 import type { DownloadQuality } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
 import { useAppStore } from '@/store/app'
+import { usePlayerStore } from '@/store/player'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
 import { useLyricsStore } from '@/store/lyrics'
@@ -129,6 +130,10 @@ export function MobileSettingsPage() {
   const update = useSettingsStore((s) => s.update)
   const reset = useSettingsStore((s) => s.reset)
   const openLogin = useAppStore((s) => s.openLogin)
+  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
+  const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
+  const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
+  const setDesktopLyricLocked = usePlayerStore((s) => s.setDesktopLyricLocked)
   const syncStatus = useSyncStore((s) => s.status)
   const syncing = useSyncStore((s) => s.syncing)
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
@@ -340,6 +345,125 @@ export function MobileSettingsPage() {
               }
             })
           }
+        />
+      </div>
+
+      <div className="qq-set-group-label">桌面歌词</div>
+      <div className="qq-set-group">
+        <SetRow
+          title="开启桌面歌词"
+          sub="在其他应用上层悬浮显示同步歌词，支持拖动、锁定、字号与翻译控制"
+          right={<Switch checked={desktopLyricVisible} onChange={(v) => setDesktopLyricVisible(v)} />}
+        />
+        <SetRow
+          title="锁定桌面歌词"
+          sub="锁定后点击穿透、不可拖动与显示控制栏；可在播放页、通知栏或此处解锁"
+          right={<Switch checked={desktopLyricLocked} onChange={(v) => setDesktopLyricLocked(v)} />}
+        />
+        <SetRow
+          title="桌面歌词字号"
+          sub="也可在悬浮歌词控制栏中用 A− / A+ 实时调整"
+          right={
+            <>
+              <span className="qq-set-value">
+                {(() => {
+                  const fs = Number(settings.desktopLyricFontSize) || 34
+                  return `${fs <= 28 ? '小' : fs <= 34 ? '标准' : fs <= 40 ? '大' : '特大'} · ${Math.round(fs)}`
+                })()}
+              </span>
+              <QqChevronRight size={22} />
+            </>
+          }
+          onClick={() =>
+            setPicker({
+              title: '桌面歌词字号',
+              subtitle: '悬浮歌词的显示大小（24–48）',
+              value: String(Math.round(Number(settings.desktopLyricFontSize) || 34)),
+              options: [
+                { value: '24', label: '小', desc: '适合小屏或减少遮挡' },
+                { value: '32', label: '标准', desc: '默认字号，清晰易读' },
+                { value: '38', label: '大', desc: '更醒目的悬浮歌词' },
+                { value: '44', label: '特大', desc: '适合大屏或视力辅助' }
+              ],
+              onPick: (value) => update({ desktopLyricFontSize: Math.max(24, Math.min(48, Number(value) || 34)) })
+            })
+          }
+        />
+        <SetRow
+          title="桌面歌词颜色"
+          sub="已播放部分的逐字高亮颜色"
+          right={
+            <>
+              <span className="qq-set-value">
+                {({ '#ffffff': '纯白', '#2ee6b6': '薄荷绿', '#f6b545': '暖阳金', '#ff8fa3': '樱粉', '#a78bfa': '暮紫', '#7dd3fc': '天空蓝' } as Record<string, string>)[settings.desktopLyricColor] || '自定义'}
+              </span>
+              <QqChevronRight size={22} />
+            </>
+          }
+          onClick={() =>
+            setPicker({
+              title: '桌面歌词颜色',
+              subtitle: '选择悬浮歌词文字与逐字高亮的配色',
+              value: settings.desktopLyricColor || '#ffffff',
+              options: [
+                { value: '#ffffff', label: '纯白', desc: '百搭、清晰' },
+                { value: '#2ee6b6', label: '薄荷绿', desc: '清爽通透' },
+                { value: '#f6b545', label: '暖阳金', desc: '温暖醒目' },
+                { value: '#ff8fa3', label: '樱粉', desc: '柔和浪漫' },
+                { value: '#a78bfa', label: '暮紫', desc: '静谧高级' },
+                { value: '#7dd3fc', label: '天空蓝', desc: '轻盈明亮' }
+              ],
+              onPick: (value) => update({ desktopLyricColor: value })
+            })
+          }
+        />
+        <SetRow
+          title="背景透明度"
+          sub="毛玻璃背景的可见程度"
+          right={
+            <>
+              <span className="qq-set-value">{Math.round((Number(settings.desktopLyricOpacity) || 0.92) * 100)}%</span>
+              <QqChevronRight size={22} />
+            </>
+          }
+          onClick={() =>
+            setPicker({
+              title: '背景透明度',
+              subtitle: '调节悬浮歌词毛玻璃底色深浅',
+              value: String(Number(settings.desktopLyricOpacity) || 0.92),
+              options: [
+                { value: '0.6', label: '半透明', desc: '更轻量，减少遮挡' },
+                { value: '0.75', label: '通透', desc: '兼顾清晰与背景可见' },
+                { value: '0.88', label: '标准', desc: '默认观感' },
+                { value: '0.96', label: '不透明', desc: '文字对比度最高' }
+              ],
+              onPick: (value) => update({ desktopLyricOpacity: Math.max(0.45, Math.min(1, Number(value) || 0.92)) })
+            })
+          }
+        />
+        <SetRow
+          title="显示翻译"
+          sub="在悬浮歌词中显示当前行的双语翻译"
+          right={<Switch checked={settings.desktopLyricShowTranslation !== false} onChange={(v) => update({ desktopLyricShowTranslation: v })} />}
+        />
+        <SetRow
+          title="悬浮窗权限"
+          sub="桌面歌词需要「显示在其他应用上层」权限，开启时会自动引导授权"
+          right={<QqChevronRight size={22} />}
+          onClick={() => {
+            const api = window.pulque.lyrics as any
+            Promise.resolve(api.hasPermission?.())
+              .then((ok: boolean) => {
+                if (ok) {
+                  toast.success('已获得悬浮窗权限')
+                  return
+                }
+                return Promise.resolve(api.requestPermission?.()).then(() => {
+                  toast.info('请在系统设置中开启「显示在其他应用上层」', '授权后返回 PQ音乐 即自动生效')
+                })
+              })
+              .catch(() => undefined)
+          }}
         />
       </div>
 

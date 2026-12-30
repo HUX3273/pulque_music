@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import type { CoverCandidate, Track } from '@shared/types'
+import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
 import { Check, CheckCircle2, Copy, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
@@ -79,6 +79,8 @@ export function MobileFullPlayer() {
   const playSource = usePlayerStore((s) => s.playSource)
   const sleepTimerEndAt = usePlayerStore((s) => s.sleepTimerEndAt)
   const sleepTimerAfterTrack = usePlayerStore((s) => s.sleepTimerAfterTrack)
+  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
+  const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
   const closeFullPlayer = usePlayerStore((s) => s.closeFullPlayer)
   const fullPlayerClosing = usePlayerStore((s) => s.fullPlayerClosing)
   const sheet = usePlayerStore((s) => s.fullPlayerSheet)
@@ -105,9 +107,11 @@ export function MobileFullPlayer() {
   const openComments = useAppStore((s) => s.openComments)
   const openLyricMatch = useAppStore((s) => s.openLyricMatch)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
+  const navigate = useAppStore((s) => s.navigate)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
+  const [artistNavigating, setArtistNavigating] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -393,6 +397,13 @@ export function MobileFullPlayer() {
         right: coverOverride?.url ? '已自定义' : '长按封面',
         onClick: openCoverPicker
       },
+      {
+        id: 'player-desktop-lyric',
+        label: '桌面歌词',
+        icon: <QqLyrics size={16} />,
+        right: desktopLyricVisible ? '已开启' : '未开启',
+        onClick: () => setDesktopLyricVisible(!desktopLyricVisible)
+      },
       { separator: true },
       {
         id: 'player-rate',
@@ -448,6 +459,52 @@ export function MobileFullPlayer() {
     if (!currentTrack) return
     const added = toggleFavorite(currentTrack)
     toast.success(added ? '已添加到我喜欢' : '已取消喜欢', currentTrack.name)
+  }
+
+  const openArtistHome = async () => {
+    const track = currentTrack
+    if (!track || artistNavigating) return
+    const artistName = (track.artist?.[0] || '').trim()
+    if (!artistName || artistName === '未知歌手') {
+      toast.info('暂无歌手信息')
+      return
+    }
+    setArtistNavigating(true)
+    try {
+      // 网易云歌曲自带歌手 ID；其它音源 / 本地歌曲按歌手名解析到歌手主页 ID
+      let artistId = track.artistIds?.find((id) => /^\d+$/.test(String(id))) || track.artistIds?.[0]
+      if (!artistId && typeof window.pulque.api.searchArtists === 'function') {
+        const res = await window.pulque.api.searchArtists(artistName, 1, 5)
+        const items = (Array.isArray(res?.items) ? res.items : []) as SearchArtist[]
+        const norm = (s: string) => String(s || '').toLowerCase().replace(/\s+/g, '')
+        const target = norm(artistName)
+        const exact = items.find((a: SearchArtist) => norm(a.name) === target)
+        const fuzzy = items.find((a: SearchArtist) => {
+          const n = norm(a.name)
+          return n && (n.includes(target) || target.includes(n))
+        })
+        artistId = exact?.id || fuzzy?.id || items[0]?.id
+      }
+      if (!artistId) {
+        toast.info('未找到该歌手的歌手主页', artistName)
+        return
+      }
+      const latest = usePlayerStore.getState().currentTrack
+      if (latest && latest.id !== track.id) return
+      closeFullPlayer()
+      navigate({ name: 'artist', id: String(artistId), title: artistName })
+    } catch (err) {
+      toast.error('打开歌手主页失败', safeError(err))
+    } finally {
+      setArtistNavigating(false)
+    }
+  }
+
+  const onArtistKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      openArtistHome().catch(() => undefined)
+    }
   }
 
   const shareTrack = async () => {
@@ -746,6 +803,16 @@ export function MobileFullPlayer() {
           <span className={cn(view === 'lyrics' && 'active')} />
         </button>
         <div className="mobile-full-top-actions">
+          <button
+            type="button"
+            className={cn('mobile-full-top-btn', desktopLyricVisible && 'dl-active')}
+            onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
+            aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+            aria-pressed={desktopLyricVisible}
+            title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+          >
+            <QqLyrics size={23} />
+          </button>
           <button type="button" className="mobile-full-top-btn" onClick={shareTrack} aria-label="分享" disabled={!currentTrack}>
             <QqShare size={22} />
           </button>
@@ -789,7 +856,17 @@ export function MobileFullPlayer() {
                 </button>
               </div>
               <div className="mobile-full-artist-row">
-                <div className="mobile-full-artist-name">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className="mobile-full-artist-name mobile-full-artist-link"
+                  onClick={() => {
+                    openArtistHome().catch(() => undefined)
+                  }}
+                  onKeyDown={onArtistKeyDown}
+                  aria-label={`查看歌手 ${currentTrack.artist.join(' / ') || '未知歌手'} 的主页`}
+                  aria-disabled={artistNavigating}
+                >
                   <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
                 </div>
                 {tagList.map((tag) => (
@@ -889,7 +966,17 @@ export function MobileFullPlayer() {
               <div className="mobile-full-lyrics-head">
                 <div className="mobile-full-title-text">
                   <h1><MarqueeText text={currentTrack.name} /></h1>
-                  <div className="mobile-full-lyrics-artist">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className="mobile-full-lyrics-artist mobile-full-artist-link"
+                    onClick={() => {
+                      openArtistHome().catch(() => undefined)
+                    }}
+                    onKeyDown={onArtistKeyDown}
+                    aria-label={`查看歌手 ${currentTrack.artist.join(' / ') || '未知歌手'} 的主页`}
+                    aria-disabled={artistNavigating}
+                  >
                     <MarqueeText text={currentTrack.artist.join(' / ') || '未知歌手'} speed={26} hold={1600} holdStart={800} />
                   </div>
                 </div>

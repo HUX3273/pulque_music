@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import type { PlayMode, PlayUrlResult, PlayerPersist, Settings, Track } from '@shared/types'
 import { audioEngine } from '@/lib/audio'
-import { clamp, safeError, shuffleArray } from '@/lib/utils'
+import { clamp, safeError } from '@/lib/utils'
+import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smartShuffle'
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
 import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
@@ -89,6 +90,47 @@ export const MODE_LABELS: Record<PlayMode, string> = {
   shuffle: '随机播放'
 }
 
+/** 最近播放列表（最近在前），供智能随机播放的新鲜度评分使用 */
+function recentForShuffle(extra: Track[] = []): Track[] {
+  const out: Track[] = []
+  const seen = new Set<string>()
+  const history = useLibraryStore.getState().history || []
+  const source = [...extra, ...history.map((entry) => entry.track).filter(Boolean)]
+  for (const track of source) {
+    if (!track) continue
+    const key = shuffleTrackKey(track)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(track)
+    if (out.length >= 120) break
+  }
+  return out
+}
+
+/** 生成一轮完整且不重复的智能随机队列；避免刚播完的歌排在新一轮首位 */
+function buildShuffleCycle(queue: Track[], current?: Track | null): Track[] {
+  const recent = recentForShuffle(current ? [current] : [])
+  const shuffled = smartShuffle(queue, { recent })
+  if (current && shuffled.length > 1) {
+    const currentKey = shuffleTrackKey(current)
+    if (shuffleTrackKey(shuffled[0]) === currentKey) {
+      const swapAt = shuffled.findIndex((track) => shuffleTrackKey(track) !== currentKey)
+      if (swapAt > 0) {
+        const tmp = shuffled[0]
+        shuffled[0] = shuffled[swapAt]
+        shuffled[swapAt] = tmp
+      }
+    }
+  }
+  return shuffled
+}
+
+/** 将当前正在播放的歌固定在队列首位，其余歌曲重新智能随机（不打断当前播放） */
+function shuffleQueueKeepingCurrent(track: Track | null | undefined, queue: Track[]): Track[] {
+  if (!track || queue.length <= 1) return queue.slice()
+  return smartShuffleRemaining(track, queue, { recent: recentForShuffle([track]) })
+}
+
 function snapshot(): PlayerPersist {
   const s = usePlayerStore.getState()
   return {
@@ -167,10 +209,9 @@ function nextIndexFor(auto: boolean): number {
   if (s.mode === 'repeat-one') return auto ? s.currentIndex : (s.currentIndex + 1) % len
   if (s.mode === 'shuffle') {
     if (len === 1) return 0
-    let idx = s.currentIndex
-    let guard = 0
-    while (idx === s.currentIndex && guard++ < 20) idx = Math.floor(Math.random() * len)
-    return idx
+    // 随机队列本身已经是打乱后的完整排列：按队列顺序播完一轮，不提前重复
+    const cur = s.currentIndex >= 0 ? s.currentIndex : 0
+    return (cur + 1) % len
   }
   if (s.mode === 'order') {
     if (s.currentIndex < len - 1) return s.currentIndex + 1
@@ -399,6 +440,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         queue = [...list, track]
         idx = queue.length - 1
       }
+      if (state.mode === 'shuffle' && queue.length > 1) {
+        queue = shuffleQueueKeepingCurrent(track, queue)
+        idx = 0
+        shuffleHistory = []
+      }
       set({ queue, currentIndex: idx })
       await startTrack(idx, options?.startAt || 0)
       return
@@ -424,7 +470,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   shufflePlay: async (list) => {
     const source = list && list.length ? list : get().queue
     if (!source.length) return
-    const shuffled = shuffleArray(source)
+    const shuffled = buildShuffleCycle(source)
     shuffleHistory = []
     set({ queue: shuffled, currentIndex: 0, mode: 'shuffle' })
     await startTrack(0)
@@ -474,6 +520,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return
     }
     if (s.mode === 'shuffle' && s.queue.length > 1) {
+      // 一轮随机队列播完：重新生成“新鲜”的随机排列再开始下一轮（不重复上一轮顺序）
+      if (s.currentIndex >= s.queue.length - 1) {
+        const reshuffled = buildShuffleCycle(s.queue, s.currentTrack)
+        shuffleHistory = []
+        set({ queue: reshuffled, currentIndex: 0 })
+        await startTrack(0)
+        return
+      }
       shuffleHistory.push(s.currentIndex)
       if (shuffleHistory.length > 100) shuffleHistory.shift()
     }
@@ -566,12 +620,26 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   cycleMode: () => {
     const order: PlayMode[] = ['order', 'repeat-all', 'repeat-one', 'shuffle']
     const next = order[(order.indexOf(get().mode) + 1) % order.length]
-    set({ mode: next })
+    if (next === 'shuffle') {
+      get().setMode('shuffle')
+    } else {
+      set({ mode: next })
+    }
     toast.info(MODE_LABELS[next], undefined, 1600)
     persistPlayer()
   },
 
   setMode: (mode) => {
+    const s = get()
+    if (mode === 'shuffle' && s.mode !== 'shuffle' && s.queue.length > 1) {
+      // 中途切到随机播放：保留当前播放歌曲，重新随机其余歌曲的顺序
+      const queue = shuffleQueueKeepingCurrent(s.currentTrack, s.queue)
+      const currentIndex = s.currentTrack ? 0 : Math.max(0, Math.min(s.currentIndex, queue.length - 1))
+      shuffleHistory = []
+      set({ mode, queue, currentIndex })
+      persistPlayer()
+      return
+    }
     set({ mode })
     persistPlayer()
   },
@@ -784,7 +852,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setDesktopLyricVisible: (visible) => {
     set({ desktopLyricVisible: visible })
     useSettingsStore.getState().update({ desktopLyricVisible: visible })
-    window.pulque.lyrics.setVisible(visible).catch(() => undefined)
+    Promise.resolve(window.pulque.lyrics.setVisible(visible))
+      .then((res: any) => {
+        if (visible && (res === false || (res && res.granted === false))) {
+          toast.info('需要悬浮窗权限', '请在系统设置中允许「PQ音乐」显示在其他应用上层', 3200)
+        }
+      })
+      .catch(() => undefined)
   },
 
   setDesktopLyricLocked: (locked) => {

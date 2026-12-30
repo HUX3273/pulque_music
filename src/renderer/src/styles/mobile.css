@@ -1035,6 +1035,23 @@
 .mobile-full-artist-name .qq-marquee {
   width: 100%;
 }
+/* 1.7.13 播放页 / 歌词页歌手名可点击进入歌手主页 */
+.mobile-full-artist-link {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.16s ease;
+}
+.mobile-full-artist-link:active {
+  opacity: 0.55;
+}
+.mobile-full-artist-link[aria-disabled='true'] {
+  opacity: 0.5;
+}
+.mobile-full-lyrics-head .mobile-full-title-text .mobile-full-lyrics-artist.mobile-full-artist-link {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
 .mobile-full-pill {
   flex-shrink: 0;
   margin-left: 5px;
@@ -10969,6 +10986,24 @@
   height: 31px;
 }
 
+/* 1.7.13 播放页底部四个控制图标：播放顺序 / 上一首 / 下一首 / 播放队列，在原始尺寸上精确放大 1.3 倍 */
+.mobile-full-controls .mobile-full-side-btn svg {
+  width: 31.2px;
+  height: 31.2px;
+}
+.mobile-full-controls .mobile-full-skip svg {
+  width: 41.6px;
+  height: 41.6px;
+}
+.mobile-full-controls .mobile-full-side-btn {
+  width: 48px;
+  height: 48px;
+}
+.mobile-full-controls .mobile-full-skip {
+  width: 56px;
+  height: 56px;
+}
+
 /* 1.7.7 刷歌进度条：视觉保持细条，命中区域扩大（上下各约 20px）方便手指拖动 */
 .shuage-progress::before {
   content: '';
@@ -13432,4 +13467,89 @@
   color: #06110a;
   font-style: normal;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* 1.7.13 首页推荐页下拉刷新：跟手高度 + 阻尼 + 松手回弹 */
+.qq-home-ptr {
+  height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  box-sizing: border-box;
+  padding-bottom: 14px;
+  color: rgba(255, 255, 255, 0.58);
+  opacity: var(--ptr-op, 1);
+  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+  will-change: height;
+  pointer-events: none;
+}
+.qq-home-ptr.dragging {
+  transition: none;
+}
+.qq-home-ptr-inner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.86);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.qq-home-ptr-inner svg {
+  transform: rotate(var(--ptr-rot, 0deg));
+}
+.qq-home-ptr.ready .qq-home-ptr-inner,
+.qq-home-ptr.refreshing .qq-home-ptr-inner {
+  background: rgba(30, 215, 96, 0.16);
+  color: #1ed760;
+}
+.qq-home-ptr-label {
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.qq-home-ptr.ready .qq-home-ptr-label,
+.qq-home-ptr.refreshing .qq-home-ptr-label {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+/* 1.7.13 桌面歌词入口（播放页顶部 / 迷你播放器） */
+.mobile-full-top-btn.dl-active {
+  color: #1ed760;
+}
+.mobile-full-top-btn.dl-active svg {
+  filter: drop-shadow(0 0 8px rgba(30, 215, 96, 0.55));
+  animation: dlBtnPop 0.34s cubic-bezier(0.22, 1.36, 0.36, 1);
+}
+@keyframes dlBtnPop {
+  0% { transform: scale(0.78); }
+  60% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+.qq-mini-btn.dl {
+  width: calc(var(--u) * 104);
+}
+.qq-mini-btn.dl + .qq-mini-btn,
+.qq-mini-btn + .qq-mini-btn.dl {
+  margin-left: calc(var(--u) * 3);
+}
+.qq-mini-btn.dl svg {
+  width: calc(var(--u) * 82);
+  height: calc(var(--u) * 82);
+}
+.qq-mini-btn.dl-active {
+  color: #1ed760;
+}
+.qq-mini-btn.dl-active svg {
+  filter: drop-shadow(0 0 6px rgba(30, 215, 96, 0.55));
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-full-top-btn.dl-active svg {
+    animation: none;
+  }
 }
