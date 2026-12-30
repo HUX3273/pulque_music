@@ -25,6 +25,7 @@ import { getLyricWindow } from '@/lib/lrc'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { shareText } from '@/lib/share'
 import { formatCount } from '@/lib/utils'
+import { resolveBestCover } from '@/lib/coverResolver'
 import { Cover } from './Cover'
 
 interface ShuageFeedProps {
@@ -121,6 +122,7 @@ function FeedPage({
   timeCurRef
 }: FeedPageProps) {
   const bgPic = track.pic || ''
+  const feeTag = Number(track.fee || 0) === 1 ? 'VIP' : Number(track.fee || 0) === 4 ? '付费' : Number(track.fee || 0) === 8 ? '限免' : ''
   return (
     <div className={`shuage-page ${role}`} ref={pageRef} aria-hidden={!interactive}>
       <div className="shuage-bg">
@@ -149,7 +151,10 @@ function FeedPage({
             <Heart size={84} strokeWidth={1.7} fill={fav ? 'currentColor' : 'none'} />
           </button>
         </div>
-        <p className="shuage-artist">{(track.artist || []).join(' / ') || '未知歌手'}</p>
+        <div className="shuage-artist-row">
+          <p className="shuage-artist">{(track.artist || []).join(' / ') || '未知歌手'}</p>
+          {feeTag && <em className="shuage-fee">{feeTag}</em>}
+        </div>
         <div className="shuage-lyrics">
           {lines.map((line, i) => (
             <p key={`${i}-${line}`} className={i === 0 ? 'current' : 'next'}>
@@ -164,10 +169,10 @@ function FeedPage({
       <div className="shuage-actions">
         <button type="button" className="shuage-action" onClick={onSearch} tabIndex={interactive ? 0 : -1} aria-label="搜索相似歌曲">
           <Search size={56} strokeWidth={1.7} />
-          <em className="shuage-badge">4</em>
         </button>
         <button type="button" className="shuage-action" onClick={onLyricMatch} tabIndex={interactive ? 0 : -1} aria-label="匹配歌词">
           <MicVocal size={56} strokeWidth={1.7} />
+          <em className="shuage-badge text">音效</em>
         </button>
         <button
           type="button"
@@ -181,6 +186,7 @@ function FeedPage({
             <path d="m7.6 10.6 4.4 4.4 4.4-4.4" />
             <path d="M4.3 15.6c1 2.9 3.9 4.2 7.7 4.2s6.7-1.3 7.7-4.2" />
           </svg>
+          <em className="shuage-coin">¥</em>
         </button>
         <button type="button" className="shuage-action" onClick={onComments} tabIndex={interactive ? 0 : -1} aria-label="评论">
           <MessageCircle size={54} strokeWidth={1.7} />
@@ -348,6 +354,28 @@ export function ShuageFeed({
       img.src = nextTrack.pic
     }
   }, [nextTrack?.source, nextTrack?.id])
+
+  // 预热当前 / 上一首 / 下一首的高质量多源封面（解码进内存缓存），
+  // 上下滑入时背景与封面直接出图，不再出现「空图 / 占位闪一下 / 旧图延后」。
+  useEffect(() => {
+    const list = [track, nextTrack, prevTrack].filter(Boolean) as Track[]
+    for (const t of list) {
+      try {
+        resolveBestCover(t)
+          .then((url) => {
+            const u = url || t.pic
+            if (!u) return
+            const img = new Image()
+            img.decoding = 'async'
+            img.src = u
+          })
+          .catch(() => undefined)
+      } catch {
+        // best-effort
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.source, track?.id, nextTrack?.source, nextTrack?.id, prevTrack?.source, prevTrack?.id])
 
   useEffect(() => {
     if (!track) {

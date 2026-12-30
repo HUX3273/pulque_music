@@ -52,6 +52,7 @@ interface PlayerState {
   removeFromQueue: (index: number) => void
   clearQueue: () => void
   jumpTo: (index: number) => Promise<void>
+  switchTrackSource: (index: number, track: Track) => Promise<void>
   stop: () => void
   toggleRightPanel: () => void
   setRightPanel: (open: boolean) => void
@@ -175,7 +176,7 @@ function nextIndexFor(auto: boolean): number {
   return (s.currentIndex + 1) % len
 }
 
-async function startTrack(index: number, startAt = 0, forceRefresh = false): Promise<void> {
+async function startTrack(index: number, startAt = 0, forceRefresh = false, skipLocal = false): Promise<void> {
   const s = usePlayerStore.getState()
   let track = s.queue[index]
   if (!track) return
@@ -245,7 +246,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false): Pro
   const quality = useSettingsStore.getState().settings.playQuality || 320
   const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
   const localMatch =
-    preferLocal && !forceRefresh && track.source !== 'local'
+    preferLocal && !forceRefresh && !skipLocal && track.source !== 'local'
       ? findLocalTrackForOnline(track, useLibraryStore.getState().localTracks)
       : null
   const sourceTrack = localMatch || track
@@ -484,10 +485,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     await startTrack(idx)
   },
 
-  prev: async (force = false) => {
+  prev: async (_force = false) => {
     const s = get()
     if (!s.queue.length) return
-    if (!force && s.currentTime > 3000) {
+    // 单曲队列时无上一首可切，回到开头
+    if (s.queue.length === 1) {
       get().seek(0)
       return
     }
@@ -649,6 +651,33 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   jumpTo: async (index) => {
     if (index < 0 || index >= get().queue.length) return
     await startTrack(index)
+  },
+
+  switchTrackSource: async (index, track) => {
+    const s = get()
+    const prev = s.queue[index]
+    if (!prev || !track) return
+    const sameTrack =
+      prev.source === track.source &&
+      prev.id === track.id &&
+      (prev.source !== 'musicfree' || (prev.mfPlatform || '') === (track.mfPlatform || ''))
+    if (sameTrack) return
+    const queue = s.queue.map((t, i) =>
+      i === index || (t.source === prev.source && t.id === prev.id) ? track : t
+    )
+    useLibraryStore.getState().replaceTrack(prev, track)
+    const isCurrent = s.currentIndex === index
+    usePlayerStore.setState({
+      queue,
+      ...(isCurrent ? { currentTrack: track, duration: track.duration || s.duration } : {})
+    })
+    persistPlayer()
+    if (isCurrent) {
+      const resumeAt = Math.max(0, s.currentTime / 1000)
+      await startTrack(index, resumeAt, false, true)
+    } else {
+      toast.success('已切换音源', track.name)
+    }
   },
 
   stop: () => {

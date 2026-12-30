@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
+import type { Track } from '@shared/types'
 import { Captions, CaptionsOff, CheckCircle2, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
@@ -88,6 +89,7 @@ export function MobileFullPlayer() {
   const setRate = usePlayerStore((s) => s.setRate)
   const cycleMode = usePlayerStore((s) => s.cycleMode)
   const jumpTo = usePlayerStore((s) => s.jumpTo)
+  const switchTrackSource = usePlayerStore((s) => s.switchTrackSource)
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue)
   const clearQueue = usePlayerStore((s) => s.clearQueue)
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer)
@@ -104,6 +106,12 @@ export function MobileFullPlayer() {
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
   const [now, setNow] = useState(Date.now())
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
+  const [sourceLoading, setSourceLoading] = useState(false)
+  const [sourceError, setSourceError] = useState('')
+  const [sourceMatches, setSourceMatches] = useState<Track[]>([])
+  const [switchingKey, setSwitchingKey] = useState('')
+  const sourceQueryRef = useRef(0)
   const dragXRef = useRef(0)
   const dragRafRef = useRef(0)
   const [draggingView, setDraggingView] = useState(false)
@@ -528,6 +536,115 @@ export function MobileFullPlayer() {
     }
   }
 
+  useEffect(() => {
+    if (open) return
+    sourceQueryRef.current += 1
+    setSourcePickerOpen(false)
+    setSourceLoading(false)
+    setSourceError('')
+    setSourceMatches([])
+    setSwitchingKey('')
+  }, [open])
+
+  const closeSourcePicker = () => {
+    sourceQueryRef.current += 1
+    setSourcePickerOpen(false)
+    setSourceLoading(false)
+    setSourceError('')
+  }
+
+  const sourceTagOf = (t: Track) => (t.source === 'musicfree' ? t.mfPlatform || 'MusicFree' : sourceLabel(t.source))
+
+  const isSameTrackSource = (a: Track | null, b: Track) =>
+    Boolean(
+      a &&
+        a.source === b.source &&
+        a.id === b.id &&
+        (a.source !== 'musicfree' || (a.mfPlatform || '') === (b.mfPlatform || ''))
+    )
+
+  const loadSourceMatches = async () => {
+    const track = usePlayerStore.getState().currentTrack
+    if (!track) return
+    const req = ++sourceQueryRef.current
+    setSourceLoading(true)
+    setSourceError('')
+    setSourceMatches([])
+    try {
+      const keyword = `${track.name} ${track.artist?.[0] || ''}`.trim()
+      const res = await window.pulque.api.search(keyword, 'all', 1, 30)
+      if (req !== sourceQueryRef.current) return
+      const norm = (v: unknown) =>
+        String(v || '')
+          .toLowerCase()
+          .replace(/[\s\-_/·.,()（）【】\[\]《》'"!?！？，。]/g, '')
+      const tName = norm(track.name)
+      const tArtists = (track.artist || []).map(norm).filter(Boolean)
+      const ranked = ((res.items || []) as Track[])
+        .map((c: Track): { c: Track; score: number } => {
+          const cName = norm(c.name)
+          let score = -1
+          if (cName === tName) score = 100
+          else if (cName && tName && (cName.includes(tName) || tName.includes(cName))) score = 60
+          if (score < 0) return { c, score }
+          const cArtists = (c.artist || []).map(norm)
+          const artistHit = tArtists.some((a) => cArtists.some((b) => a === b || a.includes(b) || b.includes(a)))
+          if (artistHit) score += 50
+          if (isSameTrackSource(track, c)) score -= 200
+          return { c, score }
+        })
+        .filter((x: { c: Track; score: number }) => x.score >= 40)
+        .sort((a: { score: number }, b: { score: number }) => b.score - a.score)
+      const seen = new Set<string>()
+      const list: Track[] = []
+      for (const { c } of ranked) {
+        const key = `${c.source}:${c.mfPlatform || ''}:${c.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        list.push(c)
+        if (list.length >= 24) break
+      }
+      setSourceMatches(list)
+    } catch (err) {
+      if (req !== sourceQueryRef.current) return
+      setSourceError(safeError(err))
+    } finally {
+      if (req === sourceQueryRef.current) setSourceLoading(false)
+    }
+  }
+
+  const openSourcePicker = () => {
+    setSheet(null)
+    setSourcePickerOpen(true)
+    loadSourceMatches().catch(() => undefined)
+  }
+
+  const handleSwitchSource = async (candidate: Track) => {
+    const s = usePlayerStore.getState()
+    if (!s.currentTrack || isSameTrackSource(s.currentTrack, candidate)) return
+    const idx = s.currentIndex >= 0 && s.queue[s.currentIndex] ? s.currentIndex : -1
+    if (idx < 0) {
+      toast.error('换源失败', '当前歌曲不在播放队列中')
+      return
+    }
+    setSwitchingKey(`${candidate.source}:${candidate.mfPlatform || ''}:${candidate.id}`)
+    setSourcePickerOpen(false)
+    try {
+      await s.switchTrackSource(idx, candidate)
+      const after = usePlayerStore.getState()
+      if (after.error) {
+        toast.error('换源失败', after.error)
+      } else {
+        const finalTrack = after.currentTrack || candidate
+        toast.success('已切换音源', `${sourceTagOf(finalTrack)} · ${candidate.name}`)
+      }
+    } catch (err) {
+      toast.error('换源失败', safeError(err))
+    } finally {
+      setSwitchingKey('')
+    }
+  }
+
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 400 : 400
   const visual = dragVisual(view, dragXRef.current, viewportWidth)
   const coverPageStyle: CSSProperties = visual.cover
@@ -544,7 +661,15 @@ export function MobileFullPlayer() {
       className={cn('mobile-full-player', fullPlayerClosing && 'closing', draggingView && 'dragging')}
     >
       <div className="mobile-full-bg">
-        {currentTrack?.pic && <img src={currentTrack.pic} alt="" draggable={false} />}
+        {currentTrack && (
+          <Cover
+            key={`${currentTrack.source}:${currentTrack.id}`}
+            src={currentTrack.pic}
+            seed={currentTrack.name}
+            track={currentTrack}
+            className="mobile-full-bg-cover"
+          />
+        )}
       </div>
       <div className="mobile-full-shade" />
 
@@ -789,11 +914,22 @@ export function MobileFullPlayer() {
         >
           <div className="mobile-sheet" ref={sheetRef} onClick={(e) => e.stopPropagation()}>
             <div className="mobile-sheet-head">
-              <strong>{sheet === 'sleep' ? '睡眠定时' : sheet === 'cover' ? '歌曲封面' : '播放队列'}</strong>
+              {sheet === 'queue' ? (
+                <strong className="mobile-sheet-title-with-count">
+                  播放队列
+                  <em className="mobile-sheet-count">共 {queue.length} 首</em>
+                </strong>
+              ) : (
+                <strong>{sheet === 'sleep' ? '睡眠定时' : '歌曲封面'}</strong>
+              )}
               <button type="button" onClick={() => setSheet(null)} aria-label="关闭"><QqClose size={18} /></button>
             </div>
             {sheet === 'cover' ? (
               <div className="mobile-sleep-options">
+                <button type="button" className="mobile-sleep-item" onClick={openSourcePicker}>
+                  <span>手动换源</span>
+                  <em>{currentTrack ? `当前 ${sourceTagOf(currentTrack)} · 选择其他可用音源` : '选择其他可用音源'}</em>
+                </button>
                 <button
                   type="button"
                   className="mobile-sleep-item"
@@ -853,14 +989,13 @@ export function MobileFullPlayer() {
               </div>
             ) : (
               <div className="mobile-queue-list">
-                <div className="mobile-queue-head">
-                  <span>共 {queue.length} 首</span>
-                  {queue.length > 0 && (
+                {queue.length > 0 && (
+                  <div className="mobile-queue-head" style={{ justifyContent: 'flex-end' }}>
                     <button type="button" onClick={() => { clearQueue(); setSheet(null) }}>
                       <Trash2 size={14} />清空
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
                 {queue.map((t, i) => {
                   const active = i === currentIndex || Boolean(currentTrack && t.id === currentTrack.id && t.source === currentTrack.source)
                   return (
@@ -886,6 +1021,70 @@ export function MobileFullPlayer() {
                   )
                 })}
               </div>
+            )}
+          </div>
+        </div>
+      )}
+    {sourcePickerOpen && (
+        <div className="mobile-sheet-backdrop" onClick={closeSourcePicker}>
+          <div className="mobile-sheet mobile-source-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-sheet-head">
+              <strong>手动换源</strong>
+              <button type="button" onClick={closeSourcePicker} aria-label="关闭"><QqClose size={18} /></button>
+            </div>
+            <div className="mobile-source-current">
+              <span>{currentTrack?.name}</span>
+              <em>
+                {currentTrack
+                  ? `${currentTrack.artist.join(' / ') || '未知歌手'} · 当前 ${sourceTagOf(currentTrack)}`
+                  : ''}
+              </em>
+            </div>
+            {sourceLoading ? (
+              <div className="mobile-source-state">
+                <Loader2 size={20} className="spin" />
+                <span>正在检索多平台音源…</span>
+              </div>
+            ) : sourceError ? (
+              <div className="mobile-source-state">
+                <span>检索失败：{sourceError}</span>
+                <button type="button" onClick={() => { loadSourceMatches().catch(() => undefined) }}>重试</button>
+              </div>
+            ) : sourceMatches.length === 0 ? (
+              <div className="mobile-source-state">
+                <span>没有找到可替换的音源</span>
+                <button type="button" onClick={() => { loadSourceMatches().catch(() => undefined) }}>重新搜索</button>
+              </div>
+            ) : (
+              <>
+                <div className="mobile-source-tip">共找到 {sourceMatches.length} 个候选，点击即可切换并保留播放进度</div>
+                <div className="mobile-source-list">
+                  {sourceMatches.map((t) => {
+                    const k = `${t.source}:${t.mfPlatform || ''}:${t.id}`
+                    const busy = switchingKey === k
+                    const same = isSameTrackSource(currentTrack, t)
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        className={cn('mobile-source-item', same && 'active')}
+                        disabled={Boolean(switchingKey)}
+                        onClick={() => { handleSwitchSource(t).catch(() => undefined) }}
+                      >
+                        <Cover src={t.pic} seed={t.name} track={t} size={42} radius={10} />
+                        <div className="mobile-source-meta">
+                          <div>{t.name}</div>
+                          <span>
+                            {t.artist.join(' / ') || '未知歌手'}
+                            {t.album ? ` · ${t.album}` : ''}
+                          </span>
+                        </div>
+                        <em className="mobile-source-tag">{busy ? '切换中…' : sourceTagOf(t)}</em>
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
             )}
           </div>
         </div>

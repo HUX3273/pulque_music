@@ -452,9 +452,13 @@ export function MobileHomePage() {
     return queue
   }
 
-  const startSwipe = async () => {
+  const startSwipe = async (force = false) => {
     if (swipeLoading) return
     useAppStore.getState().setHomeTab('刷歌')
+    // 已有正在播放的歌曲和队列时，进入刷歌直接沿用当前队列（不重建、不跳回 queue[0]、
+    // 不打断正在播放的歌）。只有首次进入（没有歌曲 / 队列不足）或用户主动「换一批」才重建并播放。
+    const playerState = usePlayerStore.getState()
+    if (!force && playerState.currentTrack && playerState.queue.length > 1) return
     let pool = collectSwipePool()
     if (pool.length < 12) {
       setSwipeLoading(true)
@@ -1008,7 +1012,7 @@ export function MobileHomePage() {
                 loading={swipeLoading}
                 onSwipe={switchSwipe}
                 onRefresh={() => {
-                  startSwipe().catch(() => undefined)
+                  startSwipe(true).catch(() => undefined)
                 }}
                 onExit={() => goTo(0)}
               />

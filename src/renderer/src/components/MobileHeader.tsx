@@ -12,10 +12,12 @@ export function MobileHeader() {
   const status = useSyncStore((s) => s.status)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen)
+  const homeTab = useAppStore((s) => s.homeTab)
   const isHome = page.name === 'home'
   const isLibrary = page.name === 'library'
   const isRoot = isHome || isLibrary
   const canBack = !isRoot && historyIndex > 0
+  const isListenTab = isHome && homeTab === '听书'
 
   const openSearch = () => {
     if (page.name !== 'search') navigate({ name: 'search' })
@@ -30,15 +32,25 @@ export function MobileHeader() {
           <span className="qq-search-text">搜索歌曲、歌手、歌单</span>
         </button>
         <div className="qq-header-actions">
-          <button
-            type="button"
-            className="qq-head-icon"
-            onClick={() => navigate({ name: 'settings' })}
-            aria-label="设置"
-            title="设置"
-          >
-            <QqSettings size={23} />
-          </button>
+          {isListenTab ? (
+            <button
+              type="button"
+              className="qq-header-cat-pill"
+              onClick={() => window.dispatchEvent(new CustomEvent('pulque:listen-category'))}
+            >
+              分类
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="qq-head-icon"
+              onClick={() => navigate({ name: 'settings' })}
+              aria-label="设置"
+              title="设置"
+            >
+              <QqSettings size={23} />
+            </button>
+          )}
         </div>
       </header>
     )

@@ -207,10 +207,13 @@ export function MobileLocalPage() {
     return sorted
   }, [localTracks, filter, sort, playCounts])
 
-  const shownTracks = useMemo(() => visibleTracks.slice(0, renderLimit), [visibleTracks, renderLimit])
+  const shownTracks = useMemo(() => visibleTracks.slice(0, Math.min(renderLimit, visibleTracks.length)), [visibleTracks, renderLimit])
+  // 只在筛选 / 排序 / 重新扫描变化时重置分页；不能用 localTracks 引用做依赖，
+  // 否则后台自动补全元数据（enrich/replace）每次都会把已加载的 600 首截断回 80 首，
+  // 表现为下滑时闪屏、回跳、永远滑不到底。
   useEffect(() => {
     setRenderLimit(80)
-  }, [filter, sort, localTracks])
+  }, [filter, sort, lastScanAt])
   useEffect(() => {
     const el = loadMoreRef.current
     if (!el || renderLimit >= visibleTracks.length) return

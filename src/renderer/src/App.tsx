@@ -60,6 +60,7 @@ import { isFavoriteTrack } from '@/lib/localSync'
 
 export default function App() {
   const page = useAppStore((s) => s.page)
+  const homeTab = useAppStore((s) => s.homeTab)
   const mainRef = useRef<HTMLDivElement | null>(null)
   const playbackEngagedRef = useRef(false)
   const dragDepth = useRef(0)
@@ -641,7 +642,7 @@ export default function App() {
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
     const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'listen', 'playlist'].includes(page.name)
-    const hideMini = page.name === 'settings'
+    const hideMini = page.name === 'settings' || (page.name === 'home' && homeTab === '刷歌')
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
     const isHomeShell = page.name === 'home'
     return (
