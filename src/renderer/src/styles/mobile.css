@@ -12508,7 +12508,8 @@
   right: 0;
   bottom: 0;
   left: 0;
-  animation: shuageBgIn 0.55s ease both;
+  /* 1.7.10: 切歌时不再用透明度 0→1 的入场动画，避免每次上下滑封面/背景闪一下 */
+  animation: none;
 }
 .mobile-shell .shuage-feed .shuage-bg img {
   width: 100% !important;
@@ -12568,7 +12569,8 @@
   right: 0;
   bottom: 0;
   left: 0;
-  animation: shuageArtIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* 1.7.10: 同背景，移除切歌时的 opacity/scale 重播，封面直接切换不闪白 */
+  animation: none;
 }
 .mobile-shell .shuage-feed .shuage-art .cover {
   width: 100% !important;
@@ -12581,6 +12583,11 @@
   height: 100% !important;
   object-fit: cover;
   object-position: center center;
+  /* 1.7.10: 切歌时 img 换 src 会重播 shuageCoverIn(0.35→1)，这是每次上下滑闪一下的根因 */
+  animation: none !important;
+}
+.mobile-shell .shuage-feed .shuage-bg img {
+  animation: none !important;
 }
 .mobile-shell .shuage-feed .shuage-info {
   position: absolute;
@@ -12756,6 +12763,9 @@
 .mobile-shell .shuage-feed .shuage-action.more svg {
   width: calc(var(--u) * 44) !important;
   height: calc(var(--u) * 64) !important;
+}
+.mobile-shell .shuage-feed .shuage-action.downloaded svg {
+  color: var(--accent-text);
 }
 .mobile-shell .shuage-feed .shuage-badge {
   position: absolute;

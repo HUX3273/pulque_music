@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { Track } from '@shared/types'
 import {
-  Download,
+  CheckCircle2,
+  FileText,
   Heart,
   ListPlus,
   MessageCircle,
@@ -23,10 +24,12 @@ import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { getLyricWindow } from '@/lib/lrc'
 import { isFavoriteTrack } from '@/lib/localSync'
+import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
 import { formatCount } from '@/lib/utils'
 import { resolveBestCover } from '@/lib/coverResolver'
 import { Cover } from './Cover'
+import { QqDownload } from './QqIcons'
 
 interface ShuageFeedProps {
   tabs?: string[]
@@ -191,23 +194,18 @@ function FeedPage({
         <button type="button" className="shuage-action" onClick={onSearch} tabIndex={interactive ? 0 : -1} aria-label="搜索相似歌曲">
           <Search size={56} strokeWidth={1.8} />
         </button>
-        <button type="button" className="shuage-action" onClick={onLyricMatch} tabIndex={interactive ? 0 : -1} aria-label="匹配歌词">
-          <MicVocal size={56} strokeWidth={1.8} />
-          <em className="shuage-badge text">上新</em>
+        <button type="button" className="shuage-action" onClick={onLyricMatch} tabIndex={interactive ? 0 : -1} aria-label="匹配歌词" title="匹配歌词">
+          <FileText size={56} strokeWidth={1.8} />
         </button>
         <button
           type="button"
           className={`shuage-action${downloaded ? ' downloaded' : ''}`}
           onClick={onDownload}
           tabIndex={interactive ? 0 : -1}
-          aria-label={downloaded ? '已下载' : '下载'}
+          aria-label={downloaded ? '已下载到本地' : '下载'}
+          title={downloaded ? '已下载到本地' : '下载'}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 4.2v10.6" />
-            <path d="m7.6 10.6 4.4 4.4 4.4-4.4" />
-            <path d="M4.3 15.6c1 2.9 3.9 4.2 7.7 4.2s6.7-1.3 7.7-4.2" />
-          </svg>
-          <em className="shuage-coin">¥</em>
+          {downloaded ? <CheckCircle2 size={56} strokeWidth={1.8} /> : <QqDownload size={56} />}
         </button>
         <button type="button" className="shuage-action" onClick={onComments} tabIndex={interactive ? 0 : -1} aria-label="评论">
           <MessageCircle size={54} strokeWidth={1.8} />
@@ -270,6 +268,7 @@ export function ShuageFeed({
 
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const localTracks = useLibraryStore((s) => s.localTracks)
   const tasks = useDownloadsStore((s) => s.tasks)
 
   const navigate = useAppStore((s) => s.navigate)
@@ -388,14 +387,7 @@ export function ShuageFeed({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.source, track?.id, lyricCache, lyricLoadingMap])
 
-  const isDownloaded = (t: Track) =>
-    tasks.some(
-      (task) =>
-        task.status === 'completed' &&
-        ((task.track.source === t.source && task.track.id === t.id) ||
-          Boolean(task.resolvedTrack && task.resolvedTrack.source === t.source && task.resolvedTrack.id === t.id))
-    )
-
+  
   useEffect(() => {
     if (!track) return
     useLyricsStore.getState().fetch(track).catch(() => undefined)
@@ -946,6 +938,7 @@ export function ShuageFeed({
     const tDuration = active ? trackDuration : t.duration || 0
     const tProgress = active ? progress : 0
     const fav = isFavoriteTrack(favorites, t)
+    const downloadedInfo = getDownloadedTrackInfo(t, tasks, localTracks)
     return (
       <FeedPage
         key={role}
@@ -954,7 +947,7 @@ export function ShuageFeed({
         pageRef={pageRef}
         lines={getLyricLines(t, active)}
         fav={fav}
-        downloaded={isDownloaded(t)}
+        downloaded={Boolean(downloadedInfo)}
         commentCount={active ? commentCount : null}
         progress={tProgress}
         timeLabel={active ? feedTime(seekPreview != null ? (seekPreview * trackDuration) / 1000 : renderNow / 1000) : '00:00'}
@@ -967,7 +960,7 @@ export function ShuageFeed({
         onDownload={
           active
             ? () => {
-                if (isDownloaded(t)) toast.info('已下载到本地', t.name)
+                if (downloadedInfo) toast.info('已下载到本地', downloadedInfo.fileName)
                 else openDownloadDialog([t], t.name)
               }
             : undefined

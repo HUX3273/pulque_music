@@ -11,7 +11,8 @@ import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { getLyricWindow } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { findLocalTrackForOnline, isFavoriteTrack } from '@/lib/localSync'
+import { isFavoriteTrack } from '@/lib/localSync'
+import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
 import { openTrackMenu } from '@/lib/menus'
 import { cn, formatTime, sourceLabel } from '@/lib/utils'
@@ -330,48 +331,7 @@ export function MobileFullPlayer() {
 
   const isFav = currentTrack ? isFavoriteTrack(favorites, currentTrack) : false
   const downloadTasks = useDownloadsStore((s) => s.tasks)
-  const localMatch = currentTrack
-    ? currentTrack.source === 'local'
-      ? currentTrack.filePath
-        ? currentTrack
-        : null
-      : findLocalTrackForOnline(currentTrack, localTracks)
-    : null
-  const completedDownload = currentTrack
-    ? downloadTasks.find((task) => {
-        if (task.status !== 'completed') return false
-        if (task.track.source === currentTrack.source && task.track.id === currentTrack.id) return true
-        if (
-          task.resolvedTrack &&
-          task.resolvedTrack.source === currentTrack.source &&
-          task.resolvedTrack.id === currentTrack.id
-        ) {
-          return true
-        }
-        if (
-          currentTrack.source === 'local' &&
-          task.fileName &&
-          currentTrack.fileName &&
-          task.fileName.toLowerCase() === currentTrack.fileName.toLowerCase()
-        ) {
-          return true
-        }
-        if (
-          currentTrack.source === 'local' &&
-          task.fileName &&
-          currentTrack.filePath &&
-          currentTrack.filePath.toLowerCase().endsWith('/' + task.fileName.toLowerCase())
-        ) {
-          return true
-        }
-        return false
-      })
-    : null
-  const downloadedInfo = localMatch
-    ? { name: localMatch.name, fileName: localMatch.fileName || localMatch.name }
-    : completedDownload
-      ? { name: completedDownload.track.name, fileName: completedDownload.fileName || completedDownload.track.name }
-      : null
+  const downloadedInfo = getDownloadedTrackInfo(currentTrack, downloadTasks, localTracks)
   const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const bufferedPct = Math.min(100, buffered * 100)

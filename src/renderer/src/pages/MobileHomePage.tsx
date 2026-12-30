@@ -10,6 +10,14 @@ import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
 import { isFavoriteTrack } from '@/lib/localSync'
+import {
+  buildDailyMix,
+  buildDiscoveryMix,
+  buildRedTracks,
+  dedupeTrackLists,
+  seededShuffle,
+  trackIdentity
+} from '@/lib/recommendMix'
 import { ShuageFeed } from '@/components/ShuageFeed'
 import { MobileSquarePage } from './MobileSquarePage'
 
@@ -39,40 +47,9 @@ function tabIndexFromStore(tab: string): number {
   return i >= 0 ? i : 0
 }
 
-function seededShuffle<T>(input: T[], seed: string): T[] {
-  let h = 2166136261
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  const rand = () => {
-    h = Math.imul(h ^ (h >>> 15), 2246822507)
-    h = Math.imul(h ^ (h >>> 13), 3266489909)
-    return ((h >>> 0) % 100000) / 100000
-  }
-  const arr = [...input]
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1))
-    ;[arr[i], arr[j]] = [arr[j], arr[i]]
-  }
-  return arr
-}
-
 function todayKey(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function buildDaily30(poolTracks: Track[]): Track[] {
-  const seen = new Set<string>()
-  const pool: Track[] = []
-  for (const t of poolTracks) {
-    const key = `${t.source}:${t.id}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    pool.push(t)
-  }
-  return seededShuffle(pool, `daily30:${todayKey()}`).slice(0, 30)
 }
 
 export function MobileHomePage() {
@@ -138,7 +115,10 @@ export function MobileHomePage() {
 
   useEffect(() => {
     if (!data) return
-    const ids = [...data.recommended.slice(0, 3).map((p) => p.id), ...data.charts.slice(0, 2).map((p) => p.id)]
+    const ids = [
+      ...data.recommended.slice(0, 6).map((p) => p.id),
+      ...data.charts.slice(0, 3).map((p) => p.id)
+    ]
     let cancelled = false
     for (const id of ids) {
       if (fetchedRef.current.has(id)) continue
@@ -168,21 +148,13 @@ export function MobileHomePage() {
   }, [recommended, charts])
 
   const forYouTracks = recommended[0] ? tracksByPl[recommended[0].id] || [] : []
+  const historyTracks = useMemo(() => history.map((h) => h.track), [history])
+
+  // 首页推荐多样性：红心栏最多保留 3 首用户收藏，其余位置放多歌单里未收藏/未听过的「同频好歌」
   const redTracks = useMemo(() => {
-    const pool: Track[] = []
-    const seen = new Set<string>()
-    const push = (t: Track | undefined | null) => {
-      if (!t) return
-      const key = `${t.source}:${t.id}`
-      if (seen.has(key)) return
-      seen.add(key)
-      pool.push(t)
-    }
-    for (const t of favorites) push(t)
-    for (const h of history) push(h.track)
-    for (const t of forYouTracks) push(t)
-    return pool.slice(0, 9)
-  }, [favorites, history, forYouTracks])
+    const discovery = dedupeTrackLists([forYouTracks, ...Object.values(tracksByPl)])
+    return buildRedTracks(favorites, historyTracks, discovery, `red:${todayKey()}`, 9)
+  }, [favorites, historyTracks, forYouTracks, tracksByPl])
 
   const redColumns = useMemo(() => {
     const cols: Track[][] = []
@@ -190,35 +162,31 @@ export function MobileHomePage() {
     return cols
   }, [redTracks])
 
+  // Daily 30：优先全部使用多歌单里未收藏的新歌，新歌不足 30 首时才用其余候选补齐
   const dailyTracks = useMemo(() => {
-    const pool: Track[] = []
-    for (const pl of recommended.slice(0, 3)) pool.push(...(tracksByPl[pl.id] || []))
-    if (pool.length < 30) pool.push(...forYouTracks)
-    return buildDaily30(pool)
-  }, [recommended, tracksByPl, forYouTracks])
+    const all = dedupeTrackLists([
+      ...recommended.slice(0, 6).map((pl) => tracksByPl[pl.id]),
+      ...charts.slice(0, 3).map((pl) => tracksByPl[pl.id]),
+      forYouTracks
+    ])
+    return buildDailyMix(favorites, all, `daily:${todayKey()}`, 30)
+  }, [favorites, recommended, charts, tracksByPl, forYouTracks])
 
   const forYouMix = useMemo(() => {
-    const pool: Track[] = []
-    for (const t of favorites) pool.push(t)
-    for (const h of history) pool.push(h.track)
-    for (const t of forYouTracks) pool.push(t)
-    for (const pl of recommended.slice(1, 3)) pool.push(...(tracksByPl[pl.id] || []))
-    const seen = new Set<string>()
-    const unique: Track[] = []
-    for (const t of pool) {
-      const key = `${t.source}:${t.id}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      unique.push(t)
-    }
-    return seededShuffle(unique, `foryou:${todayKey()}`).slice(0, 50)
-  }, [favorites, history, forYouTracks, recommended, tracksByPl])
+    const discovery = dedupeTrackLists([
+      forYouTracks,
+      ...recommended.slice(0, 6).map((pl) => tracksByPl[pl.id]),
+      ...charts.slice(0, 3).map((pl) => tracksByPl[pl.id]),
+      ...Object.values(tracksByPl)
+    ])
+    return buildDiscoveryMix(discovery, favorites, historyTracks, 50, `foryou:${todayKey()}`)
+  }, [favorites, historyTracks, forYouTracks, recommended, charts, tracksByPl])
 
   const playForYou = async () => {
     let tracks = forYouMix
     if (!tracks.length) {
       const lists = await Promise.all(
-        recommended.slice(0, 2).map(async (pl) => {
+        recommended.slice(0, 4).map(async (pl) => {
           const cached = tracksByPl[pl.id]
           if (cached?.length) return cached
           try {
@@ -229,29 +197,21 @@ export function MobileHomePage() {
           }
         })
       )
-      const pool = [...favorites, ...history.map((h) => h.track), ...lists.flat()]
-      const seen = new Set<string>()
-      const unique = pool.filter((t) => {
-        const key = `${t.source}:${t.id}`
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-      tracks = seededShuffle(unique, `foryou:${todayKey()}`).slice(0, 50)
+      tracks = buildDiscoveryMix(lists.flat(), favorites, historyTracks, 50, `foryou:${todayKey()}`)
     }
     if (!tracks.length) {
       toast.info('正在准备 For You', '请稍后再试')
       return
     }
     await playAll(tracks, 0)
-    toast.success('For You', '已为你混合播放喜欢、最近播放与推荐')
+    toast.success('For You', '已为你混合播放新鲜推荐、喜欢与最近播放')
   }
 
   const playDaily = async () => {
     let tracks = dailyTracks
     if (!tracks.length) {
       const lists = await Promise.all(
-        recommended.slice(0, 3).map(async (pl) => {
+        recommended.slice(0, 5).map(async (pl) => {
           const cached = tracksByPl[pl.id]
           if (cached?.length) return cached
           try {
@@ -262,7 +222,7 @@ export function MobileHomePage() {
           }
         })
       )
-      tracks = buildDaily30(lists.flat())
+      tracks = buildDailyMix(favorites, lists.flat(), `daily:${todayKey()}`, 30)
       if (tracks.length) setTracksByPl((prev) => ({ ...prev, [recommended[0]?.id || 'daily']: lists[0] || [] }))
     }
     if (!tracks.length) {
@@ -313,20 +273,9 @@ export function MobileHomePage() {
     if (busyId) return
     setBusyId(pl?.id || 'mood')
     try {
-      const pool: Track[] = []
-      const seen = new Set<string>()
-      const push = (t: Track | undefined | null) => {
-        if (!t) return
-        const key = `${t.source}:${t.id}`
-        if (seen.has(key)) return
-        seen.add(key)
-        pool.push(t)
-      }
-      for (const t of favorites) push(t)
-      for (const h of history) push(h.track)
-      const ids = Array.from(new Set([pl?.id, ...recommended.slice(0, 4).map((p) => p.id)].filter(Boolean) as string[]))
+      const ids = Array.from(new Set([pl?.id, ...recommended.slice(0, 5).map((p) => p.id)].filter(Boolean) as string[]))
       const lists = await Promise.all(
-        ids.slice(0, 4).map(async (id) => {
+        ids.slice(0, 6).map(async (id) => {
           const cached = tracksByPl[id]
           if (cached?.length) return cached
           try {
@@ -337,20 +286,21 @@ export function MobileHomePage() {
           }
         })
       )
-      for (const list of lists) for (const t of list) push(t)
-      if (pool.length < 8) {
+      const extra: Track[] = []
+      if (dedupeTrackLists([...lists, forYouTracks]).length < 12) {
         try {
           const res = await window.pulque.api.search('轻音乐 治愈 华语', 'all', 1, 30)
-          for (const t of res.items || []) push(t)
+          for (const t of res.items || []) extra.push(t)
         } catch {
           // ignore fallback search failure
         }
       }
-      if (!pool.length) {
+      const discovery = dedupeTrackLists([...lists, forYouTracks, extra])
+      const queue = buildDiscoveryMix(discovery, favorites, historyTracks, 50, `mood:${todayKey()}`)
+      if (!queue.length) {
         toast.info('心情电台正在准备中', '请稍后再试，或先去搜索喜欢的歌曲')
         return
       }
-      const queue = seededShuffle(pool, `mood:${todayKey()}`).slice(0, 50)
       await playAll(queue, 0)
       toast.success('心情电台', `已为你播放今日心情电台 · ${queue.length} 首`)
     } catch (err) {
@@ -413,7 +363,7 @@ export function MobileHomePage() {
       let score = 1 + Math.random() * 2.2
       for (const a of t.artist || []) score += affinity.get(norm(a)) || 0
       const key = `${t.source}:${t.id}`
-      if (favKeys.has(key)) score += 2
+      if (favKeys.has(key)) score += 0.4
       if (t.popularity && t.popularity > 1) score += Math.min(3, t.popularity)
       const plays = playCounts.get(key) || 0
       if (plays > 0) score += Math.min(3, Math.log2(plays + 1))
@@ -447,6 +397,24 @@ export function MobileHomePage() {
       }
       queue.push(pick.t)
       if (primary) artistCounts.set(primary, count + 1)
+    }
+    // 收藏歌曲在刷歌队列中最多保留 8 首，其余用未收藏候选替换，保证刷歌也能持续遇到新歌
+    const favInQueue = queue.filter((t) => favKeys.has(trackIdentity(t))).length
+    if (favInQueue > 8) {
+      const inQueue = new Set(queue.map(trackIdentity))
+      const spare = scored
+        .filter((item) => !favKeys.has(trackIdentity(item.t)) && !inQueue.has(trackIdentity(item.t)))
+        .sort((a, b) => b.score - a.score)
+        .map((item) => item.t)
+      let keptFav = 0
+      for (let i = 0; i < queue.length; i++) {
+        if (!favKeys.has(trackIdentity(queue[i]))) continue
+        keptFav++
+        if (keptFav > 8 && spare.length) {
+          const replacement = spare.shift()
+          if (replacement) queue[i] = replacement
+        }
+      }
     }
     return queue
   }
