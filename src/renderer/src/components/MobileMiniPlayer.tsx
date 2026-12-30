@@ -7,19 +7,44 @@ import { MarqueeText } from './MarqueeText'
 import { setCoverTransitionFrom } from '@/lib/coverTransition'
 import { isFavoriteTrack } from '@/lib/localSync'
 
+/** 进度环单独订阅播放进度，避免 4Hz timeupdate 带着整个迷你播放条（封面/跑马灯）重渲染 */
+function MiniProgressRing() {
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const duration = usePlayerStore((s) => s.duration)
+  const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
+  return (
+    <svg className="qq-mini-ring" viewBox="0 0 100 100" aria-hidden="true">
+      <path
+        d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
+        fill="none"
+        stroke="rgba(255,255,255,0.18)"
+        strokeWidth="5"
+      />
+      <path
+        d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
+        fill="none"
+        stroke="#1ed760"
+        strokeWidth="5"
+        strokeLinecap="round"
+        pathLength={100}
+        strokeDasharray="100"
+        strokeDashoffset={100 - Math.max(0.01, pct)}
+        style={{ transition: 'stroke-dashoffset 0.25s linear' }}
+      />
+    </svg>
+  )
+}
+
 export function MobileMiniPlayer() {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const isLoading = usePlayerStore((s) => s.isLoading)
-  const currentTime = usePlayerStore((s) => s.currentTime)
-  const duration = usePlayerStore((s) => s.duration)
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
 
   if (!currentTrack) return null
-  const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
   const isFav = isFavoriteTrack(favorites, currentTrack)
   const vip = Number(currentTrack.fee || 0) === 1 || Number(currentTrack.fee || 0) === 4
   const artistText = currentTrack.artist.join(' / ') || '未知歌手'
@@ -36,25 +61,7 @@ export function MobileMiniPlayer() {
     <div className="mobile-mini-player qq-mini" onClick={(e) => openFull(e.target)}>
       <div className="qq-mini-cover">
         <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="qq-mini-cover-inner" />
-        <svg className="qq-mini-ring" viewBox="0 0 100 100" aria-hidden="true">
-          <path
-            d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
-            fill="none"
-            stroke="rgba(255,255,255,0.18)"
-            strokeWidth="5"
-          />
-          <path
-            d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"
-            fill="none"
-            stroke="#1ed760"
-            strokeWidth="5"
-            strokeLinecap="round"
-            pathLength={100}
-            strokeDasharray="100"
-            strokeDashoffset={100 - Math.max(0.01, pct)}
-            style={{ transition: 'stroke-dashoffset 0.25s linear' }}
-          />
-        </svg>
+        <MiniProgressRing />
       </div>
       <div className="qq-mini-meta">
         <div className="qq-mini-title"><MarqueeText text={`${currentTrack.name} - ${artistText}`} speed={32} hold={1800} /></div>

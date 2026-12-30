@@ -22,6 +22,7 @@ import { ShuageFeed } from '@/components/ShuageFeed'
 import { MobileSquarePage } from './MobileSquarePage'
 
 let mobileHomeCache: HomeData | null = null
+let mobileHomeCacheAt = 0
 
 function readHomeCache(): HomeData | null {
   if (mobileHomeCache) return mobileHomeCache
@@ -31,6 +32,7 @@ function readHomeCache(): HomeData | null {
     const parsed = JSON.parse(raw) as { at?: number; data?: HomeData }
     if (parsed?.data && parsed.at && Date.now() - parsed.at < 30 * 60_000) {
       mobileHomeCache = parsed.data
+      mobileHomeCacheAt = parsed.at
       return parsed.data
     }
   } catch {
@@ -95,6 +97,7 @@ export function MobileHomePage() {
     try {
       const d = await window.pulque.api.home(force)
       mobileHomeCache = d
+      mobileHomeCacheAt = Date.now()
       if (force) {
         // 下拉刷新 / 换一批：清空歌单曲目抓取标记并换一组混合种子，确保推荐内容真的换新
         fetchedRef.current.clear()
@@ -115,8 +118,14 @@ export function MobileHomePage() {
   }
 
   useEffect(() => {
-    if (initialDataRef.current) load(true).catch(() => undefined)
-    else load().catch(() => undefined)
+    // 返回首页时若缓存还新鲜则不再强制重拉（避免每次切回首页都闪刷新/换内容造成卡顿）；
+    // 下拉刷新与“换一批”仍会显式 force 刷新。
+    if (initialDataRef.current && Date.now() - mobileHomeCacheAt > 3 * 60_000) {
+      load(true).catch(() => undefined)
+    } else if (!initialDataRef.current) {
+      load().catch(() => undefined)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const loadRef = useRef(load)

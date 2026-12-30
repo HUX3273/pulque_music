@@ -10,7 +10,7 @@ import { useSettingsStore } from '@/store/settings'
 import { useAppStore, type MenuItem } from '@/store/app'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
-import { getLyricWindow } from '@/lib/lrc'
+import { getLyricWindow, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
@@ -116,6 +116,120 @@ const MobileQueueList = memo(function MobileQueueList({
   )
 })
 
+/** 进度条单独订阅 4Hz 的播放进度，父级大组件不随 timeupdate 重渲染 */
+function MobileProgressBar() {
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const duration = usePlayerStore((s) => s.duration)
+  const buffered = usePlayerStore((s) => s.buffered)
+  const seek = usePlayerStore((s) => s.seek)
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+  const bufferedPct = Math.min(100, buffered * 100)
+  const style = useMemo(
+    () =>
+      ({
+        '--progress': `${progressPct}%`,
+        '--buffered': `${bufferedPct}%`
+      }) as CSSProperties,
+    [progressPct, bufferedPct]
+  )
+  return (
+    <div className="mobile-full-progress">
+      <input
+        type="range"
+        className="range-slider progress-slider"
+        min={0}
+        max={Math.max(1, duration / 1000)}
+        step={0.1}
+        value={Math.min(duration / 1000 || 0, currentTime / 1000)}
+        disabled={duration <= 0}
+        onChange={(e) => seek(Number(e.target.value))}
+        style={style}
+        aria-label="播放进度"
+      />
+      <div className="mobile-full-times">
+        <span>{formatTime(currentTime / 1000)}</span>
+        <span>{formatTime(duration / 1000)}</span>
+      </div>
+    </div>
+  )
+}
+
+/** 封面页歌词预览行单独订阅进度，只重渲染这一行文本 */
+function MobileLyricPreview({
+  parsed,
+  loading,
+  showTranslation,
+  onClick
+}: {
+  parsed: ParsedLyrics | null
+  loading: boolean
+  showTranslation: boolean
+  onClick: () => void
+}) {
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const lyricWindow = useMemo(() => getLyricWindow(parsed, currentTime), [parsed, currentTime])
+  return (
+    <button type="button" className="mobile-full-lyric-preview" onClick={onClick}>
+      <span>{lyricWindow.current || (loading ? '歌词加载中…' : '暂无歌词')}</span>
+      {showTranslation && lyricWindow.translation && (
+        <em className="mobile-full-lyric-preview-trans">{lyricWindow.translation}</em>
+      )}
+    </button>
+  )
+}
+
+/** 歌词页主体单独订阅进度，换行时只更新歌词视图，播放器其余部分保持不动 */
+const MobileLyricsLive = memo(function MobileLyricsLive({
+  parsed,
+  track,
+  loading,
+  error,
+  showTranslation,
+  fontSize,
+  autoScroll,
+  onRematch
+}: {
+  parsed: ParsedLyrics | null
+  track: Track
+  loading: boolean
+  error: string
+  showTranslation: boolean
+  fontSize: number
+  autoScroll: boolean
+  onRematch: (track: Track) => void
+}) {
+  const currentTime = usePlayerStore((s) => s.currentTime)
+  const seek = usePlayerStore((s) => s.seek)
+  return (
+    <div className="mobile-full-lyrics-body">
+      <LyricsView
+        parsed={parsed}
+        currentTime={currentTime}
+        onSeek={seek}
+        variant="full"
+        loading={loading}
+        emptyText={error ? '歌词加载失败' : '暂无歌词'}
+        emptyAction={
+          !loading ? (
+            <button
+              type="button"
+              className="mobile-full-lyric-rematch"
+              onClick={() => onRematch(track)}
+            >
+              <RefreshCw size={14} />
+              重新匹配歌词
+            </button>
+          ) : undefined
+        }
+        scrollRatio={0.17}
+        showTranslation={showTranslation}
+        fontSize={fontSize}
+        autoScroll={autoScroll}
+      />
+    </div>
+  )
+})
+
 export function MobileFullPlayer() {
   const open = usePlayerStore((s) => s.fullPlayerOpen)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
@@ -124,9 +238,6 @@ export function MobileFullPlayer() {
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const isLoading = usePlayerStore((s) => s.isLoading)
   const isBuffering = usePlayerStore((s) => s.isBuffering)
-  const currentTime = usePlayerStore((s) => s.currentTime)
-  const duration = usePlayerStore((s) => s.duration)
-  const buffered = usePlayerStore((s) => s.buffered)
   const rate = usePlayerStore((s) => s.rate)
   const mode = usePlayerStore((s) => s.mode)
   const playSource = usePlayerStore((s) => s.playSource)
@@ -141,7 +252,6 @@ export function MobileFullPlayer() {
   const togglePlay = usePlayerStore((s) => s.togglePlay)
   const next = usePlayerStore((s) => s.next)
   const prev = usePlayerStore((s) => s.prev)
-  const seek = usePlayerStore((s) => s.seek)
   const setRate = usePlayerStore((s) => s.setRate)
   const cycleMode = usePlayerStore((s) => s.cycleMode)
   const switchTrackSource = usePlayerStore((s) => s.switchTrackSource)
@@ -244,25 +354,45 @@ export function MobileFullPlayer() {
 
   useLayoutEffect(() => {
     if (sheet !== 'queue') return
-    let raf = 0
+    let raf1 = 0
+    let raf2 = 0
+    let timer = 0
+    let located = false
     const scrollToActive = () => {
-      const container = sheetRef.current
-      if (!container) return
+      const sheetEl = sheetRef.current
+      if (!sheetEl || sheetEl.clientHeight <= 1) return false
+      // 标题栏固定、真正滚动的是里面的 .mobile-queue-list
+      const container = (sheetEl.querySelector('.mobile-queue-list') as HTMLElement | null) || sheetEl
+      if (container.clientHeight <= 1) return false
       const active = container.querySelector('.mobile-queue-item.active') as HTMLElement | null
-      if (!active) return
+      if (!active) return true
       const cRect = container.getBoundingClientRect()
       const aRect = active.getBoundingClientRect()
+      // 队列 DOM 尚未完成布局时 rect 为 0，等下一帧再定位
+      if (aRect.height <= 0 || aRect.width <= 0) return false
       const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
       const target = Math.min(
         maxTop,
         Math.max(0, container.scrollTop + (aRect.top - cRect.top) - container.clientHeight / 2 + active.clientHeight / 2)
       )
       if (Math.abs(container.scrollTop - target) > 1) container.scrollTop = target
+      located = true
+      return true
+    }
+    const run = () => {
+      if (scrollToActive()) return
+      raf2 = window.requestAnimationFrame(() => {
+        if (!scrollToActive()) window.setTimeout(scrollToActive, 80)
+      })
     }
     scrollToActive()
-    raf = window.requestAnimationFrame(scrollToActive)
+    if (!located) raf1 = window.requestAnimationFrame(run)
+    // 面板入场首帧布局未就绪时补一次定位
+    if (!located) timer = window.setTimeout(() => { if (!located) scrollToActive() }, 160)
     return () => {
-      if (raf) window.cancelAnimationFrame(raf)
+      if (raf1) window.cancelAnimationFrame(raf1)
+      if (raf2) window.cancelAnimationFrame(raf2)
+      window.clearTimeout(timer)
     }
   }, [sheet, currentIndex, currentTrack?.id, queue.length])
 
@@ -389,25 +519,13 @@ export function MobileFullPlayer() {
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
-  const lyricWindow = useMemo(() => getLyricWindow(parsed, currentTime), [parsed, currentTime])
 
   const isFav = currentTrack ? isFavoriteTrack(favorites, currentTrack) : false
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const downloadedInfo = getDownloadedTrackInfo(currentTrack, downloadTasks, localTracks)
   const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
-  const bufferedPct = Math.min(100, buffered * 100)
   const busy = isLoading || isBuffering
   const sleepRemaining = sleepTimerEndAt ? Math.max(0, sleepTimerEndAt - now) : 0
-
-  const style = useMemo(
-    () =>
-      ({
-        '--progress': `${progressPct}%`,
-        '--buffered': `${bufferedPct}%`
-      }) as CSSProperties,
-    [progressPct, bufferedPct]
-  )
 
   if (!open) return null
 
@@ -938,12 +1056,12 @@ export function MobileFullPlayer() {
                   <span key={tag} className="mobile-full-pill">{tag}</span>
                 ))}
               </div>
-              <button type="button" className="mobile-full-lyric-preview" onClick={() => setView('lyrics')}>
-                <span>{lyricWindow.current || (lyricLoading ? '歌词加载中…' : '暂无歌词')}</span>
-                {showLyricTranslation && lyricWindow.translation && (
-                  <em className="mobile-full-lyric-preview-trans">{lyricWindow.translation}</em>
-                )}
-              </button>
+              <MobileLyricPreview
+                parsed={parsed}
+                loading={lyricLoading}
+                showTranslation={showLyricTranslation}
+                onClick={() => setView('lyrics')}
+              />
             </div>
 
             <div className="mobile-full-bottom">
@@ -983,24 +1101,7 @@ export function MobileFullPlayer() {
                 </button>
               </div>
 
-              <div className="mobile-full-progress">
-                <input
-                  type="range"
-                  className="range-slider progress-slider"
-                  min={0}
-                  max={Math.max(1, duration / 1000)}
-                  step={0.1}
-                  value={Math.min(duration / 1000 || 0, currentTime / 1000)}
-                  disabled={duration <= 0}
-                  onChange={(e) => seek(Number(e.target.value))}
-                  style={style}
-                  aria-label="播放进度"
-                />
-                <div className="mobile-full-times">
-                  <span>{formatTime(currentTime / 1000)}</span>
-                  <span>{formatTime(duration / 1000)}</span>
-                </div>
-              </div>
+              <MobileProgressBar />
 
               <div className="mobile-full-controls">
                 <button type="button" className="mobile-full-side-btn" onClick={cycleMode} aria-label={`播放模式：${MODE_LABELS[mode]}`}>
@@ -1037,32 +1138,16 @@ export function MobileFullPlayer() {
                   <QqHeart size={28} filled={isFav} />
                 </button>
               </div>
-              <div className="mobile-full-lyrics-body">
-                <LyricsView
-                  parsed={parsed}
-                  currentTime={currentTime}
-                  onSeek={seek}
-                  variant="full"
-                  loading={lyricLoading}
-                  emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
-                  emptyAction={
-                    !lyricLoading ? (
-                      <button
-                        type="button"
-                        className="mobile-full-lyric-rematch"
-                        onClick={() => openLyricMatch(currentTrack)}
-                      >
-                        <RefreshCw size={14} />
-                        重新匹配歌词
-                      </button>
-                    ) : undefined
-                  }
-                  scrollRatio={0.17}
-                  showTranslation={showLyricTranslation}
-                  fontSize={lyricsFontSize}
-                  autoScroll={lyricsAutoScroll}
-                />
-              </div>
+              <MobileLyricsLive
+                parsed={parsed}
+                track={currentTrack}
+                loading={lyricLoading}
+                error={lyricError}
+                showTranslation={showLyricTranslation}
+                fontSize={lyricsFontSize}
+                autoScroll={lyricsAutoScroll}
+                onRematch={openLyricMatch}
+              />
             </div>
 
             <div className="mobile-full-bottom mobile-full-bottom-lyrics">

@@ -125,15 +125,12 @@ export default function App() {
   const favorites = useLibraryStore((s) => s.favorites)
   const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
-  const currentTime = usePlayerStore((s) => s.currentTime)
   const queueLength = usePlayerStore((s) => s.queue.length)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
   const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
 
   const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
-  const lyricWindow = getLyricWindow(parsedLyrics, currentTime)
-  const lyricSyncTick = Math.floor(currentTime / 2000)
 
   useEffect(() => {
     if (!currentTrack) return
@@ -183,6 +180,40 @@ export default function App() {
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+    }
+  }, [])
+
+  // 空闲时预热安卓端高频子页面与播放器代码块，首次进入时不再等待动态 import 导致过渡空窗/卡顿
+  useEffect(() => {
+    if (!isMobileApp()) return
+    let cancelled = false
+    const warm = () => {
+      if (cancelled) return
+      const jobs = [
+        import('@/components/MobileFullPlayer'),
+        import('@/pages/MobileLikedPage'),
+        import('@/pages/MobileLocalPage'),
+        import('@/pages/MobilePlaylistsPage'),
+        import('@/pages/MobileSettingsPage'),
+        import('@/pages/MobileHistoryPage'),
+        import('@/pages/MobileSquarePage'),
+        import('@/pages/MobileDownloadsPage'),
+        import('@/pages/MobilePlaylistPage')
+      ]
+      for (const job of jobs) job.catch(() => undefined)
+    }
+    const w = window as any
+    let idleId: number | undefined
+    let timerId: number | undefined
+    if (typeof w.requestIdleCallback === 'function') {
+      idleId = w.requestIdleCallback(warm, { timeout: 1800 })
+    } else {
+      timerId = window.setTimeout(warm, 600)
+    }
+    return () => {
+      cancelled = true
+      if (idleId !== undefined && typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(idleId)
+      if (timerId !== undefined) window.clearTimeout(timerId)
     }
   }, [])
 
@@ -518,16 +549,16 @@ export default function App() {
 
   useEffect(() => {
     pushDesktopLyricState()
+    // 注意：这里只跟随歌曲/歌词/设置/播放状态变化；播放进度不再订阅，
+    // 否则 App 根组件会随 timeupdate 每 250ms 整树重渲染，导致页面切换和滚动严重卡顿。
+    // 后台悬浮窗的逐行/进度由下面的定时器与 visibilitychange 即时推送接管。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     desktopLyricVisible,
     desktopLyricLocked,
     isPlaying,
     currentTrack?.id,
-    lyricWindow.current,
-    lyricWindow.next,
-    lyricWindow.translation,
-    lyricSyncTick,
+    currentTrack?.source,
     parsedLyrics,
     settings.desktopLyricFontSize,
     settings.desktopLyricColor,
