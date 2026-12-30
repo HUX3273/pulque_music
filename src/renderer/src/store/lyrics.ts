@@ -1,5 +1,12 @@
 import { create } from 'zustand'
+import { Preferences } from '@capacitor/preferences'
 import type { LyricOverride, Track } from '@shared/types'
+import {
+  INSTRUMENTAL_LYRICS_TEXT,
+  isInstrumentalLyric,
+  isInstrumentalLyricResult,
+  isInstrumentalTrack
+} from '@shared/instrumental'
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed } from '@/lib/localSync'
@@ -31,6 +38,136 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 
 export function lyricKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}:${track.id}`
+}
+
+const LEGACY_LYRIC_KEY = 'pulque_lyrics_cache_v1'
+const LYRIC_PREF_KEY = 'qiyin_lyrics_cache_v2'
+const MAX_PERSISTED_LYRICS = 50
+const MAX_PERSISTED_LYRIC_CHARS = 900_000
+
+type PersistedLyricEntry = { parsed: ParsedLyrics; savedAt: number }
+let persistedLyrics: Record<string, PersistedLyricEntry> = {}
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+let listenersBound = false
+
+function boundLyricFlushListeners(): void {
+  if (listenersBound || typeof document === 'undefined') return
+  listenersBound = true
+  try {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushPersistedLyrics()
+    })
+    window.addEventListener('pagehide', () => flushPersistedLyrics())
+  } catch {
+    // ignore
+  }
+}
+
+/** 首屏渲染前从原生偏好存储恢复歌词缓存，并迁移旧版 localStorage 缓存。 */
+export async function hydrateLyricsCache(): Promise<void> {
+  boundLyricFlushListeners()
+  try {
+    const { value } = await Preferences.get({ key: LYRIC_PREF_KEY })
+    const parsed = value ? JSON.parse(value) : null
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [key, entry] of Object.entries(parsed as Record<string, PersistedLyricEntry>)) {
+        if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
+          persistedLyrics[key] = entry
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const raw = localStorage.getItem(LEGACY_LYRIC_KEY)
+    if (raw) {
+      const legacy = JSON.parse(raw)
+      if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+        let migrated = false
+        for (const [key, entry] of Object.entries(legacy as Record<string, PersistedLyricEntry>)) {
+          if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
+            persistedLyrics[key] = entry
+            migrated = true
+          }
+        }
+        localStorage.removeItem(LEGACY_LYRIC_KEY)
+        if (migrated) schedulePersistLyrics()
+      }
+    }
+  } catch {
+    // ignore broken legacy cache
+  }
+}
+
+function loadPersistedLyric(key: string): ParsedLyrics | null {
+  const entry = persistedLyrics[key]
+  if (!entry || !entry.parsed || !Array.isArray(entry.parsed.lines)) return null
+  return entry.parsed
+}
+
+function schedulePersistLyrics(): void {
+  if (persistTimer) return
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    persistLyricsNow()
+  }, 300)
+}
+
+function flushPersistedLyrics(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  persistLyricsNow()
+}
+
+function persistLyricsNow(): void {
+  try {
+    const entries = Object.entries(persistedLyrics).sort(
+      (a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)
+    )
+    const kept: Record<string, PersistedLyricEntry> = {}
+    let total = 0
+    for (const [key, entry] of entries) {
+      if (Object.keys(kept).length >= MAX_PERSISTED_LYRICS) break
+      let len = 0
+      try {
+        len = JSON.stringify(entry).length
+      } catch {
+        continue
+      }
+      if (total + len > MAX_PERSISTED_LYRIC_CHARS) break
+      kept[key] = entry
+      total += len
+    }
+    persistedLyrics = kept
+    Preferences.set({ key: LYRIC_PREF_KEY, value: JSON.stringify(kept) }).catch(() => undefined)
+  } catch {
+    // ignore
+  }
+}
+
+function savePersistedLyric(key: string, parsed: ParsedLyrics): void {
+  if (!parsed.lines.length) return
+  try {
+    const json = JSON.stringify(parsed)
+    if (json.length > 180_000) return
+    persistedLyrics[key] = { parsed, savedAt: Date.now() }
+    const entries = Object.entries(persistedLyrics)
+    if (entries.length > MAX_PERSISTED_LYRICS) {
+      entries.sort((a, b) => (a[1].savedAt || 0) - (b[1].savedAt || 0))
+      const removeCount = entries.length - MAX_PERSISTED_LYRICS
+      for (let i = 0; i < removeCount; i++) delete persistedLyrics[entries[i][0]]
+    }
+    schedulePersistLyrics()
+  } catch {
+    // 本地存储不可用时忽略，不影响正常歌词加载
+  }
+}
+
+function instrumentalParsed(): ParsedLyrics {
+  return parseLyrics(INSTRUMENTAL_LYRICS_TEXT)
 }
 
 interface LyricsState {
@@ -65,7 +202,30 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
       return
     }
+    // 纯音乐不请求任何歌词接口，直接展示占位文案
+    if (isInstrumentalTrack(track)) {
+      const parsed = instrumentalParsed()
+      const current = get()
+      if (force || !current.cache[key] || current.cache[key].raw !== parsed.raw) {
+        set({
+          cache: { ...current.cache, [key]: parsed },
+          loading: { ...current.loading, [key]: false },
+          errors: { ...current.errors, [key]: '' }
+        })
+      }
+      savePersistedLyric(key, parsed)
+      return
+    }
     if (!force && (state.cache[key] || state.loading[key])) return
+    const persisted = loadPersistedLyric(key)
+    if (!force && persisted) {
+      set({
+        cache: { ...state.cache, [key]: persisted },
+        loading: { ...state.loading, [key]: false },
+        errors: { ...state.errors, [key]: '' }
+      })
+      return
+    }
     set({ loading: { ...state.loading, [key]: true }, errors: { ...state.errors, [key]: '' } })
     try {
       const api = window.pulque.api as any
@@ -83,6 +243,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {
           const raw = await window.pulque.local.getLyric(track.filePath || '')
+          if (isInstrumentalLyric(raw)) return instrumentalParsed()
           let parsed = parseLyrics(raw)
           if (parsed.lines.length) return parsed
           const onlineTrack = track.online
@@ -90,13 +251,23 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
             : (await matchOnlineTrackDetailed(track))?.match || null
           if (!onlineTrack) return parsed
           const res = await fetchOnlineLyric(onlineTrack)
+          if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
           return parseLyrics(res?.lyric || '', res?.tlyric || '')
         }
         const res = await fetchOnlineLyric(track)
+        if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
         return parseLyrics(res?.lyric || '', res?.tlyric || '')
       })()
       const parsed = await withTimeout(work, force ? 14000 : 10000, null as ParsedLyrics | null)
       if (!parsed) {
+        if (persisted) {
+          set((s) => ({
+            cache: { ...s.cache, [key]: persisted },
+            loading: { ...s.loading, [key]: false },
+            errors: { ...s.errors, [key]: '' }
+          }))
+          return
+        }
         set((s) => ({
           cache: { ...s.cache, [key]: parseLyrics('') },
           loading: { ...s.loading, [key]: false },
@@ -104,11 +275,20 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         }))
         return
       }
+      savePersistedLyric(key, parsed)
       set((s) => ({
         cache: { ...s.cache, [key]: parsed },
         loading: { ...s.loading, [key]: false }
       }))
     } catch (err) {
+      if (persisted) {
+        set((s) => ({
+          cache: { ...s.cache, [key]: persisted },
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '' }
+        }))
+        return
+      }
       set((s) => ({
         cache: { ...s.cache, [key]: parseLyrics('') },
         loading: { ...s.loading, [key]: false },

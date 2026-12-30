@@ -178,6 +178,24 @@ class ApiCache {
     return undefined
   }
 
+  /** 读取可能已过期的磁盘缓存，断网时作为兜底数据。 */
+  getStale<T>(key: string): T | undefined {
+    const hit = this.mem.get(key)
+    if (hit) return hit.value as T
+    try {
+      const file = this.file(key)
+      if (!fs.existsSync(file)) return undefined
+      const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { expiresAt: number; value: T }
+      if (disk && 'value' in disk) {
+        this.mem.set(key, disk)
+        return disk.value
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    return undefined
+  }
+
   set(key: string, value: unknown, ttlMs: number): void {
     const entry = { expiresAt: Date.now() + ttlMs, value }
     this.mem.set(key, entry)
@@ -370,8 +388,17 @@ export class MusicApi {
       .then((value) => {
         const empty =
           value && typeof value === 'object' && Array.isArray((value as any).items) && (value as any).items.length === 0
-        if (!empty) this.cache.set(key, value, ttlMs)
-        return value
+        if (!empty) {
+          this.cache.set(key, value, ttlMs)
+          return value
+        }
+        const stale = this.cache.getStale<T>(key)
+        return stale !== undefined ? stale : value
+      })
+      .catch((err) => {
+        const stale = this.cache.getStale<T>(key)
+        if (stale !== undefined) return stale
+        throw err
       })
       .finally(() => {
         this.inflight.delete(key)
@@ -1301,6 +1328,8 @@ export class MusicApi {
     const chartList = charts.status === 'fulfilled' ? charts.value : []
     const hotPlaylists = square.status === 'fulfilled' ? square.value.playlists : []
     if (!recommended.length && !chartList.length && !hotPlaylists.length) {
+      const stale = this.cache.getStale<HomeData>(key)
+      if (stale) return stale
       throw new Error('首页内容加载失败，请检查网络后重试')
     }
     const data: HomeData = {

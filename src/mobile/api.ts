@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { Preferences } from '@capacitor/preferences'
 import type {
   AlbumDetail,
   AlbumSummary,
@@ -209,23 +210,172 @@ async function httpRequest(
   return { status: res.status, data, text, headers }
 }
 
+interface MobileCacheEntry {
+  expiresAt: number
+  savedAt?: number
+  value: unknown
+}
+
+const API_CACHE_PREF_KEY = 'qiyin_offline_api_cache_v2'
+const LEGACY_CACHE_PREFIX = 'pulque_offline_cache_v1:'
+const API_CACHE_MAX_ENTRIES = 60
+const API_CACHE_MAX_ENTRY_CHARS = 180_000
+const API_CACHE_MAX_TOTAL_CHARS = 1_400_000
+
 class MobileCache {
-  private mem = new Map<string, { expiresAt: number; value: unknown }>()
+  private mem = new Map<string, MobileCacheEntry>()
+  private hydratePromise: Promise<void> | null = null
+  private persistTimer: ReturnType<typeof setTimeout> | null = null
+  private listenersBound = false
+
+  /** 从原生偏好存储恢复离线缓存；必须在首屏发请求之前 await 完成。 */
+  hydrate(): Promise<void> {
+    if (this.hydratePromise) return this.hydratePromise
+    this.hydratePromise = (async () => {
+      try {
+        const { value } = await Preferences.get({ key: API_CACHE_PREF_KEY })
+        const parsed = value ? JSON.parse(value) : null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, entry] of Object.entries(parsed as Record<string, MobileCacheEntry>)) {
+            if (!entry || typeof entry !== 'object' || !('value' in entry)) continue
+            if (!this.mem.has(k)) this.mem.set(k, entry)
+          }
+        }
+      } catch {
+        // 本地缓存损坏或不存在时忽略
+      }
+      // 迁移旧版 localStorage 持久化条目（1.7.12 早期构建）
+      try {
+        const legacyKeys: string[] = []
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && k.startsWith(LEGACY_CACHE_PREFIX)) legacyKeys.push(k)
+        }
+        let migrated = false
+        for (const full of legacyKeys) {
+          const short = full.slice(LEGACY_CACHE_PREFIX.length)
+          if (!this.mem.has(short)) {
+            const raw = localStorage.getItem(full)
+            if (raw) {
+              try {
+                const entry = JSON.parse(raw) as MobileCacheEntry
+                if (entry && typeof entry === 'object' && 'value' in entry) {
+                  this.mem.set(short, entry)
+                  migrated = true
+                }
+              } catch {
+                // ignore broken legacy entry
+              }
+            }
+          }
+          localStorage.removeItem(full)
+        }
+        if (migrated) this.schedulePersist()
+      } catch {
+        // ignore
+      }
+      this.bindFlushListeners()
+    })()
+    return this.hydratePromise
+  }
+
+  private bindFlushListeners(): void {
+    if (this.listenersBound || typeof document === 'undefined') return
+    this.listenersBound = true
+    try {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') this.flush()
+      })
+      window.addEventListener('pagehide', () => this.flush())
+    } catch {
+      // ignore
+    }
+  }
+
   get<T>(key: string): T | undefined {
     const hit = this.mem.get(key)
-    if (!hit) return undefined
-    if (hit.expiresAt > Date.now()) return hit.value as T
-    this.mem.delete(key)
+    if (hit && hit.expiresAt > Date.now()) return hit.value as T
+    // 过期条目保留在 mem 中，供断网时通过 getStale 兜底展示
     return undefined
   }
+
+  /** 获取过期缓存，用于断网/接口失败时兜底展示上次成功数据。 */
+  getStale<T>(key: string): T | undefined {
+    const hit = this.mem.get(key)
+    if (hit && hit.value !== undefined) return hit.value as T
+    return undefined
+  }
+
   set(key: string, value: unknown, ttlMs: number): void {
-    this.mem.set(key, { expiresAt: Date.now() + ttlMs, value })
+    this.mem.set(key, { expiresAt: Date.now() + ttlMs, savedAt: Date.now(), value })
+    this.schedulePersist()
   }
+
+  private schedulePersist(): void {
+    if (this.persistTimer) return
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      this.persistNow()
+    }, 350)
+  }
+
+  flush(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    this.persistNow()
+  }
+
+  private persistNow(): void {
+    try {
+      const entries = Array.from(this.mem.entries())
+        .filter(([, entry]) => entry && entry.value !== undefined)
+        .sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0))
+      const out: Record<string, MobileCacheEntry> = {}
+      let totalChars = 0
+      let count = 0
+      for (const [key, entry] of entries) {
+        if (count >= API_CACHE_MAX_ENTRIES) break
+        let len = 0
+        try {
+          len = JSON.stringify(entry).length
+        } catch {
+          continue
+        }
+        if (len > API_CACHE_MAX_ENTRY_CHARS) continue
+        if (totalChars + len > API_CACHE_MAX_TOTAL_CHARS) break
+        out[key] = entry
+        totalChars += len
+        count++
+      }
+      Preferences.set({ key: API_CACHE_PREF_KEY, value: JSON.stringify(out) }).catch(() => undefined)
+    } catch {
+      // ignore
+    }
+  }
+
   delete(key: string): void {
-    this.mem.delete(key)
+    if (this.mem.delete(key)) this.schedulePersist()
   }
+
   clear(): void {
     this.mem.clear()
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    Preferences.remove({ key: API_CACHE_PREF_KEY }).catch(() => undefined)
+    try {
+      const keys: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && k.startsWith(LEGACY_CACHE_PREFIX)) keys.push(k)
+      }
+      keys.forEach((k) => localStorage.removeItem(k))
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -245,6 +395,11 @@ export class MobileMusicApi {
   private enabledSources = { netease: true, joox: true, flac: true, musicfree: true }
   private musicFreeUrl = 'https://moro.cn.mt/plugins/index.json'
   private musicFree: MusicFreeService
+
+  /** 首屏渲染前恢复离线缓存（Capacitor Preferences 原生持久化，避免 WebView localStorage 延迟落盘丢数据）。 */
+  async hydrateCache(): Promise<void> {
+    await this.cache.hydrate()
+  }
 
   constructor() {
     this.musicFree = new MusicFreeService(
@@ -334,14 +489,28 @@ export class MobileMusicApi {
   private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
     const hit = this.cache.get<T>(key)
     if (hit !== undefined) return hit
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineStale = this.cache.getStale<T>(key)
+      if (offlineStale !== undefined) return offlineStale
+    }
     const running = this.inflight.get(key) as Promise<T> | undefined
     if (running) return running
     const promise = loader()
       .then((value) => {
         const empty =
           value && typeof value === 'object' && Array.isArray((value as any).items) && (value as any).items.length === 0
-        if (!empty) this.cache.set(key, value, ttlMs)
-        return value
+        if (!empty) {
+          this.cache.set(key, value, ttlMs)
+          return value
+        }
+        // 断网或接口失败时，部分接口会返回空结果而不是抛错：回退到本地持久化的上次成功数据
+        const stale = this.cache.getStale<T>(key)
+        return stale !== undefined ? stale : value
+      })
+      .catch((err) => {
+        const stale = this.cache.getStale<T>(key)
+        if (stale !== undefined) return stale
+        throw err
       })
       .finally(() => this.inflight.delete(key))
     this.inflight.set(key, promise)
@@ -942,10 +1111,17 @@ export class MobileMusicApi {
       return false
     }
     const maxRetries = source === 'musicfree' ? 2 : 1
-    for (let attempt = 0; attempt < maxRetries && shouldRetry(result); attempt++) {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+    for (let attempt = 0; attempt < maxRetries && !offline && shouldRetry(result); attempt++) {
+      const stale = this.cache.getStale<SearchResult>(cacheKey)
       await new Promise((resolve) => setTimeout(resolve, 700))
       this.cache.delete(cacheKey)
       result = await this.cached(cacheKey, ttl, loader)
+      if ((!result.items || result.items.length === 0) && stale?.items?.length) {
+        this.cache.set(cacheKey, stale, ttl)
+        result = stale
+        break
+      }
     }
     return result
   }
@@ -1299,14 +1475,24 @@ export class MobileMusicApi {
       const hit = this.cache.get<HomeData>(key)
       if (hit) return hit
     }
-    const [recommended, chartList] = await Promise.all([
-      this.neRecommend().catch(() => [] as OnlinePlaylist[]),
-      this.neToplist().catch(() => [] as OnlinePlaylist[])
-    ])
-    if (!recommended.length && !chartList.length) throw new Error('首页内容加载失败，请检查网络后重试')
-    const data: HomeData = { recommended, hotPlaylists: [], charts: chartList.slice(0, 4), fetchedAt: Date.now() }
-    this.cache.set(key, data, 10 * 60_000)
-    return data
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineStale = this.cache.getStale<HomeData>(key)
+      if (offlineStale) return offlineStale
+    }
+    try {
+      const [recommended, chartList] = await Promise.all([
+        this.neRecommend().catch(() => [] as OnlinePlaylist[]),
+        this.neToplist().catch(() => [] as OnlinePlaylist[])
+      ])
+      if (!recommended.length && !chartList.length) throw new Error('首页内容加载失败，请检查网络后重试')
+      const data: HomeData = { recommended, hotPlaylists: [], charts: chartList.slice(0, 4), fetchedAt: Date.now() }
+      this.cache.set(key, data, 10 * 60_000)
+      return data
+    } catch (err) {
+      const stale = this.cache.getStale<HomeData>(key)
+      if (stale) return stale
+      throw err
+    }
   }
 
   async artist(id: string): Promise<ArtistDetail> {

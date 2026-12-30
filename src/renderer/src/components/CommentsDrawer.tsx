@@ -163,6 +163,7 @@ export function CommentsDrawer() {
   const [resolveMiss, setResolveMiss] = useState(false)
   const [error, setError] = useState('')
   const requestRef = useRef(0)
+  const loadRef = useRef<(reset: boolean, id: string) => Promise<void>>(async () => undefined)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const targetKey = target
@@ -206,7 +207,20 @@ export function CommentsDrawer() {
   }
 
   useEffect(() => {
-    if (!target) return
+    if (!target) {
+      requestRef.current += 1
+      setHot([])
+      setComments([])
+      setTotal(0)
+      setMore(false)
+      setLoading(false)
+      setLoadingMore(false)
+      setResolving(false)
+      setResolved(null)
+      setResolveMiss(false)
+      setError('')
+      return
+    }
     requestRef.current += 1
     setHot([])
     setComments([])
@@ -219,6 +233,7 @@ export function CommentsDrawer() {
     if (target.source === 'netease') {
       setResolved({ id: target.id })
       setResolving(false)
+      loadRef.current(true, target.id).catch(() => undefined)
       return
     }
     let cancelled = false
@@ -228,8 +243,12 @@ export function CommentsDrawer() {
       .then((result) => {
         if (cancelled) return
         setResolving(false)
-        if (result) setResolved(result)
-        else setResolveMiss(true)
+        if (result) {
+          setResolved(result)
+          loadRef.current(true, result.id).catch(() => undefined)
+        } else {
+          setResolveMiss(true)
+        }
       })
       .catch(() => {
         if (cancelled) return
@@ -242,11 +261,7 @@ export function CommentsDrawer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey])
 
-  useEffect(() => {
-    if (!resolved?.id) return
-    load(true, resolved.id).catch(() => undefined)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolved?.id])
+  loadRef.current = load
 
   useEffect(() => {
     if (!target) return

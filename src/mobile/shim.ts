@@ -197,6 +197,7 @@ export function installMobileShim(): void {
       }
     },
     api: {
+      hydrateCache: () => mobileApi.hydrateCache(),
       search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
       searchFast: (keyword: string, limit: number) => mobileApi.searchFast(keyword, limit),
       searchPlaylists: (keyword: string, page: number, limit: number) => mobileApi.searchPlaylists(keyword, page, limit),

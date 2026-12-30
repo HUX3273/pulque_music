@@ -906,10 +906,15 @@
   opacity: 0.35;
 }
 .mobile-full-dots {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  height: 32px;
+  height: 40px;
   padding: 0 8px;
   background: transparent;
   border: none;
@@ -10956,6 +10961,12 @@
 }
 .mobile-full-action.mobile-full-trans-btn:not(.active) .mobile-full-trans-tag {
   opacity: 0.45;
+}
+
+/* 1.7.12 播放页 / 歌词页小按键放大 1.3 倍（翻译开关保持原尺寸） */
+.mobile-full-action:not(.mobile-full-trans-btn) svg {
+  width: 31px;
+  height: 31px;
 }
 
 /* 1.7.7 刷歌进度条：视觉保持细条，命中区域扩大（上下各约 20px）方便手指拖动 */

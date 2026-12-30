@@ -164,7 +164,34 @@ export function MobileSearchPage() {
       setTotal(undefined)
     }
     try {
-      const res = await window.pulque.api.search(keyword, src, pageNo, 20)
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      const q = keyword.toLowerCase()
+      const localMatches =
+        pageNo === 1
+          ? (useLibraryStore.getState().localTracks || [])
+              .filter((t) =>
+                [t.name, ...(t.artist || []), t.album || '']
+                  .filter(Boolean)
+                  .some((text) => String(text).toLowerCase().includes(q))
+              )
+              .slice(0, 30)
+          : []
+      let res: any
+      if (offline) {
+        res = await Promise.race([
+          window.pulque.api.search(keyword, src, pageNo, 20).catch(() => ({ items: [], hasMore: false })),
+          new Promise((resolve) => setTimeout(() => resolve({ items: [], hasMore: false, offlineTimeout: true }), 1500))
+        ])
+        if (!append && localMatches.length) {
+          const remote = ((res?.items || []) as Track[]).filter((t) => t.source !== 'local')
+          res = { ...(res || {}), items: [...localMatches, ...remote] }
+        }
+      } else {
+        res = await window.pulque.api.search(keyword, src, pageNo, 20)
+        if (!append && pageNo === 1 && localMatches.length && !(res?.items || []).length) {
+          res = { ...res, items: localMatches }
+        }
+      }
       if (reqId !== requestRef.current) return
       if (append) {
         setResults((prev) => {

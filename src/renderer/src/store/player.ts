@@ -44,7 +44,7 @@ interface PlayerState {
   next: (auto?: boolean) => Promise<void>
   prev: (force?: boolean) => Promise<void>
   handleEnded: () => void
-  seek: (seconds: number) => void
+  seek: (seconds: number, resumeIfPaused?: boolean) => void
   setVolume: (v: number) => void
   toggleMute: () => void
   setRate: (r: number) => void
@@ -493,7 +493,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!s.queue.length) return
     // 单曲队列时无上一首可切，回到开头
     if (s.queue.length === 1) {
-      get().seek(0)
+      get().seek(0, false)
       return
     }
     if (s.mode === 'shuffle' && shuffleHistory.length) {
@@ -523,13 +523,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
-  seek: (seconds) => {
+  seek: (seconds, resumeIfPaused = true) => {
     const s = get()
+    if (!s.currentTrack) return
     const dur = s.duration > 0 ? s.duration / 1000 : seconds
     const target = clamp(seconds, 0, Math.max(0, dur))
     audioEngine.seek(target)
     set({ currentTime: target * 1000 })
     persistPlayer()
+    if (resumeIfPaused && !s.isPlaying && !s.isLoading) {
+      void get()
+        .togglePlay()
+        .catch(() => undefined)
+    }
   },
 
   setVolume: (v) => {
