@@ -428,17 +428,30 @@ export interface BackupData {
 }
 
 
-export type SyncProvider = 'jianguoyun' | 'infini' | 'custom'
+export type SyncProvider = 'qiyin' | 'jianguoyun' | 'infini' | 'custom'
 
 export interface SyncConfig {
   provider: SyncProvider;
   url: string;
   username: string;
+  /** PQ云账号的不可变账号 ID（作用于独立云端目录与载荷归属校验） */
+  accountId?: string;
   remotePath: string;
   autoSync: boolean;
   lastSyncAt?: number;
   deviceId: string;
   deviceName?: string;
+}
+
+export interface SyncLoginInput {
+  phone: string;
+  password: string;
+}
+
+export interface SyncLoginResult {
+  status: SyncStatus;
+  /** 是否从另一个已登录账号切换到当前账号（切换时隔离本机旧账号数据） */
+  switched: boolean;
 }
 
 export interface SyncConfigInput {
@@ -480,6 +493,8 @@ export interface SyncPayload {
   updatedAt: number;
   deviceId: string;
   deviceName?: string;
+  /** PQ云账号归属，用于阻止跨账号读取/写入（旧版 WebDAV 同步数据可缺失） */
+  accountId?: string;
   settingsUpdatedAt: number;
   data: SyncData;
   tombstones: SyncTombstones;

@@ -9,6 +9,8 @@ import type {
   LocalScanProgress,
   PlayerSyncPayload,
   SyncConfigInput,
+  SyncLoginInput,
+  SyncLoginResult,
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
@@ -148,6 +150,7 @@ const api = {
   },
   sync: {
     status: () => ipcRenderer.invoke('sync:status') as Promise<SyncStatus>,
+    login: (input: SyncLoginInput) => ipcRenderer.invoke('sync:login', input) as Promise<SyncLoginResult>,
     saveConfig: (input: SyncConfigInput) => ipcRenderer.invoke('sync:saveConfig', input) as Promise<SyncStatus>,
     test: (input?: Partial<SyncConfigInput>) => ipcRenderer.invoke('sync:test', input) as Promise<SyncTestResult>,
     pull: () => ipcRenderer.invoke('sync:pull') as Promise<SyncPullResult>,

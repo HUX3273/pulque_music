@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Track } from '@shared/types'
+import { maskCloudPhone } from '@shared/cloudPhone'
 
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -60,7 +61,7 @@ export function MobileLibraryPage() {
 
   const activeDownloads = activeDownloadCount(tasks)
   const completed = tasks.filter((t) => t.status === 'completed').length
-  const username = status?.config.username || ''
+  const username = status?.configured ? maskCloudPhone(status.config.username) : ''
   const shownName = displayName || username
   const initial = shownName ? shownName.slice(0, 1).toUpperCase() : ''
   const totalPlays = history.reduce((sum, h) => sum + (h.playCount || 1), 0)

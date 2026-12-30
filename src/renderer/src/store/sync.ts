@@ -442,6 +442,31 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
   }
 }
 
+function clearLocalCloudData(): void {
+  useLibraryStore.getState().applySyncData({
+    favorites: [],
+    playlists: [],
+    history: [],
+    searchHistory: [],
+    syncMeta: {
+      settingsUpdatedAt: 0,
+      deletedPlaylists: {},
+      favoriteMeta: {},
+      historyClearedAt: 0
+    },
+    lyricOverrides: {},
+    coverOverrides: {},
+    sourceOverrides: {}
+  })
+  // 清理完旧账号数据后恢复默认设置，再由新账号云端数据覆盖
+  useSettingsStore.getState().reset()
+  // 播放队列属于旧账号的聆听上下文，切换账号时一并停止并清空，避免串号残留。
+  // 动态导入避免 sync / player / library 在测试环境下加载音频引擎产生循环依赖。
+  void import('./player')
+    .then(({ usePlayerStore }) => usePlayerStore.getState().clearQueue())
+    .catch(() => undefined)
+}
+
 let lastSyncedHash: string | null = null
 let autoTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -451,6 +476,7 @@ interface SyncState {
   syncing: boolean
   lastMessage: string
   loadStatus: () => Promise<SyncStatus>
+  login: (input: { phone: string; password: string }) => Promise<{ status: SyncStatus; switched: boolean }>
   saveConfig: (input: SyncConfigInput) => Promise<SyncStatus>
   test: (input?: Partial<SyncConfigInput>) => Promise<SyncTestResult>
   syncNow: (mode: 'merge' | 'push' | 'pull') => Promise<{ ok: boolean; message: string }>
@@ -470,6 +496,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     return status
   },
 
+  login: async (input) => {
+    const result = await window.pulque.sync.login(input)
+    if (result.switched) clearLocalCloudData()
+    set({ status: result.status, lastMessage: '' })
+    lastSyncedHash = null
+    return result
+  },
+
   saveConfig: async (input) => {
     const status = await window.pulque.sync.saveConfig(input)
     set({ status })
@@ -486,7 +520,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     let status = get().status
     if (!status) status = await get().loadStatus()
     if (!status.configured) {
-      throw new Error('请先完成云同步配置：WebDAV 地址、账号、应用密码与同步密码')
+      throw new Error('请先登录 PQ 云账号（手机号 + 密码）')
     }
     set({ syncing: true, lastMessage: '' })
     try {

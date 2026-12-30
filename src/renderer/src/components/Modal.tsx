@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isMobileApp } from '@/lib/platform'
 
 interface ModalProps {
   open: boolean
@@ -46,7 +47,7 @@ export function Modal({
   if (!open) return null
   return createPortal(
     <div
-      className="modal-backdrop"
+      className={cn('modal-backdrop', isMobileApp() && 'mobile-modal')}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}

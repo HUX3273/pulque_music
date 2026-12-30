@@ -843,6 +843,7 @@ function registerIpc(): void {
   ipcMain.handle('settings:defaultDownloadDir', () => defaultSettings().downloadDir)
 
   ipcMain.handle('sync:status', () => syncService.getStatus())
+  ipcMain.handle('sync:login', (_event, input: any) => syncService.login(input))
   ipcMain.handle('sync:saveConfig', (_event, input: any) => syncService.saveConfig(input))
   ipcMain.handle('sync:test', (_event, input: any) => syncService.test(input))
   ipcMain.handle('sync:pull', () => syncService.pull())

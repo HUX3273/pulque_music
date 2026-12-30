@@ -2,12 +2,23 @@ import { Preferences } from '@capacitor/preferences'
 import type {
   SyncConfig,
   SyncConfigInput,
+  SyncLoginInput,
+  SyncLoginResult,
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
+import { normalizeCloudPhone } from '@shared/cloudPhone'
+import {
+  CLOUD_PBKDF2_ITERATIONS,
+  CLOUD_SERVICE,
+  cloudAccountRemotePath,
+  findCloudAccountById,
+  findCloudAccountByPhone,
+  timingSafeEqualHex
+} from '@shared/cloudAccounts'
 import { PulqueNative } from './native'
 
 const UA =
@@ -15,7 +26,46 @@ const UA =
 const ENVELOPE_FORMAT = 'qiyin-sync-v1'
 const CONFIG_KEY = 'qiyin_sync_config'
 const SECRETS_KEY = 'qiyin_sync_secrets'
+const LOGIN_GUARD_KEY = 'qiyin_sync_login_guard'
 const PBKDF2_ITERATIONS = 210_000
+const DUMMY_AUTH_SALT = '9a7c3f1e5b2d4860a1c3e5f708192b4d'
+const LOGIN_MAX_FAILURES = 5
+
+interface LoginGuard {
+  phone: string
+  failures: number
+  lockedUntil: number
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = String(hex || '').trim()
+  const out = new Uint8Array(Math.floor(clean.length / 2))
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0
+  return out
+}
+
+async function pbkdf2Hex(password: string, saltHex: string, iterations = CLOUD_PBKDF2_ITERATIONS): Promise<string> {
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, [
+    'deriveBits'
+  ])
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: hexToBytes(saltHex) as unknown as BufferSource,
+      iterations,
+      hash: 'SHA-256'
+    },
+    baseKey,
+    256
+  )
+  return bytesToHex(new Uint8Array(bits))
+}
 
 interface Secrets {
   password?: string
@@ -181,9 +231,10 @@ async function loadConfig(): Promise<SyncConfig> {
     }
   }
   const config: SyncConfig = {
-    provider: saved.provider || 'jianguoyun',
-    url: saved.url || 'https://dav.jianguoyun.com/dav/',
+    provider: saved.provider || 'qiyin',
+    url: saved.url || CLOUD_SERVICE.url,
     username: saved.username || '',
+    accountId: saved.accountId || undefined,
     remotePath: normalizeRemotePath(saved.remotePath || 'Qiyin/qiyin-sync.json'),
     autoSync: saved.autoSync !== false,
     lastSyncAt: saved.lastSyncAt,
@@ -225,14 +276,61 @@ async function ensureParent(url: string, remotePath: string, auth: string): Prom
   }
 }
 
-async function requireCredentials(): Promise<{ config: SyncConfig; auth: string; passphrase: string }> {
+async function requireCredentials(): Promise<{
+  config: SyncConfig
+  auth: string
+  passphrase: string
+  accountId?: string
+}> {
   const config = await loadConfig()
   const secrets = await loadSecrets()
-  if (!config.url || !/^https?:\/\//i.test(config.url)) throw new Error('请先配置 WebDAV 地址')
-  if (!config.username) throw new Error('请先配置 WebDAV 账号')
-  if (!secrets.password) throw new Error('请先配置 WebDAV 应用密码')
-  if (!secrets.passphrase) throw new Error('请先设置同步密码（用于端到端加密）')
+  if (!config.url || !/^https?:\/\//i.test(config.url)) throw new Error('请先登录云账号')
+  if (!config.username) throw new Error('请先登录云账号')
+  if (!secrets.password) throw new Error('请先登录云账号')
+  if (!secrets.passphrase) throw new Error('请先登录云账号')
+  if (config.provider === 'qiyin' || config.accountId) {
+    const account = config.accountId ? findCloudAccountById(config.accountId) : null
+    if (!account || account.phone !== normalizeCloudPhone(config.username)) {
+      throw new Error('云账号状态异常，请退出后重新登录')
+    }
+    config.remotePath = cloudAccountRemotePath(account)
+    config.url = CLOUD_SERVICE.url
+    config.username = account.phone
+    return {
+      config,
+      auth: authHeader(CLOUD_SERVICE.username, CLOUD_SERVICE.password),
+      passphrase: secrets.passphrase,
+      accountId: account.accountId
+    }
+  }
   return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
+}
+
+async function loadLoginGuard(): Promise<LoginGuard> {
+  try {
+    const { value } = await Preferences.get({ key: LOGIN_GUARD_KEY })
+    if (!value) return { phone: '', failures: 0, lockedUntil: 0 }
+    const parsed = JSON.parse(value) as Partial<LoginGuard>
+    return {
+      phone: String(parsed.phone || ''),
+      failures: Number(parsed.failures) || 0,
+      lockedUntil: Number(parsed.lockedUntil) || 0
+    }
+  } catch {
+    return { phone: '', failures: 0, lockedUntil: 0 }
+  }
+}
+
+async function recordLoginFailure(phone: string): Promise<LoginGuard> {
+  const current = await loadLoginGuard()
+  const failures = current.phone === phone ? current.failures + 1 : 1
+  let lockedUntil = 0
+  if (failures >= LOGIN_MAX_FAILURES) {
+    lockedUntil = Date.now() + (failures >= LOGIN_MAX_FAILURES + 3 ? 300_000 : 60_000)
+  }
+  const next: LoginGuard = { phone, failures, lockedUntil }
+  await Preferences.set({ key: LOGIN_GUARD_KEY, value: JSON.stringify(next) })
+  return next
 }
 
 export interface MobileUpdateInfo {
@@ -249,21 +347,71 @@ export const mobileSync = {
     const secrets = await loadSecrets()
     const hasPassword = Boolean(secrets.password)
     const hasPassphrase = Boolean(secrets.passphrase)
+    const account = config.accountId ? findCloudAccountById(config.accountId) : null
+    const accountOk =
+      config.provider === 'qiyin' &&
+      Boolean(account && account.phone === normalizeCloudPhone(config.username))
     return {
-      configured: Boolean(config.url && config.username && hasPassword && hasPassphrase),
+      configured: Boolean(config.url && config.username && hasPassword && hasPassphrase && accountOk),
       hasPassword,
       hasPassphrase,
       config
     }
   },
 
-  async saveConfig(input: SyncConfigInput): Promise<SyncStatus> {
+  async login(input: SyncLoginInput): Promise<SyncLoginResult> {
+    const phone = normalizeCloudPhone(input?.phone || '')
+    const password = String(input?.password ?? '')
+    if (!/^1\d{10}$/.test(phone)) throw new Error('请输入 11 位手机号')
+    if (!password) throw new Error('请输入登录密码')
+
+    const now = Date.now()
+    const guard = await loadLoginGuard()
+    if (guard.phone === phone && guard.lockedUntil > now) {
+      const secs = Math.ceil((guard.lockedUntil - now) / 1000)
+      throw new Error(`登录尝试过于频繁，请 ${secs} 秒后再试`)
+    }
+
+    const account = findCloudAccountByPhone(phone)
+    const attemptHash = await pbkdf2Hex(password, account?.authSalt || DUMMY_AUTH_SALT)
+    const verified = Boolean(account) && timingSafeEqualHex(attemptHash, account!.authHash)
+    if (!verified || !account) {
+      await recordLoginFailure(phone)
+      throw new Error('手机号或密码错误；云账号需由开发者手动开通，不提供注册')
+    }
+
+    await Preferences.remove({ key: LOGIN_GUARD_KEY })
+    const passphrase = await pbkdf2Hex(password, account.encSalt)
     const current = await loadConfig()
+    const previousAccountId = current.accountId || ''
+    const switched = Boolean(previousAccountId && previousAccountId !== account.accountId)
+    const sameAccount = previousAccountId === account.accountId
+    await saveSecrets({ password: CLOUD_SERVICE.password, passphrase })
     const next: SyncConfig = {
       ...current,
-      provider: input.provider || current.provider,
+      provider: 'qiyin',
+      url: CLOUD_SERVICE.url,
+      username: account.phone,
+      accountId: account.accountId,
+      remotePath: cloudAccountRemotePath(account),
+      autoSync: sameAccount ? current.autoSync : true,
+      lastSyncAt: sameAccount ? current.lastSyncAt : undefined,
+      deviceId: current.deviceId,
+      deviceName: current.deviceName
+    }
+    await saveConfigStore(next)
+    return { status: await this.status(), switched }
+  },
+
+  async saveConfig(input: SyncConfigInput): Promise<SyncStatus> {
+    const current = await loadConfig()
+    const nextProvider = input.provider || current.provider
+    const next: SyncConfig = {
+      ...current,
+      provider: nextProvider,
       url: (input.url || '').trim(),
       username: (input.username || '').trim(),
+      accountId: nextProvider === 'qiyin' ? current.accountId : undefined,
       remotePath: normalizeRemotePath(input.remotePath),
       autoSync: Boolean(input.autoSync)
     }
@@ -320,23 +468,27 @@ export const mobileSync = {
   },
 
   async pull(): Promise<SyncPullResult> {
-    const { config, auth, passphrase } = await requireCredentials()
+    const { config, auth, passphrase, accountId } = await requireCredentials()
     const fileUrl = joinUrl(config.url, config.remotePath)
     const res = await davRequest(fileUrl, {
       method: 'GET',
       headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
     })
     if (res.status === 404 || res.status === 409) return { exists: false }
-    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有读取权限')
+    if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
     if (res.status < 200 || res.status >= 300) throw new Error(`读取云端数据失败（HTTP ${res.status}）`)
     if (!res.text.trim()) return { exists: false }
     const payload = await decryptPayload(res.text, passphrase)
+    if (accountId && payload.accountId !== accountId) {
+      throw new Error('云端数据与当前账号不匹配，已拒绝读取以保护账号隐私')
+    }
     return { exists: true, payload, updatedAt: payload.updatedAt }
   },
 
   async push(payload: SyncPayload): Promise<SyncPushResult> {
-    const { config, auth, passphrase } = await requireCredentials()
-    const body = await encryptPayload(payload, passphrase)
+    const { config, auth, passphrase, accountId } = await requireCredentials()
+    const ownedPayload: SyncPayload = accountId ? { ...payload, accountId } : payload
+    const body = await encryptPayload(ownedPayload, passphrase)
     await ensureParent(config.url, config.remotePath, auth)
     const fileUrl = joinUrl(config.url, config.remotePath)
     const res = await davRequest(fileUrl, {
@@ -347,7 +499,7 @@ export const mobileSync = {
       },
       data: body
     })
-    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有写入权限')
+    if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
     if (![200, 201, 204].includes(res.status)) {
       throw new Error(`上传云端数据失败（HTTP ${res.status}）${res.text ? `：${res.text.slice(0, 120)}` : ''}`)
     }
@@ -364,24 +516,21 @@ export const mobileSync = {
   async logout(): Promise<SyncStatus> {
     const config = await loadConfig()
     config.username = ''
+    config.lastSyncAt = undefined
+    // 保留绑定的 accountId 作为切换账号标记：下次登录不同账号时启用本机数据隔离
     await saveConfigStore(config)
     await Preferences.remove({ key: SECRETS_KEY })
     return this.status()
   },
 
   async checkUpdate(currentVersionCode: number): Promise<MobileUpdateInfo | null> {
-    const config = await loadConfig()
-    const secrets = await loadSecrets()
-    if (!config.url || !config.username || !secrets.password) {
-      throw new Error('请先登录云账号（WebDAV）后再检查更新')
-    }
-    const manifestUrl = joinUrl(config.url, 'Qiyin/updates/android-latest.json')
+    const manifestUrl = joinUrl(CLOUD_SERVICE.url, `${CLOUD_SERVICE.rootDir}/updates/android-latest.json`)
     const res = await davRequest(manifestUrl, {
       method: 'GET',
-      headers: { Authorization: authHeader(config.username, secrets.password) }
+      headers: { Authorization: authHeader(CLOUD_SERVICE.username, CLOUD_SERVICE.password) }
     })
     if (res.status === 404) return null
-    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误')
+    if (res.status === 401 || res.status === 403) throw new Error('更新服务暂时不可用，请稍后再试')
     if (res.status !== 200) throw new Error(`检查更新失败（HTTP ${res.status}）`)
     let data: any
     try {
@@ -396,20 +545,15 @@ export const mobileSync = {
       versionName: String(data?.versionName || ''),
       size: Number(data?.size || 0),
       notes: String(data?.notes || ''),
-      apkPath: String(data?.apk || 'Qiyin/updates/qiyin-android-latest.apk')
+      apkPath: String(data?.apk || `${CLOUD_SERVICE.rootDir}/updates/qiyin-android-latest.apk`)
     }
   },
 
   async downloadUpdate(info: MobileUpdateInfo): Promise<{ path: string; size: number }> {
-    const config = await loadConfig()
-    const secrets = await loadSecrets()
-    if (!config.url || !config.username || !secrets.password) {
-      throw new Error('请先登录云账号（WebDAV）')
-    }
-    const url = joinUrl(config.url, info.apkPath)
+    const url = joinUrl(CLOUD_SERVICE.url, info.apkPath)
     return PulqueNative.downloadUpdateApk({
       url,
-      headers: { Authorization: authHeader(config.username, secrets.password) },
+      headers: { Authorization: authHeader(CLOUD_SERVICE.username, CLOUD_SERVICE.password) },
       fileName: `pulque-${info.versionName || info.versionCode}.apk`
     })
   },

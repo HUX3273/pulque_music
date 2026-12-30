@@ -10,7 +10,7 @@ import { useSyncStore } from '@/store/sync'
 import { useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
-import { syncProviderLabel } from '@/lib/syncProviders'
+import { maskCloudPhone } from '@shared/cloudPhone'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { QqCamera, QqChevronRight, QqClose, QqCloud, QqRefresh } from '@/components/QqIcons'
@@ -160,7 +160,7 @@ export function MobileSettingsPage() {
   }
 
   const displayName = (settings.displayName || '').trim()
-  const accountName = syncStatus?.config.username || ''
+  const accountName = syncStatus?.configured ? maskCloudPhone(syncStatus.config.username) : ''
   const shownName = displayName || accountName || 'PQ音乐用户'
   const initial = shownName.slice(0, 1).toUpperCase()
 
@@ -260,7 +260,7 @@ export function MobileSettingsPage() {
           sub={
             syncStatus?.configured
               ? `已开启 · ${accountName} · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}`
-              : '登录云账号，跨设备同步歌单、收藏、头像与设置'
+              : '手机号 + 密码一键登录，跨设备同步歌单、收藏、头像与设置'
           }
           right={<QqChevronRight size={22} />}
           onClick={openLogin}
@@ -621,7 +621,7 @@ export function MobileSettingsPage() {
               <strong>{shownName}</strong>
               <span>
                 <QqCloud size={13} />
-                {syncStatus?.configured ? `${syncProviderLabel(syncStatus.config.provider)} · 已登录` : '尚未登录云账号'}
+                {syncStatus?.configured ? `PQ 云 · ${maskCloudPhone(syncStatus.config.username)} · 已登录` : '尚未登录云账号'}
               </span>
             </div>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => profileAvatarRef.current?.click()}>
@@ -660,7 +660,7 @@ export function MobileSettingsPage() {
               <div>
                 <strong>云同步已开启</strong>
                 <span>
-                  {syncStatus.config.username} · 上次同步{' '}
+                  {maskCloudPhone(syncStatus.config.username)} · 上次同步{' '}
                   {syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}
                 </span>
               </div>

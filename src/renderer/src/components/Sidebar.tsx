@@ -19,6 +19,7 @@ import {
   Wifi
 } from 'lucide-react'
 import { useAppStore, type Page } from '@/store/app'
+import { maskCloudPhone } from '@shared/cloudPhone'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { activeDownloadCount, useDownloadsStore } from '@/store/downloads'
@@ -259,17 +260,17 @@ export function Sidebar() {
             {avatar && syncStatus?.configured ? (
               <img src={avatar} alt="头像" />
             ) : syncStatus?.configured ? (
-              (displayName || syncStatus.config.username || '云').slice(0, 1).toUpperCase()
+              (displayName || maskCloudPhone(syncStatus.config.username) || '云').slice(0, 1).toUpperCase()
             ) : (
               <LogIn size={16} />
             )}
           </div>
           <div className="account-card-text">
             <div className="account-card-title">
-              {syncStatus?.configured ? `已登录 · ${displayName || syncStatus.config.username}` : '登录云账号'}
+              {syncStatus?.configured ? `已登录 · ${displayName || maskCloudPhone(syncStatus.config.username)}` : '登录 PQ 云账号'}
             </div>
             <div className="account-card-sub">
-              {syncStatus?.configured ? '云同步已开启 · 点击管理' : '跨设备同步歌单与设置'}
+              {syncStatus?.configured ? '云同步已开启 · 点击管理' : '手机号 + 密码一键登录'}
             </div>
           </div>
           {syncStatus?.configured && <span className="status-dot" />}

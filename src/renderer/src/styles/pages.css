@@ -2277,6 +2277,46 @@
   gap: 8px;
   margin: 10px 0 4px;
 }
+.sync-login-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  margin-top: 4px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--accent-soft), var(--surface-2));
+  border: 1px solid var(--border);
+}
+.sync-login-cta-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sync-login-cta-text strong {
+  font-size: 14px;
+  font-weight: 700;
+}
+.sync-login-cta-text span {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.sync-login-cta .btn {
+  flex-shrink: 0;
+  min-width: 132px;
+  justify-content: center;
+}
+@media (max-width: 720px) {
+  .sync-login-cta {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sync-login-cta .btn {
+    width: 100%;
+  }
+}
 
 .download-card.selected {
   border-color: var(--accent);

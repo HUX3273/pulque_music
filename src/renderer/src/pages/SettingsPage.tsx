@@ -7,27 +7,28 @@ import {
   Database,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
   FolderOpen,
   Info,
-  KeyRound,
   Keyboard,
   Laptop,
   Loader2,
+  LogIn,
+  LogOut,
   MonitorPlay,
   Palette,
   PlayCircle,
   RefreshCw,
   RotateCcw,
-  Save,
   Settings as SettingsIcon,
   ShieldCheck,
+  Smartphone,
   Wifi,
   XCircle
 } from 'lucide-react'
-import type { ApiTestResult, BackupData, DownloadQuality, Settings, SyncConfigInput, SyncProvider, SyncTestResult } from '@shared/types'
+import type { ApiTestResult, BackupData, DownloadQuality, Settings } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
+import { maskCloudPhone } from '@shared/cloudPhone'
+import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
@@ -36,7 +37,6 @@ import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { isMobileApp } from '@/lib/platform'
 import { Logo } from '@/components/Logo'
-import { SYNC_PROVIDERS } from '@/lib/syncProviders'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
 
 function Toggle({
@@ -130,20 +130,10 @@ export function SettingsPage() {
   const syncing = useSyncStore((s) => s.syncing)
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
   const saveSyncConfig = useSyncStore((s) => s.saveConfig)
-  const testSync = useSyncStore((s) => s.test)
   const syncNow = useSyncStore((s) => s.syncNow)
-  const [syncProvider, setSyncProvider] = useState<SyncProvider>('jianguoyun')
-  const [syncUrl, setSyncUrl] = useState('https://dav.jianguoyun.com/dav/')
-  const [syncUsername, setSyncUsername] = useState('')
-  const [syncRemotePath, setSyncRemotePath] = useState('Qiyin/qiyin-sync.json')
+  const logoutSync = useSyncStore((s) => s.logout)
+  const openLogin = useAppStore((s) => s.openLogin)
   const [syncAuto, setSyncAuto] = useState(true)
-  const [syncPassword, setSyncPassword] = useState('')
-  const [syncPassphrase, setSyncPassphrase] = useState('')
-  const [showSyncPassword, setShowSyncPassword] = useState(false)
-  const [showSyncPassphrase, setShowSyncPassphrase] = useState(false)
-  const [syncTesting, setSyncTesting] = useState(false)
-  const [syncTestResult, setSyncTestResult] = useState<SyncTestResult | null>(null)
-  const [syncFormLoaded, setSyncFormLoaded] = useState(false)
 
   useEffect(() => {
     window.pulque.app.info().then(setInfo).catch(() => undefined)
@@ -162,15 +152,8 @@ export function SettingsPage() {
   }, [loadSyncStatus])
 
   useEffect(() => {
-    if (!syncStatus || syncFormLoaded) return
-    const c = syncStatus.config
-    setSyncProvider(c.provider)
-    setSyncUrl(c.url)
-    setSyncUsername(c.username)
-    setSyncRemotePath(c.remotePath)
-    setSyncAuto(c.autoSync)
-    setSyncFormLoaded(true)
-  }, [syncStatus, syncFormLoaded])
+    if (syncStatus) setSyncAuto(Boolean(syncStatus.config.autoSync))
+  }, [syncStatus])
 
   const chooseDir = async () => {
     try {
@@ -326,59 +309,22 @@ export function SettingsPage() {
     }
   }
 
-  const buildSyncInput = (): SyncConfigInput => {
-    const currentStatus = useSyncStore.getState().status || syncStatus
-    const url = syncUrl.trim()
-    if (!/^https?:\/\//i.test(url)) throw new Error('WebDAV 地址需要以 http:// 或 https:// 开头')
-    if (!syncUsername.trim()) throw new Error('请填写 WebDAV 账号')
-    if (!syncRemotePath.trim()) throw new Error('请填写云端文件路径')
-    if (!currentStatus?.hasPassword && !syncPassword) throw new Error('请填写 WebDAV 应用密码')
-    if (!currentStatus?.hasPassphrase && syncPassphrase.length < 6) throw new Error('请设置至少 6 位的同步密码（用于端到端加密）')
-    if (syncPassphrase && syncPassphrase.length < 6) throw new Error('同步密码至少需要 6 位')
-    return {
-      provider: syncProvider,
-      url,
-      username: syncUsername.trim(),
-      remotePath: syncRemotePath.trim(),
-      autoSync: syncAuto,
-      password: syncPassword || undefined,
-      passphrase: syncPassphrase || undefined
-    }
-  }
-
-  const saveSync = async (silent = false) => {
-    const input = buildSyncInput()
-    const status = await saveSyncConfig(input)
-    setSyncPassword('')
-    setSyncPassphrase('')
-    if (!silent) {
-      toast.success('云同步配置已保存', status.configured ? '可以点击「立即同步」开始同步' : '请补全凭据后重试')
-    }
-    return status
-  }
-
-  const handleTestSync = async () => {
-    if (syncTesting) return
-    setSyncTesting(true)
-    setSyncTestResult(null)
+  const handleAutoSyncChange = async (value: boolean) => {
+    const current = useSyncStore.getState().status || syncStatus
+    if (!current?.configured) return
+    setSyncAuto(value)
     try {
-      const res = await testSync({
-        provider: syncProvider,
-        url: syncUrl.trim(),
-        username: syncUsername.trim(),
-        remotePath: syncRemotePath.trim(),
-        autoSync: syncAuto,
-        password: syncPassword || undefined
+      await saveSyncConfig({
+        provider: current.config.provider,
+        url: current.config.url,
+        username: current.config.username,
+        remotePath: current.config.remotePath,
+        autoSync: value
       })
-      setSyncTestResult(res)
-      if (res.ok) toast.success('WebDAV 连接成功', res.message)
-      else toast.error('WebDAV 连接失败', res.message)
+      toast.success(value ? '已开启自动同步' : '已关闭自动同步', value ? '数据变更后与启动时会自动合并同步' : '之后仅手动同步')
     } catch (err) {
-      const msg = safeError(err)
-      setSyncTestResult({ ok: false, message: msg, latencyMs: 0 })
-      toast.error('WebDAV 连接失败', msg)
-    } finally {
-      setSyncTesting(false)
+      setSyncAuto(!value)
+      toast.error('保存自动同步设置失败', safeError(err))
     }
   }
 
@@ -386,11 +332,20 @@ export function SettingsPage() {
     if (mode === 'push' && !window.confirm('上传会用本地数据覆盖云端数据，确定继续吗？')) return
     if (mode === 'pull' && !window.confirm('从云端恢复会覆盖本地的歌单、喜欢、最近播放与可同步设置，确定继续吗？')) return
     try {
-      await saveSync(true)
       const res = await syncNow(mode)
       toast.success('云同步完成', res.message)
     } catch (err) {
       toast.error('云同步失败', safeError(err))
+    }
+  }
+
+  const handleLogoutSync = async () => {
+    if (!window.confirm('确定退出当前 PQ 云账号吗？退出后本机将清除已保存的登录凭据，本地歌单与音乐不会删除。')) return
+    try {
+      await logoutSync()
+      toast.success('已退出登录', '本机登录凭据已清除')
+    } catch (err) {
+      toast.error('退出登录失败', safeError(err))
     }
   }
 
@@ -738,216 +693,124 @@ export function SettingsPage() {
 
           <SectionCard
             icon={<Cloud size={20} />}
-            title="云同步"
-            desc="通过 WebDAV 在不同电脑间同步歌单、喜欢、最近播放与可同步设置（端到端加密）"
+            title="PQ 云同步"
+            desc="手机号 + 密码一键登录，歌单、喜欢、最近播放与设置自动端到端加密同步"
           >
             <div className="sync-status-card">
               <div className={cn('sync-status-dot', syncStatus?.configured && 'ok')} />
               <div className="sync-status-text">
                 <div className="sync-status-title">
-                  {syncStatus?.configured ? '云同步已配置' : '云同步尚未完成配置'}
-                  {syncStatus?.config.lastSyncAt ? (
-                    <span>上次同步：{formatDateTime(syncStatus.config.lastSyncAt)}</span>
+                  {syncStatus?.configured ? 'PQ 云已登录' : '尚未登录 PQ 云'}
+                  {syncStatus?.configured ? (
+                    <span>
+                      {maskCloudPhone(syncStatus.config.username)}
+                      {syncStatus.config.lastSyncAt
+                        ? ` · 上次同步：${formatDateTime(syncStatus.config.lastSyncAt)}`
+                        : ' · 尚未同步'}
+                    </span>
                   ) : (
-                    <span>尚未同步</span>
+                    <span>登录后即可在多端自动同步</span>
                   )}
                 </div>
                 <div className="sync-status-sub">
                   <Laptop size={13} />
                   当前设备：{syncStatus?.config.deviceName || '本机'}
-                  {syncStatus?.hasPassword ? ' · WebDAV 密码已安全保存' : ' · 未保存 WebDAV 密码'}
-                  {syncStatus?.hasPassphrase ? ' · 同步密码已安全保存' : ' · 未设置同步密码'}
+                  {syncStatus?.configured ? ' · 凭据已安全保存 · 端到端加密' : ' · 无需填写 WebDAV 地址或同步密码'}
                 </div>
               </div>
             </div>
 
-            <div className="sync-avatar-row">
-              <div className="sync-avatar-preview">
-                {settings.avatar ? <img src={settings.avatar} alt="头像" /> : (syncStatus?.config.username || '谱').slice(0, 1).toUpperCase()}
-              </div>
-              <div className="sync-avatar-text">
-                <strong>账号头像</strong>
-                <span>登录后上传图片，自动居中裁剪为 256×256 JPEG，并随云同步到手机与电脑</span>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => avatarInputRef.current?.click()}>
-                上传头像
-              </button>
-              {settings.avatar && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => update({ avatar: '' })}>
-                  移除
-                </button>
-              )}
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/*"
-                className="sync-avatar-input"
-                onChange={(e) => {
-                  const file = e.target.files?.[0]
-                  e.target.value = ''
-                  if (!file) return
-                  fileToAvatarDataUrl(file)
-                    .then((dataUrl) => {
-                      update({ avatar: dataUrl })
-                      toast.success('头像已更新', '会随云同步到其他设备')
-                    })
-                    .catch((err) => toast.error('头像处理失败', safeError(err)))
-                }}
-              />
-            </div>
-
-            <div className="sync-name-row">
-              <div className="sync-name-text">
-                <strong>自定义用户名</strong>
-                <span>显示在侧边栏、登录账号与我的页面，留空则显示云账号名，并随云同步到其他设备</span>
-              </div>
-              <input
-                className="sync-name-input"
-                value={settings.displayName || ''}
-                onChange={(e) => update({ displayName: e.target.value.slice(0, 24) })}
-                placeholder={syncStatus?.config.username || '例如：小谱'}
-                maxLength={24}
-              />
-            </div>
-
-            <div className="sync-provider-grid">
-              {SYNC_PROVIDERS.map((p) => (
-                <button
-                  key={p.value}
-                  type="button"
-                  className={cn('sync-provider', syncProvider === p.value && 'active')}
-                  onClick={() => {
-                    setSyncProvider(p.value)
-                    if (p.url) setSyncUrl(p.url)
-                    else if (syncUrl === 'https://dav.jianguoyun.com/dav/') setSyncUrl('')
-                  }}
-                >
-                  <strong>{p.label}</strong>
-                  <span>{p.desc}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="sync-form-grid">
-              <div className="form-field sync-field-wide">
-                <label>WebDAV 地址</label>
-                <input
-                  value={syncUrl}
-                  onChange={(e) => setSyncUrl(e.target.value)}
-                  placeholder={SYNC_PROVIDERS.find((p) => p.value === syncProvider)?.placeholder || 'https://example.com/dav/'}
-                  spellCheck={false}
-                />
-              </div>
-              <div className="form-field">
-                <label>WebDAV 账号</label>
-                <input
-                  value={syncUsername}
-                  onChange={(e) => setSyncUsername(e.target.value)}
-                  placeholder="坚果云登录邮箱 / WebDAV 用户名"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-              </div>
-              <div className="form-field">
-                <label>应用密码（WebDAV 密码）</label>
-                <div className="password-input">
+            {syncStatus?.configured ? (
+              <>
+                <div className="sync-avatar-row">
+                  <div className="sync-avatar-preview">
+                    {settings.avatar ? <img src={settings.avatar} alt="头像" /> : (maskCloudPhone(syncStatus.config.username) || '谱').slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="sync-avatar-text">
+                    <strong>账号头像</strong>
+                    <span>登录后上传图片，自动居中裁剪并随云同步到手机与电脑</span>
+                  </div>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => avatarInputRef.current?.click()}>
+                    上传头像
+                  </button>
+                  {settings.avatar && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => update({ avatar: '' })}>
+                      移除
+                    </button>
+                  )}
                   <input
-                    type={showSyncPassword ? 'text' : 'password'}
-                    value={syncPassword}
-                    onChange={(e) => setSyncPassword(e.target.value)}
-                    placeholder={syncStatus?.hasPassword ? '已保存，留空则保持不变' : '坚果云「安全选项 → 第三方应用管理」生成的应用密码'}
-                    autoComplete="new-password"
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="sync-avatar-input"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (!file) return
+                      fileToAvatarDataUrl(file)
+                        .then((dataUrl) => {
+                          update({ avatar: dataUrl })
+                          toast.success('头像已更新', '会随云同步到其他设备')
+                        })
+                        .catch((err) => toast.error('头像处理失败', safeError(err)))
+                    }}
                   />
-                  <button
-                    type="button"
-                    className="password-eye"
-                    onClick={() => setShowSyncPassword((v) => !v)}
-                    aria-label="显示或隐藏 WebDAV 密码"
-                  >
-                    {showSyncPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </div>
+
+                <div className="sync-name-row">
+                  <div className="sync-name-text">
+                    <strong>自定义用户名</strong>
+                    <span>显示在侧边栏、账号与我的页面，留空则显示账号名，并随云同步到其他设备</span>
+                  </div>
+                  <input
+                    className="sync-name-input"
+                    value={settings.displayName || ''}
+                    onChange={(e) => update({ displayName: e.target.value.slice(0, 24) })}
+                    placeholder="例如：小谱"
+                    maxLength={24}
+                  />
+                </div>
+
+                <SettingRow title="自动同步" desc="启动时、数据变更后与每 5 分钟自动合并同步；关闭后仅手动同步">
+                  <Toggle checked={syncAuto} onChange={(v) => { void handleAutoSyncChange(v) }} />
+                </SettingRow>
+
+                <div className="sync-actions">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSyncNow('merge')} disabled={syncing}>
+                    {syncing ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}
+                    {syncing ? '同步中…' : '立即同步'}
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleSyncNow('push')} disabled={syncing}>
+                    <CloudUpload size={15} />
+                    上传到云端
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleSyncNow('pull')} disabled={syncing}>
+                    <CloudDownload size={15} />
+                    从云端恢复
+                  </button>
+                  <button type="button" className="btn btn-danger-ghost btn-sm" onClick={handleLogoutSync}>
+                    <LogOut size={15} />
+                    退出登录
                   </button>
                 </div>
-              </div>
-              <div className="form-field">
-                <label>云端文件路径</label>
-                <input
-                  value={syncRemotePath}
-                  onChange={(e) => setSyncRemotePath(e.target.value)}
-                  placeholder="Qiyin/qiyin-sync.json"
-                  spellCheck={false}
-                />
-              </div>
-              <div className="form-field">
-                <label>同步密码（端到端加密）</label>
-                <div className="password-input">
-                  <input
-                    type={showSyncPassphrase ? 'text' : 'password'}
-                    value={syncPassphrase}
-                    onChange={(e) => setSyncPassphrase(e.target.value)}
-                    placeholder={syncStatus?.hasPassphrase ? '已保存，留空则保持不变' : '至少 6 位，所有客户端需填写相同密码'}
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    className="password-eye"
-                    onClick={() => setShowSyncPassphrase((v) => !v)}
-                    aria-label="显示或隐藏同步密码"
-                  >
-                    {showSyncPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
+              </>
+            ) : (
+              <div className="sync-login-cta">
+                <div className="sync-login-cta-text">
+                  <strong>只需手机号和密码</strong>
+                  <span>无需填写 WebDAV 地址、应用密码或同步密码；登录后自动拉取并合并云端数据。</span>
                 </div>
-              </div>
-            </div>
-
-            <SettingRow title="自动同步" desc="启动时、数据变更后与每 5 分钟自动合并同步；关闭后仅手动同步">
-              <Toggle checked={syncAuto} onChange={setSyncAuto} />
-            </SettingRow>
-
-            <div className="sync-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => saveSync(false).catch((err) => toast.error('保存云同步配置失败', safeError(err)))}
-                disabled={syncing}
-              >
-                <Save size={15} />
-                保存配置
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleTestSync} disabled={syncTesting || syncing}>
-                {syncTesting ? <Loader2 size={15} className="spin" /> : <KeyRound size={15} />}
-                {syncTesting ? '测试中…' : '测试连接'}
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSyncNow('merge')} disabled={syncing}>
-                {syncing ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}
-                {syncing ? '同步中…' : '立即同步'}
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleSyncNow('push')} disabled={syncing}>
-                <CloudUpload size={15} />
-                上传到云端
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleSyncNow('pull')} disabled={syncing}>
-                <CloudDownload size={15} />
-                从云端恢复
-              </button>
-            </div>
-
-            {syncTestResult && (
-              <div className={cn('test-result', syncTestResult.ok ? 'ok' : 'fail')}>
-                <div className="test-result-items">
-                  <span className={syncTestResult.ok ? 'ok' : 'fail'}>
-                    {syncTestResult.ok ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
-                    WebDAV 连接
-                  </span>
-                  <span className="latency">{syncTestResult.latencyMs} ms</span>
-                </div>
-                <p>{syncTestResult.message}</p>
+                <button type="button" className="btn btn-primary" onClick={openLogin}>
+                  <LogIn size={16} />
+                  登录 PQ 云
+                </button>
               </div>
             )}
 
             <div className="setting-info-box">
               <ShieldCheck size={16} />
               <span>
-                推荐使用「坚果云 WebDAV」：国内直连稳定、无需 VPN，免费版每月 1GB 上传流量对个人歌单与设置数据绰绰有余。在坚果云网页端「账户信息 → 安全选项 → 第三方应用管理」添加应用并生成应用密码，填入上方即可。同步数据在离开本机前会使用同步密码进行 PBKDF2 + AES-256-GCM 端到端加密，云端只保存密文；{mobile ? 'WebDAV 密码与同步密码保存在应用私有存储中，仅本应用可访问。' : 'WebDAV 密码与同步密码通过 Windows 系统安全存储（DPAPI）加密保存在本机。'}同步内容包含歌单、喜欢、最近播放、搜索历史与可同步设置，不包含本地音乐路径与下载目录。
+                PQ 云使用自建加密云服务，账号由开发者手动开通，应用内不提供注册入口。登录密码不会上传到云端，也不会以明文保存；同步数据在离开本机前使用由密码派生的密钥进行 PBKDF2 + AES-256-GCM 端到端加密，云端只保存密文。每个账号使用独立云端空间并校验数据归属，互相不会混淆。{mobile ? '登录凭据保存在应用私有存储中。' : '登录凭据通过系统安全存储加密保存在本机。'}同步内容包含歌单、喜欢、最近播放、搜索历史、手动选择过的封面/音源/歌词与可同步设置，不包含本地音乐路径与下载目录。
               </span>
             </div>
           </SectionCard>

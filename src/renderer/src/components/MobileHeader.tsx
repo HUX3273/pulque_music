@@ -1,4 +1,4 @@
-import { QqChevronLeft, QqNote, QqNoteRing, QqSearch, QqSettings, QqUser } from './QqIcons'
+import { QqChevronLeft, QqNoteRing, QqSearch, QqSettings, QqUser } from './QqIcons'
 import { useAppStore } from '@/store/app'
 import { useSyncStore } from '@/store/sync'
 import { usePlayerStore } from '@/store/player'
@@ -26,7 +26,6 @@ export function MobileHeader() {
     return (
       <header className={`mobile-header qq-header ${isHome ? 'qq-header-home' : 'qq-header-mine'}`}>
         <button type="button" className="qq-search-pill" onClick={openSearch}>
-          <span className="qq-search-avatar"><QqNote size={16} /></span>
           <span className="qq-search-text">搜索歌曲、歌手、歌单</span>
         </button>
         <div className="qq-header-actions">

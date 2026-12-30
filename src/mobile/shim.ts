@@ -499,6 +499,7 @@ export function installMobileShim(): void {
     },
     sync: {
       status: () => mobileSync.status(),
+      login: (input: any) => mobileSync.login(input),
       saveConfig: (input: any) => mobileSync.saveConfig(input),
       test: (input?: any) => mobileSync.test(input),
       pull: () => mobileSync.pull(),

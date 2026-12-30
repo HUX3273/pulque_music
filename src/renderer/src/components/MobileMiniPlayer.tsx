@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react'
-import { QqHeart, QqLyrics, QqPause, QqPlay, QqQueue } from './QqIcons'
+import { QqHeart, QqPause, QqPlay, QqQueue } from './QqIcons'
 import { usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { Cover } from './Cover'
@@ -15,8 +15,6 @@ export function MobileMiniPlayer() {
   const duration = usePlayerStore((s) => s.duration)
   const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen)
   const togglePlay = usePlayerStore((s) => s.togglePlay)
-  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
-  const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
 
@@ -74,18 +72,6 @@ export function MobileMiniPlayer() {
           aria-label={isFav ? '取消喜欢' : '喜欢'}
         >
           <QqHeart size={21} filled={isFav} />
-        </button>
-        <button
-          type="button"
-          className={`qq-mini-btn dl${desktopLyricVisible ? ' dl-active' : ''}`}
-          onClick={(e) => {
-            e.stopPropagation()
-            setDesktopLyricVisible(!desktopLyricVisible)
-          }}
-          aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-          aria-pressed={desktopLyricVisible}
-        >
-          <QqLyrics size={19} />
         </button>
         <button
           type="button"

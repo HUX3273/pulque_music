@@ -4,17 +4,40 @@ import { safeStorage } from 'electron'
 import type {
   SyncConfig,
   SyncConfigInput,
+  SyncLoginInput,
+  SyncLoginResult,
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
+import { normalizeCloudPhone } from '@shared/cloudPhone'
+import {
+  CLOUD_PBKDF2_ITERATIONS,
+  CLOUD_SERVICE,
+  cloudAccountRemotePath,
+  findCloudAccountById,
+  findCloudAccountByPhone,
+  timingSafeEqualHex
+} from '@shared/cloudAccounts'
 import type { JsonStore } from './store'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const ENVELOPE_FORMAT = 'qiyin-sync-v1'
+const DUMMY_AUTH_SALT = '9a7c3f1e5b2d4860a1c3e5f708192b4d'
+const LOGIN_MAX_FAILURES = 5
+
+interface LoginGuard {
+  phone: string
+  failures: number
+  lockedUntil: number
+}
+
+function pbkdf2Hex(password: string, saltHex: string, iterations = CLOUD_PBKDF2_ITERATIONS): string {
+  return crypto.pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), iterations, 32, 'sha256').toString('hex')
+}
 
 interface SecretStore {
   passwordEnc?: string
@@ -105,9 +128,10 @@ export class SyncService {
   private getConfig(): SyncConfig {
     const saved = this.store.get<Partial<SyncConfig>>('syncConfig', {})
     const config: SyncConfig = {
-      provider: saved.provider || 'jianguoyun',
-      url: saved.url || 'https://dav.jianguoyun.com/dav/',
+      provider: saved.provider || 'qiyin',
+      url: saved.url || CLOUD_SERVICE.url,
       username: saved.username || '',
+      accountId: saved.accountId || undefined,
       remotePath: normalizeRemotePath(saved.remotePath || 'Qiyin/qiyin-sync.json'),
       autoSync: saved.autoSync !== false,
       lastSyncAt: saved.lastSyncAt,
@@ -149,34 +173,108 @@ export class SyncService {
     const secrets = this.getSecrets()
     const hasPassword = Boolean(secrets.password)
     const hasPassphrase = Boolean(secrets.passphrase)
+    const account = config.accountId ? findCloudAccountById(config.accountId) : null
+    const accountOk =
+      config.provider === 'qiyin' &&
+      Boolean(account && account.phone === normalizeCloudPhone(config.username))
     return {
-      configured: Boolean(config.url && config.username && hasPassword && hasPassphrase),
+      configured: Boolean(config.url && config.username && hasPassword && hasPassphrase && accountOk),
       hasPassword,
       hasPassphrase,
       config
     }
   }
 
-  getUpdateAuth(): { url: string; username: string; password: string; remoteDir: string } | null {
-    const config = this.getConfig()
-    const secrets = this.getSecrets()
-    if (!config.url || !config.username || !secrets.password) return null
-    const remoteDir = config.remotePath.replace(/^\/+|\/+$/g, '').split('/').slice(0, -1).join('/') || 'Qiyin'
+  private getLoginGuard(): LoginGuard {
+    const saved = this.store.get<Partial<LoginGuard>>('syncLoginGuard', {})
     return {
-      url: config.url.replace(/\/+$/, ''),
-      username: config.username,
-      password: secrets.password,
-      remoteDir
+      phone: String(saved.phone || ''),
+      failures: Number(saved.failures) || 0,
+      lockedUntil: Number(saved.lockedUntil) || 0
+    }
+  }
+
+  private recordLoginFailure(phone: string): LoginGuard {
+    const current = this.getLoginGuard()
+    const failures = current.phone === phone ? current.failures + 1 : 1
+    let lockedUntil = 0
+    if (failures >= LOGIN_MAX_FAILURES) {
+      const duration = failures >= LOGIN_MAX_FAILURES + 3 ? 300_000 : 60_000
+      lockedUntil = Date.now() + duration
+    }
+    const next: LoginGuard = { phone, failures, lockedUntil }
+    this.store.set('syncLoginGuard', next)
+    return next
+  }
+
+  /**
+   * 傻瓜式登录：仅校验手机号 + 密码（账号由开发者手动注入，无注册入口）。
+   * 校验通过后使用账号独立 encSalt 派生端到端加密口令，并绑定到该账号独立云端目录。
+   */
+  login(input: SyncLoginInput): SyncLoginResult {
+    const phone = normalizeCloudPhone(input?.phone || '')
+    const password = String(input?.password ?? '')
+    if (!/^1\d{10}$/.test(phone)) throw new Error('请输入 11 位手机号')
+    if (!password) throw new Error('请输入登录密码')
+
+    const now = Date.now()
+    const guard = this.getLoginGuard()
+    if (guard.phone === phone && guard.lockedUntil > now) {
+      const secs = Math.ceil((guard.lockedUntil - now) / 1000)
+      throw new Error(`登录尝试过于频繁，请 ${secs} 秒后再试`)
+    }
+
+    const account = findCloudAccountByPhone(phone)
+    // 无论账号是否存在都执行一次 PBKDF2，避免通过响应时间探测手机号是否已开通
+    const attemptHash = pbkdf2Hex(password, account?.authSalt || DUMMY_AUTH_SALT)
+    const verified = Boolean(account) && timingSafeEqualHex(attemptHash, account!.authHash)
+    if (!verified || !account) {
+      this.recordLoginFailure(phone)
+      throw new Error('手机号或密码错误；云账号需由开发者手动开通，不提供注册')
+    }
+
+    this.store.delete('syncLoginGuard')
+    const passphrase = pbkdf2Hex(password, account.encSalt)
+    const current = this.getConfig()
+    const previousAccountId = current.accountId || ''
+    const switched = Boolean(previousAccountId && previousAccountId !== account.accountId)
+    const sameAccount = previousAccountId === account.accountId
+    const next: SyncConfig = {
+      ...current,
+      provider: 'qiyin',
+      url: CLOUD_SERVICE.url,
+      username: account.phone,
+      accountId: account.accountId,
+      remotePath: cloudAccountRemotePath(account),
+      autoSync: sameAccount ? current.autoSync : true,
+      lastSyncAt: sameAccount ? current.lastSyncAt : undefined,
+      deviceId: current.deviceId
+    }
+    // 先安全保存新凭据（系统安全存储不可用时会抛错，避免污染配置）
+    this.saveSecrets({ password: CLOUD_SERVICE.password, passphrase })
+    this.store.set('syncConfig', next)
+    return { status: this.getStatus(), switched }
+  }
+
+  getUpdateAuth(): { url: string; username: string; password: string; remoteDir: string } | null {
+    // 应用更新走自建 WebDAV 的公开更新目录，不依赖用户是否登录，也不暴露用户私有目录
+    return {
+      url: CLOUD_SERVICE.url.replace(/\/+$/, ''),
+      username: CLOUD_SERVICE.username,
+      password: CLOUD_SERVICE.password,
+      remoteDir: CLOUD_SERVICE.rootDir
     }
   }
 
   saveConfig(input: SyncConfigInput): SyncStatus {
     const current = this.getConfig()
+    const nextProvider = input.provider || current.provider
     const next: SyncConfig = {
       ...current,
-      provider: input.provider || current.provider,
+      provider: nextProvider,
       url: (input.url || '').trim(),
       username: (input.username || '').trim(),
+      accountId: nextProvider === 'qiyin' ? current.accountId : undefined,
       remotePath: normalizeRemotePath(input.remotePath),
       autoSync: Boolean(input.autoSync)
     }
@@ -299,25 +397,41 @@ export class SyncService {
     }
   }
 
-  private requireCredentials(): { config: SyncConfig; auth: string; passphrase: string } {
+  private requireCredentials(): { config: SyncConfig; auth: string; passphrase: string; accountId?: string } {
     const config = this.getConfig()
     const secrets = this.getSecrets()
     if (!config.url || !/^https?:\/\//i.test(config.url)) throw new Error('请先配置 WebDAV 地址')
-    if (!config.username) throw new Error('请先配置 WebDAV 账号')
-    if (!secrets.password) throw new Error('请先配置 WebDAV 应用密码')
-    if (!secrets.passphrase) throw new Error('请先设置同步密码（用于端到端加密）')
+    if (!config.username) throw new Error('请先登录云账号')
+    if (!secrets.password) throw new Error('请先登录云账号')
+    if (!secrets.passphrase) throw new Error('请先登录云账号')
+    if (config.provider === 'qiyin' || config.accountId) {
+      const account = config.accountId ? findCloudAccountById(config.accountId) : null
+      if (!account || account.phone !== normalizeCloudPhone(config.username)) {
+        throw new Error('云账号状态异常，请退出后重新登录')
+      }
+      // 固定使用账号绑定的独立目录与内置传输凭据，避免配置被篡改导致跨账号读写
+      config.remotePath = cloudAccountRemotePath(account)
+      config.url = CLOUD_SERVICE.url
+      config.username = account.phone
+      return {
+        config,
+        auth: authHeader(CLOUD_SERVICE.username, CLOUD_SERVICE.password),
+        passphrase: secrets.passphrase,
+        accountId: account.accountId
+      }
+    }
     return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
   }
 
   async pull(): Promise<SyncPullResult> {
-    const { config, auth, passphrase } = this.requireCredentials()
+    const { config, auth, passphrase, accountId } = this.requireCredentials()
     const fileUrl = joinUrl(config.url, config.remotePath)
     const res = await this.request(fileUrl, {
       method: 'GET',
       headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
     })
     if (res.status === 404 || res.status === 409) return { exists: false }
-    if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有读取权限')
+    if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
     if (res.status === 429 || res.status === 503) {
       throw new Error(`云端服务暂时不可用或请求过于频繁（HTTP ${res.status}），已自动重试，请稍后再试`)
     }
@@ -325,12 +439,16 @@ export class SyncService {
     const text = await res.text()
     if (!text.trim()) return { exists: false }
     const payload = decryptPayload(text, passphrase)
+    if (accountId && payload.accountId !== accountId) {
+      throw new Error('云端数据与当前账号不匹配，已拒绝读取以保护账号隐私')
+    }
     return { exists: true, payload, updatedAt: payload.updatedAt }
   }
 
   async push(payload: SyncPayload): Promise<SyncPushResult> {
-    const { config, auth, passphrase } = this.requireCredentials()
-    const body = encryptPayload(payload, passphrase)
+    const { config, auth, passphrase, accountId } = this.requireCredentials()
+    const ownedPayload: SyncPayload = accountId ? { ...payload, accountId } : payload
+    const body = encryptPayload(ownedPayload, passphrase)
     const fileUrl = joinUrl(config.url, config.remotePath)
     const put = () =>
       this.request(fileUrl, {
@@ -367,6 +485,8 @@ export class SyncService {
   logout(): SyncStatus {
     const config = this.getConfig()
     config.username = ''
+    config.lastSyncAt = undefined
+    // 保留绑定的 accountId 作为切换账号标记：下次登录不同账号时启用本机数据隔离
     this.store.set('syncConfig', config)
     this.store.delete('syncSecrets')
     return this.getStatus()
