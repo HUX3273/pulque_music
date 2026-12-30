@@ -184,7 +184,7 @@ export function NowPlayingPanel() {
               onContextMenu={onMore}
               title="打开沉浸播放"
             >
-              <Cover src={currentTrack.pic} seed={currentTrack.name} size={188} radius={20} className="np-cover" />
+              <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} size={188} radius={20} className="np-cover" />
               <span className="np-cover-overlay">
                 <Maximize2 size={20} />
               </span>

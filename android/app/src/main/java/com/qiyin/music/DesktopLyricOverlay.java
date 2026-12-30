@@ -7,15 +7,17 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -31,14 +33,18 @@ import android.widget.TextView;
 /**
  * Android 悬浮桌面歌词窗口：
  * - 无底色、无边框的纯文字悬浮：逐字卡拉 OK 高亮 + 翻译 + 下一句（文字自带柔和阴影）
- * - 窗口宽度随歌词收缩，透明区域不会遮挡或拦截其他应用的点击
+ * - 水平方向始终强制居中，不允许左右拖动；仅支持上下拖动
+ * - 在 PQ 音乐应用处于前台时自动隐藏，离开应用/回到桌面后才显示
  * - 点击展开/自动收起工具栏（上一首/播放暂停/下一首/翻译/字号/锁定/关闭）
- * - 拖拽跟手、边缘吸附、位置记忆、弹簧入场/退场、锁定时点击穿透
+ * - 竖屏与横屏分别记忆垂直位置，旋转后自动恢复对应方向的记忆位置
+ * - 弹簧入场/退场、锁定时点击穿透
  */
 public class DesktopLyricOverlay {
     public interface Host {
         Context hostContext();
         boolean hostCanDrawOverlays();
+        /** 应用不在前台时才允许显示悬浮歌词。 */
+        boolean hostShouldShowOverlay();
         void hostOnToggleVisible();
         void hostOnToggleLocked();
         void hostOnToggleTranslation();
@@ -48,8 +54,11 @@ public class DesktopLyricOverlay {
     }
 
     private static final String PREFS = "qiyin_desktop_lyric_pos";
+    private static final String PREF_Y_PORTRAIT = "y_portrait";
+    private static final String PREF_Y_LANDSCAPE = "y_landscape";
     private final Context context;
     private final Host host;
+    private final SharedPreferences prefs;
     private final WindowManager windowManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final float density;
@@ -70,7 +79,6 @@ public class DesktopLyricOverlay {
     private boolean playing = false;
     private boolean showTranslation = true;
     private boolean karaoke = false;
-    private boolean animateNextLyric = false;
 
     private String currentText = "";
     private String translationText = "";
@@ -82,8 +90,9 @@ public class DesktopLyricOverlay {
     private long progressStampMs = 0L;
     private int lineDurationMs = 0;
     private float renderedProgress = -1f;
+    private boolean frameLoopActive = false;
 
-    private int savedX = -1;
+    /** 当前方向下记住的垂直位置（-1 表示使用默认位置）。 */
     private int savedY = -1;
     private int screenWidth;
     private int screenHeight;
@@ -91,10 +100,16 @@ public class DesktopLyricOverlay {
     private final Runnable frameRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!attached) return;
+            if (!attached) {
+                frameLoopActive = false;
+                return;
+            }
             updateProgressFrame();
             if (karaoke && playing) {
-                handler.postDelayed(this, 32);
+                frameLoopActive = true;
+                handler.postDelayed(this, 16);
+            } else {
+                frameLoopActive = false;
             }
         }
     };
@@ -110,9 +125,9 @@ public class DesktopLyricOverlay {
         this.host = host;
         this.windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
         this.density = context.getResources().getDisplayMetrics().density;
-        SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        savedX = sp.getInt("x", -1);
-        savedY = sp.getInt("y", -1);
+        this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        windowWidth();
+        loadSavedYForOrientation();
     }
 
     public boolean isAttached() {
@@ -124,11 +139,44 @@ public class DesktopLyricOverlay {
         handler.post(new Runnable() {
             @Override
             public void run() {
-                if (s.visible && host.hostCanDrawOverlays()) {
+                boolean canShow = s.visible && host.hostCanDrawOverlays() && host.hostShouldShowOverlay();
+                if (canShow) {
                     applyStateInternal(s);
-                } else if (attached) {
-                    hide(true);
+                } else if (attached || hiding) {
+                    // 应用回到前台时立即撤下悬浮窗，避免在应用界面内闪现；用户主动关闭时保留淡出动画
+                    boolean appInForeground = !host.hostShouldShowOverlay();
+                    hide(!appInForeground);
                 }
+            }
+        });
+    }
+
+    /**
+     * 横竖屏切换：重新读取当前方向的屏幕尺寸与对应方向的垂直位置记忆。
+     * 水平方向继续由 Gravity.CENTER_HORIZONTAL + x=0 保证居中。
+     */
+    public void onConfigurationChanged() {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                int oldW = screenWidth;
+                int oldH = screenHeight;
+                windowWidth();
+                loadSavedYForOrientation();
+                if (windowParams == null || root == null || !attached) return;
+                if (oldW == screenWidth && oldH == screenHeight) return;
+                windowParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                windowParams.x = 0;
+                windowParams.y = resolveY();
+                if (toolbarShown) {
+                    hideToolbar();
+                }
+                try {
+                    windowManager.updateViewLayout(root, windowParams);
+                } catch (Exception ignored) {
+                }
+                renderedProgress = -1f;
+                updateProgressFrame();
             }
         });
     }
@@ -142,9 +190,10 @@ public class DesktopLyricOverlay {
         translationText = s.translation == null ? "" : s.translation;
         nextText = s.next == null ? "" : s.next;
         float newSize = Math.max(18f, Math.min(44f, s.fontSize * 0.76f));
-        boolean styleChanged = Math.abs(newSize - fontSizeSp) > 0.05f || highlightColor != safeColor(s.color) || opacity != s.opacity;
+        int newColor = safeColor(s.color);
+        boolean styleChanged = Math.abs(newSize - fontSizeSp) > 0.05f || highlightColor != newColor || opacity != s.opacity;
         fontSizeSp = newSize;
-        highlightColor = safeColor(s.color);
+        highlightColor = newColor;
         opacity = Math.max(0.45f, Math.min(1f, s.opacity));
         showTranslation = s.showTranslation;
         playing = s.playing;
@@ -165,8 +214,9 @@ public class DesktopLyricOverlay {
             nextChanged = true;
         }
         if (hiding) {
-            // 关闭动画尚未结束又立即重新开启：取消退场，直接恢复到显示态
+            // 关闭动画尚未结束又立即重新开启：先解除退场监听再取消动画，避免旧动画的 onAnimationEnd 把新窗口移除
             hiding = false;
+            root.animate().setListener(null);
             root.animate().cancel();
             root.setAlpha(1f);
             root.setScaleX(1f);
@@ -183,44 +233,44 @@ public class DesktopLyricOverlay {
         }
         if (transChanged) {
             translationView.setText(translationText);
-            if (!TextUtils.isEmpty(translationText)) fadeIn(translationView);
         }
         if (nextChanged) {
             nextView.setText(nextText);
-            if (!TextUtils.isEmpty(nextText)) fadeIn(nextView);
         }
-        translationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11f, fontSizeSp * 0.62f));
-        nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, fontSizeSp * 0.68f));
         translationView.setVisibility(showTranslation && !TextUtils.isEmpty(translationText) ? View.VISIBLE : View.GONE);
         nextView.setVisibility(TextUtils.isEmpty(nextText) ? View.GONE : View.VISIBLE);
-        nextView.setAlpha(0.72f);
+        if (transChanged && !TextUtils.isEmpty(translationText)) {
+            fadeIn(translationView, 0.86f, 0f, 5f);
+        }
+        if (nextChanged && !TextUtils.isEmpty(nextText)) {
+            fadeIn(nextView, 0.72f, 0f, 5f);
+        }
         updatePlayPauseIcon();
         updateLockIcon();
         updateTranslateButton();
-        renderedProgress = -1f;
         updateProgressFrame();
-        restartFrameLoop();
+        syncFrameLoop();
     }
 
     private void show() {
         if (attached || windowManager == null) return;
-        buildViews();
         windowWidth();
+        loadSavedYForOrientation();
+        buildViews();
         windowParams = new WindowManager.LayoutParams();
         windowParams.type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         windowParams.format = PixelFormat.TRANSLUCENT;
-        windowParams.gravity = Gravity.TOP | Gravity.START;
-        // 只包住歌词文字本身：透明区域不占屏幕、不拦截其他应用的触摸
+        // 关键：水平方向强制居中，x 始终为 0；不提供左右拖动入口
+        windowParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
         windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
         windowParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
-        int defaultY = (int) (screenHeight * 0.66f);
-        windowParams.x = savedX >= 0 ? clamp(savedX, 0, Math.max(0, screenWidth - dp(260))) : dp(12);
-        windowParams.y = savedY >= 0 ? clamp(savedY, dp(36), Math.max(dp(36), screenHeight - dp(160))) : defaultY;
+        windowParams.x = 0;
+        windowParams.y = resolveY();
         applyLockFlags();
         root.setAlpha(0f);
         root.setScaleX(0.94f);
@@ -247,14 +297,20 @@ public class DesktopLyricOverlay {
 
     private void hide(boolean animate) {
         if (!attached || root == null) return;
+        if (!animate) {
+            root.animate().setListener(null);
+            root.animate().cancel();
+            handler.removeCallbacks(autoHideToolbar);
+            handler.removeCallbacks(frameRunnable);
+            frameLoopActive = false;
+            detachNow();
+            return;
+        }
         if (hiding) return;
         hiding = true;
         handler.removeCallbacks(autoHideToolbar);
         handler.removeCallbacks(frameRunnable);
-        if (!animate) {
-            detachNow();
-            return;
-        }
+        frameLoopActive = false;
         root.animate()
                 .alpha(0f)
                 .scaleX(0.96f)
@@ -279,6 +335,7 @@ public class DesktopLyricOverlay {
         attached = false;
         hiding = false;
         toolbarShown = false;
+        frameLoopActive = false;
         root = null;
         toolbar = null;
         currentView = null;
@@ -304,13 +361,48 @@ public class DesktopLyricOverlay {
     }
 
     private void windowWidth() {
-        android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        try {
+            if (windowManager != null) {
+                Display display = windowManager.getDefaultDisplay();
+                if (display != null) {
+                    Point size = new Point();
+                    display.getRealSize(size);
+                    if (size.x > 0 && size.y > 0) {
+                        screenWidth = size.x;
+                        screenHeight = size.y;
+                        return;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
         screenWidth = dm.widthPixels;
         screenHeight = dm.heightPixels;
     }
 
+    private boolean isLandscape() {
+        return screenWidth > screenHeight;
+    }
+
+    private void loadSavedYForOrientation() {
+        savedY = prefs.getInt(isLandscape() ? PREF_Y_LANDSCAPE : PREF_Y_PORTRAIT, -1);
+    }
+
+    private void saveY() {
+        if (windowParams == null) return;
+        savedY = windowParams.y;
+        prefs.edit().putInt(isLandscape() ? PREF_Y_LANDSCAPE : PREF_Y_PORTRAIT, windowParams.y).apply();
+    }
+
+    private int resolveY() {
+        int minY = dp(28);
+        int maxY = Math.max(minY, screenHeight - dp(150));
+        if (savedY >= 0) return clamp(savedY, minY, maxY);
+        return clamp((int) (screenHeight * 0.66f), minY, maxY);
+    }
+
     private void buildViews() {
-        windowWidth();
         root = new FrameLayout(context);
         root.setPadding(dp(2), dp(2), dp(2), dp(2));
         // 纯文字悬浮：去掉灰色毛玻璃底色、描边外框与投影，只保留带阴影的文字
@@ -333,6 +425,7 @@ public class DesktopLyricOverlay {
         toolbar.setBackground(tbBg);
         toolbar.setPadding(dp(4), 0, dp(4), 0);
         toolbar.setAlpha(0f);
+        toolbar.setVisibility(View.GONE);
         toolbar.setLayoutParams(new LinearLayout.LayoutParams(dp(272), 0));
         toolbar.setClipToPadding(false);
 
@@ -418,21 +511,22 @@ public class DesktopLyricOverlay {
         translationView.setMaxLines(1);
         translationView.setEllipsize(TextUtils.TruncateAt.END);
         translationView.setGravity(Gravity.CENTER);
-        translationView.setTextColor(0xD9FFFFFF);
+        translationView.setTextColor(withAlpha(highlightColor, 0.86f));
         translationView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         translationView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         translationView.setPadding(0, dp(1), 0, 0);
-        LinearLayout.LayoutParams transLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lines.addView(translationView, transLp);
+        translationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11f, fontSizeSp * 0.62f));
+        lines.addView(translationView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         nextView = new TextView(context);
         nextView.setMaxLines(1);
         nextView.setEllipsize(TextUtils.TruncateAt.END);
         nextView.setGravity(Gravity.CENTER);
-        nextView.setTextColor(0xB3FFFFFF);
+        nextView.setTextColor(withAlpha(highlightColor, 0.66f));
         nextView.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
         nextView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         nextView.setPadding(0, dp(2), 0, 0);
+        nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, fontSizeSp * 0.68f));
         lines.addView(nextView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         contentWrap.addView(lines);
@@ -440,8 +534,8 @@ public class DesktopLyricOverlay {
         root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX, downRawY;
-            private int startX, startY;
+            private float downRawY;
+            private int startY;
             private boolean dragging;
             private long downTime;
 
@@ -450,25 +544,21 @@ public class DesktopLyricOverlay {
                 if (locked) return false;
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        downRawX = event.getRawX();
                         downRawY = event.getRawY();
-                        startX = windowParams.x;
                         startY = windowParams.y;
                         dragging = false;
                         downTime = SystemClock.elapsedRealtime();
                         return true;
                     case MotionEvent.ACTION_MOVE: {
-                        float dx = event.getRawX() - downRawX;
                         float dy = event.getRawY() - downRawY;
-                        if (!dragging && (Math.abs(dx) > dp(7) || Math.abs(dy) > dp(7))) {
+                        if (!dragging && Math.abs(dy) > dp(7)) {
                             dragging = true;
                             hideToolbar();
                             root.animate().scaleX(1.018f).scaleY(1.018f).setDuration(140).start();
                         }
                         if (dragging) {
-                            int dragWidth = root.getWidth() > 0 ? root.getWidth() : windowParams.width;
-                            int maxX = Math.max(0, screenWidth - dragWidth);
-                            windowParams.x = clamp(startX + (int) dx, 0, maxX);
+                            // 只允许上下调整；x 永远保持 0，由系统的 CENTER_HORIZONTAL 自动居中
+                            windowParams.x = 0;
                             windowParams.y = clamp(startY + (int) dy, dp(24), Math.max(dp(24), screenHeight - dp(120)));
                             try {
                                 windowManager.updateViewLayout(root, windowParams);
@@ -481,8 +571,14 @@ public class DesktopLyricOverlay {
                     case MotionEvent.ACTION_CANCEL: {
                         root.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(new OvershootInterpolator(1.4f)).start();
                         if (dragging) {
-                            snapToEdge();
-                            host.hostOnPositionChanged(windowParams.x, windowParams.y);
+                            windowParams.x = 0;
+                            windowParams.y = clamp(windowParams.y, dp(24), Math.max(dp(24), screenHeight - dp(120)));
+                            try {
+                                windowManager.updateViewLayout(root, windowParams);
+                            } catch (Exception ignored) {
+                            }
+                            saveY();
+                            host.hostOnPositionChanged(0, windowParams.y);
                         } else if (SystemClock.elapsedRealtime() - downTime < 420) {
                             toggleToolbar();
                         }
@@ -492,29 +588,6 @@ public class DesktopLyricOverlay {
                 return false;
             }
         });
-    }
-
-    private void snapToEdge() {
-        if (root == null || windowParams == null) return;
-        int snapWidth = root.getWidth() > 0 ? root.getWidth() : dp(260);
-        int maxX = Math.max(0, screenWidth - snapWidth);
-        int margin = dp(8);
-        int targetX = windowParams.x + snapWidth / 2 < screenWidth / 2 ? margin : Math.max(0, maxX - margin);
-        ValueAnimator animator = ValueAnimator.ofInt(windowParams.x, targetX);
-        animator.setDuration(240);
-        animator.setInterpolator(new DecelerateInterpolator(1.6f));
-        animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator animation) {
-                if (!attached || root == null) return;
-                windowParams.x = (Integer) animation.getAnimatedValue();
-                try {
-                    windowManager.updateViewLayout(root, windowParams);
-                } catch (Exception ignored) {
-                }
-            }
-        });
-        animator.start();
     }
 
     private ImageView makeToolbarIcon(int resId, String desc, View.OnClickListener listener) {
@@ -588,6 +661,10 @@ public class DesktopLyricOverlay {
     private void showToolbar() {
         if (toolbar == null || toolbarShown) return;
         toolbarShown = true;
+        toolbar.animate().cancel();
+        toolbar.setVisibility(View.VISIBLE);
+        toolbar.setAlpha(0f);
+        toolbar.setTranslationY(-dp(4));
         final int target = dp(38);
         ValueAnimator va = ValueAnimator.ofInt(0, target);
         va.setDuration(230);
@@ -610,8 +687,9 @@ public class DesktopLyricOverlay {
         if (toolbar == null || !toolbarShown) return;
         toolbarShown = false;
         handler.removeCallbacks(autoHideToolbar);
+        toolbar.animate().cancel();
         final ViewGroup.LayoutParams lp0 = toolbar.getLayoutParams();
-        final int startH = lp0.height;
+        final int startH = Math.max(0, lp0.height);
         ValueAnimator va = ValueAnimator.ofInt(startH, 0);
         va.setDuration(170);
         va.setInterpolator(new DecelerateInterpolator());
@@ -622,6 +700,14 @@ public class DesktopLyricOverlay {
                 ViewGroup.LayoutParams lp = toolbar.getLayoutParams();
                 lp.height = (Integer) animation.getAnimatedValue();
                 toolbar.setLayoutParams(lp);
+            }
+        });
+        va.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (toolbar != null && !toolbarShown) {
+                    toolbar.setVisibility(View.GONE);
+                }
             }
         });
         va.start();
@@ -669,11 +755,8 @@ public class DesktopLyricOverlay {
 
     private void applyColorsAndSize() {
         if (root == null) return;
-        // 纯文字模式不绘制任何底色/描边，避免遮挡下方其他应用内容
-        if (currentView != null) {
-            currentView.setLyric(currentText, fontSizeSp, highlightColor, karaoke, true);
-            currentView.setProgressColor(highlightColor);
-        }
+        // 纯文字模式不绘制任何底色/描边，避免遮挡下方其他应用内容。
+        // 注意：currentView 只在文本/字号/颜色真正变化时由调用方 setLyric，避免每次进度同步都触发重新测量布局造成闪烁。
         if (translationView != null) {
             translationView.setTextColor(withAlpha(highlightColor, 0.86f));
             translationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11f, fontSizeSp * 0.62f));
@@ -705,19 +788,30 @@ public class DesktopLyricOverlay {
         if (v == null) return;
         v.animate().cancel();
         v.setAlpha(0f);
-        v.setTranslationY(dp(10));
+        v.setTranslationY(dp(9));
+        v.setScaleX(0.985f);
+        v.setScaleY(0.985f);
         v.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(300)
-                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
                 .start();
     }
 
-    private void fadeIn(View v) {
+    private void fadeIn(View v, float targetAlpha, float startTranslationY, float dy) {
         if (v == null) return;
+        v.animate().cancel();
         v.setAlpha(0f);
-        v.animate().alpha(1f).setDuration(260).start();
+        v.setTranslationY(startTranslationY + dp(dy));
+        v.animate()
+                .alpha(targetAlpha)
+                .translationY(startTranslationY)
+                .setDuration(220)
+                .setInterpolator(new DecelerateInterpolator(1.4f))
+                .start();
     }
 
     private void updateProgressFrame() {
@@ -733,15 +827,25 @@ public class DesktopLyricOverlay {
             }
             value = Math.max(0f, Math.min(1f, p));
         }
-        if (Math.abs(value - renderedProgress) > 0.0008f) {
+        if (Math.abs(value - renderedProgress) > 0.0005f) {
             renderedProgress = value;
             currentView.setProgress(value);
         }
     }
 
-    private void restartFrameLoop() {
-        handler.removeCallbacks(frameRunnable);
-        if (attached) handler.postDelayed(frameRunnable, 32);
+    /** 播放中且为逐字歌词时保持 60fps 进度插值；暂停或非逐字歌词时停止轮询，避免无意义耗电。 */
+    private void syncFrameLoop() {
+        boolean need = attached && karaoke && playing && !hiding;
+        if (need) {
+            if (!frameLoopActive) {
+                frameLoopActive = true;
+                handler.removeCallbacks(frameRunnable);
+                handler.post(frameRunnable);
+            }
+        } else if (frameLoopActive) {
+            frameLoopActive = false;
+            handler.removeCallbacks(frameRunnable);
+        }
     }
 
     private static int safeColor(String color) {
@@ -755,11 +859,6 @@ public class DesktopLyricOverlay {
         } catch (Exception ignored) {
         }
         return Color.WHITE;
-    }
-
-    private static int blendAlpha(int color, float opacity) {
-        int alpha = (int) (Color.alpha(color) * Math.max(0.45f, Math.min(1f, opacity)));
-        return (alpha << 24) | (color & 0x00FFFFFF);
     }
 
     private static int withAlpha(int color, float factor) {

@@ -3,7 +3,7 @@ import type { DesktopLyricPayload } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore } from '@/store/library'
-import { usePlayerStore } from '@/store/player'
+import { getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
@@ -57,6 +57,49 @@ import { MobileSearchPage } from '@/pages/MobileSearchPage'
 import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
 import { MobileAiLabPage } from '@/pages/MobileAiLabPage'
 import { isFavoriteTrack } from '@/lib/localSync'
+
+/**
+ * 推送桌面歌词完整状态到原生悬浮窗。
+ * 使用外推后的平滑播放时间计算当前行与逐字进度，并由定时器按 80ms 频率驱动，
+ * 这样原生端始终有新的进度基准可插值，不会因为 2 秒节拍或 timeupdate 延迟而慢半拍。
+ */
+function pushDesktopLyricState() {
+  const p = usePlayerStore.getState()
+  const track = p.currentTrack
+  const lyricsState = useLyricsStore.getState()
+  const parsed = track ? lyricsState.cache[lyricKey(track)] || null : null
+  const smoothTimeMs = getSmoothPlaybackTimeMs()
+  const win = getLyricWindow(parsed, smoothTimeMs)
+  const lines = parsed?.lines || []
+  let lyricProgress = 0
+  let lyricLineDurationMs = 0
+  let hasKaraoke = false
+  if (track && parsed?.synced && win.index >= 0 && lines[win.index]) {
+    const start = lines[win.index].time
+    const end = win.index + 1 < lines.length ? lines[win.index + 1].time : start + 8
+    const span = Math.max(0.6, end - start)
+    lyricLineDurationMs = Math.round(span * 1000)
+    lyricProgress = Math.max(0, Math.min(1, (smoothTimeMs / 1000 - start) / span))
+    hasKaraoke = true
+  }
+  const st = useSettingsStore.getState().settings
+  const payload: DesktopLyricPayload = {
+    visible: p.desktopLyricVisible,
+    locked: p.desktopLyricLocked,
+    playing: p.isPlaying,
+    current: track ? win.current || track.name : 'PQ音乐 · 让每一首歌都有归处',
+    next: track ? win.next || '' : '在搜索页找到喜欢的歌，点击播放',
+    translation: win.translation || '',
+    fontSize: st.desktopLyricFontSize,
+    color: st.desktopLyricColor,
+    opacity: st.desktopLyricOpacity,
+    showTranslation: st.desktopLyricShowTranslation,
+    progress: lyricProgress,
+    lineDurationMs: lyricLineDurationMs,
+    hasKaraoke
+  }
+  return window.pulque.lyrics.update(payload).catch(() => undefined)
+}
 
 export default function App() {
   const page = useAppStore((s) => s.page)
@@ -298,7 +341,7 @@ export default function App() {
       const prev = usePlayerStore.getState().desktopLyricVisible
       usePlayerStore.setState({ desktopLyricVisible: visible })
       useSettingsStore.getState().update({ desktopLyricVisible: visible })
-      if (visible && !prev) toast.success('桌面歌词已开启', '可拖动悬浮歌词，点击歌词显示控制栏', 2400)
+      if (visible && !prev) toast.success('桌面歌词已开启', '离开 PQ 音乐后显示，水平居中，可上下拖动并记住位置', 2600)
     })
     const offSettings = (window.pulque.lyrics as any).onSettingsChange?.(
       (patch: { showTranslation?: boolean; fontSize?: number }) => {
@@ -471,34 +514,7 @@ export default function App() {
   }, [currentTrack?.id, currentTrack?.source])
 
   useEffect(() => {
-    const lines = parsedLyrics?.lines || []
-    let lyricProgress = 0
-    let lyricLineDurationMs = 0
-    let hasKaraoke = false
-    if (currentTrack && parsedLyrics?.synced && lyricWindow.index >= 0 && lines[lyricWindow.index]) {
-      const start = lines[lyricWindow.index].time
-      const end = lyricWindow.index + 1 < lines.length ? lines[lyricWindow.index + 1].time : start + 8
-      const span = Math.max(0.6, end - start)
-      lyricLineDurationMs = Math.round(span * 1000)
-      lyricProgress = Math.max(0, Math.min(1, (currentTime / 1000 - start) / span))
-      hasKaraoke = true
-    }
-    const payload: DesktopLyricPayload = {
-      visible: desktopLyricVisible,
-      locked: desktopLyricLocked,
-      playing: isPlaying,
-      current: currentTrack ? lyricWindow.current || currentTrack.name : 'PQ音乐 · 让每一首歌都有归处',
-      next: currentTrack ? lyricWindow.next || '' : '在搜索页找到喜欢的歌，点击播放',
-      translation: lyricWindow.translation || '',
-      fontSize: settings.desktopLyricFontSize,
-      color: settings.desktopLyricColor,
-      opacity: settings.desktopLyricOpacity,
-      showTranslation: settings.desktopLyricShowTranslation,
-      progress: lyricProgress,
-      lineDurationMs: lyricLineDurationMs,
-      hasKaraoke
-    }
-    window.pulque.lyrics.update(payload).catch(() => undefined)
+    pushDesktopLyricState()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     desktopLyricVisible,
@@ -515,6 +531,13 @@ export default function App() {
     settings.desktopLyricOpacity,
     settings.desktopLyricShowTranslation
   ])
+
+  // 桌面歌词显示期间持续以高频推送外推后的当前行/逐字进度（播放中 80ms，暂停时 250ms 以响应拖动进度条）
+  useEffect(() => {
+    if (!desktopLyricVisible) return
+    const id = window.setInterval(pushDesktopLyricState, isPlaying ? 80 : 250)
+    return () => window.clearInterval(id)
+  }, [desktopLyricVisible, isPlaying])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

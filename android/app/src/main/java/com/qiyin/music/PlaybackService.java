@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.provider.Settings;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -156,8 +157,35 @@ public class PlaybackService extends Service {
     public static final LyricState lyricState = new LyricState();
     private static boolean lyricStateLoaded = false;
     private static volatile PlaybackService instance;
+    /** 应用是否处于前台：前台时桌面歌词悬浮窗必须隐藏，离开应用后才显示。 */
+    private static volatile boolean appInForeground = false;
     private DesktopLyricOverlay lyricOverlay;
     private static boolean pendingLyricPermission = false;
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    public static void setAppInForeground(boolean foreground) {
+        if (appInForeground == foreground) return;
+        appInForeground = foreground;
+        PlaybackService svc = instance;
+        if (svc != null) svc.onAppForegroundChanged();
+    }
+
+    private void onAppForegroundChanged() {
+        if (lyricOverlay != null) {
+            lyricOverlay.update(lyricState);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (lyricOverlay != null) {
+            lyricOverlay.onConfigurationChanged();
+        }
+    }
 
     public static void ensureLyricStateLoaded(Context context) {
         if (lyricStateLoaded || context == null) return;
@@ -324,6 +352,11 @@ public class PlaybackService extends Service {
             @Override
             public boolean hostCanDrawOverlays() {
                 return canDrawOverlays(PlaybackService.this);
+            }
+
+            @Override
+            public boolean hostShouldShowOverlay() {
+                return !appInForeground;
             }
 
             @Override

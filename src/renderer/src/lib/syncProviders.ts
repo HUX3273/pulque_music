@@ -7,7 +7,7 @@ export const SYNC_PROVIDERS: { value: SyncProvider; label: string; desc: string;
   {
     value: 'qiyin',
     label: 'PQ 云',
-    desc: '手机号 + 密码一键登录，自建加密云服务',
+    desc: '账号 + 密码一键登录，自建加密云服务',
     url: '',
     placeholder: ''
   }

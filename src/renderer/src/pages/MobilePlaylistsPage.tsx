@@ -9,6 +9,7 @@ import { parseExternalPlaylistInput as parseExternalLink } from '@shared/externa
 import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
+import { PlaylistPlatformShareModal } from '@/components/PlaylistPlatformShareModal'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import {
   QqAddPlaylist,
@@ -20,7 +21,8 @@ import {
   QqPlay,
   QqPlus,
   QqSearch,
-  QqSort
+  QqSort,
+  QqShare
 } from '@/components/QqIcons'
 
 type SortKey = 'default' | 'name' | 'count'
@@ -49,6 +51,7 @@ export function MobilePlaylistsPage() {
   const [editName, setEditName] = useState('')
   const [editDesc, setEditDesc] = useState('')
   const [editCover, setEditCover] = useState<string | null>(null)
+  const [sharePlaylist, setSharePlaylist] = useState<UserPlaylist | null>(null)
   const pressRef = useRef<{ timer: number | null; x: number; y: number; id: string } | null>(null)
   const suppressClickRef = useRef(false)
 
@@ -97,6 +100,13 @@ export function MobilePlaylistsPage() {
           icon: <QqImport size={16} />,
           disabled: !pl.tracks.some((t) => t.source !== 'local'),
           onClick: () => openDownloadDialog(pl.tracks.filter((t) => t.source !== 'local'), pl.name)
+        },
+        {
+          id: 'share-platform',
+          label: '转为网易云 / QQ 音乐分享链接',
+          icon: <QqShare size={16} />,
+          disabled: !pl.tracks.length,
+          onClick: () => setSharePlaylist(pl)
         },
         {
           id: 'delete',
@@ -350,6 +360,12 @@ export function MobilePlaylistsPage() {
           />
         </div>
       </Modal>
+
+      <PlaylistPlatformShareModal
+        playlist={sharePlaylist}
+        open={Boolean(sharePlaylist)}
+        onClose={() => setSharePlaylist(null)}
+      />
 
       <Modal
         open={Boolean(editing)}

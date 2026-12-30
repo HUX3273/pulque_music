@@ -694,7 +694,7 @@ export function SettingsPage() {
           <SectionCard
             icon={<Cloud size={20} />}
             title="PQ 云同步"
-            desc="手机号 + 密码一键登录，歌单、喜欢、最近播放与设置自动端到端加密同步"
+            desc="账号 + 密码一键登录，歌单、喜欢、最近播放与设置自动端到端加密同步"
           >
             <div className="sync-status-card">
               <div className={cn('sync-status-dot', syncStatus?.configured && 'ok')} />
@@ -797,7 +797,7 @@ export function SettingsPage() {
             ) : (
               <div className="sync-login-cta">
                 <div className="sync-login-cta-text">
-                  <strong>只需手机号和密码</strong>
+                  <strong>只需账号和密码</strong>
                   <span>无需填写 WebDAV 地址、应用密码或同步密码；登录后自动拉取并合并云端数据。</span>
                 </div>
                 <button type="button" className="btn btn-primary" onClick={openLogin}>

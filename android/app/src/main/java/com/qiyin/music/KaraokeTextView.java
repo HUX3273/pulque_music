@@ -15,6 +15,7 @@ import android.view.View;
 public class KaraokeTextView extends View {
     private final TextPaint basePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint hiPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint glowPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private String text = "";
     private float textSizePx = 24f;
     private int highlightColor = 0xFFFFFFFF;
@@ -27,27 +28,38 @@ public class KaraokeTextView extends View {
         setLayerType(LAYER_TYPE_SOFTWARE, null);
         basePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         hiPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        glowPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
         basePaint.setLetterSpacing(0.02f);
         hiPaint.setLetterSpacing(0.02f);
+        glowPaint.setLetterSpacing(0.02f);
         float density = getResources().getDisplayMetrics().density;
         float shadow = 5f * density;
         basePaint.setShadowLayer(shadow, 0, 1.5f * density, 0xB3000000);
         hiPaint.setShadowLayer(shadow, 0, 1.5f * density, 0xCC000000);
+        glowPaint.setShadowLayer(shadow, 0, 1.5f * density, 0xCC000000);
     }
 
     public void setLyric(String value, float sizeSp, int color, boolean karaokeEnabled, boolean isBold) {
-        this.text = value == null ? "" : value;
-        this.textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, sizeSp),
+        String newText = value == null ? "" : value;
+        float newSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Math.max(12f, sizeSp),
                 getResources().getDisplayMetrics());
+        boolean layoutChanged = !TextUtils.equals(this.text, newText)
+                || Math.abs(this.textSizePx - newSizePx) > 0.1f
+                || this.bold != isBold;
+        this.text = newText;
+        this.textSizePx = newSizePx;
         this.highlightColor = color;
         this.karaoke = karaokeEnabled;
         if (this.bold != isBold) {
             this.bold = isBold;
             int style = isBold ? Typeface.BOLD : Typeface.NORMAL;
-            basePaint.setTypeface(Typeface.create(Typeface.DEFAULT, style));
-            hiPaint.setTypeface(Typeface.create(Typeface.DEFAULT, style));
+            Typeface tf = Typeface.create(Typeface.DEFAULT, style);
+            basePaint.setTypeface(tf);
+            hiPaint.setTypeface(tf);
+            glowPaint.setTypeface(tf);
         }
-        requestLayout();
+        // 只有文本/字号/字重变化才重新测量布局；颜色或卡拉 OK 标志变化仅重绘，避免闪烁
+        if (layoutChanged) requestLayout();
         invalidate();
     }
 
@@ -75,6 +87,7 @@ public class KaraokeTextView extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         basePaint.setTextSize(textSizePx);
         hiPaint.setTextSize(textSizePx);
+        glowPaint.setTextSize(textSizePx);
         Paint.FontMetrics fm = basePaint.getFontMetrics();
         int lineHeight = (int) Math.ceil(fm.descent - fm.ascent) + dp(4);
         int desiredWidth = (int) Math.ceil(basePaint.measureText(text == null ? "" : text)) + dp(4);
@@ -98,6 +111,7 @@ public class KaraokeTextView extends View {
         if (available <= 0) return;
         basePaint.setTextSize(textSizePx);
         hiPaint.setTextSize(textSizePx);
+        glowPaint.setTextSize(textSizePx);
         CharSequence shown = fitted(basePaint, available);
         Paint.FontMetrics fm = basePaint.getFontMetrics();
         float baseline = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - (fm.descent - fm.ascent)) / 2f - fm.ascent;
@@ -106,7 +120,7 @@ public class KaraokeTextView extends View {
 
         int hiAlpha = (highlightColor >>> 24) & 0xFF;
         basePaint.setColor(highlightColor);
-        basePaint.setAlpha((int) (hiAlpha * 0.42f));
+        basePaint.setAlpha((int) (hiAlpha * 0.52f));
         canvas.drawText(shown.toString(), startX, baseline, basePaint);
 
         hiPaint.setColor(highlightColor);
@@ -122,18 +136,17 @@ public class KaraokeTextView extends View {
         }
         float clipRight = startX + textWidth * progress;
         canvas.save();
-        canvas.clipRect(startX - dp(2), 0, clipRight, getHeight());
+        canvas.clipRect(startX - dp(3), 0, clipRight, getHeight());
         canvas.drawText(shown.toString(), startX, baseline, hiPaint);
         canvas.restore();
         // 高亮前沿的柔和光晕，模拟逐字推进的发光笔锋
         float glowX = clipRight;
-        Paint glow = hiPaint;
-        glow.setAlpha(Math.min(255, (int) (hiAlpha * 0.55f)));
+        glowPaint.setColor(highlightColor);
+        glowPaint.setAlpha(Math.min(255, (int) (hiAlpha * 0.42f)));
         canvas.save();
-        canvas.clipRect(glowX - dp(10), 0, glowX + dp(10), getHeight());
-        canvas.drawText(shown.toString(), startX, baseline, glow);
+        canvas.clipRect(glowX - dp(11), 0, glowX + dp(3), getHeight());
+        canvas.drawText(shown.toString(), startX, baseline, glowPaint);
         canvas.restore();
-        glow.setAlpha(hiAlpha);
     }
 
     private int dp(float value) {

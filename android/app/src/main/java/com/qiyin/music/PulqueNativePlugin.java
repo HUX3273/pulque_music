@@ -198,15 +198,29 @@ public class PulqueNativePlugin extends Plugin {
         Context ctx = getContext();
         PlaybackService.ensureLyricStateLoaded(ctx);
         PlaybackService.LyricState s = PlaybackService.lyricState;
+        boolean persist = false;
+        boolean systemUiChanged = false;
         synchronized (s) {
             Boolean visible = call.getBoolean("visible");
-            if (visible != null) s.visible = visible;
+            if (visible != null && s.visible != visible) {
+                s.visible = visible;
+                persist = true;
+                systemUiChanged = true;
+            }
             Boolean locked = call.getBoolean("locked");
-            if (locked != null) s.locked = locked;
+            if (locked != null && s.locked != locked) {
+                s.locked = locked;
+                persist = true;
+                systemUiChanged = true;
+            }
             Boolean playing = call.getBoolean("playing");
             if (playing != null) s.playing = playing;
             Boolean showTrans = call.getBoolean("showTranslation");
-            if (showTrans != null) s.showTranslation = showTrans;
+            if (showTrans != null && s.showTranslation != showTrans) {
+                s.showTranslation = showTrans;
+                persist = true;
+                systemUiChanged = true;
+            }
             Boolean hasKaraoke = call.getBoolean("hasKaraoke");
             if (hasKaraoke != null) s.hasKaraoke = hasKaraoke;
             String current = call.getString("current");
@@ -216,18 +230,36 @@ public class PulqueNativePlugin extends Plugin {
             String translation = call.getString("translation");
             if (translation != null) s.translation = translation;
             String color = call.getString("color");
-            if (color != null) s.color = color;
+            if (color != null && !color.equals(s.color)) {
+                s.color = color;
+                persist = true;
+            }
             Double fontSize = call.getDouble("fontSize");
-            if (fontSize != null) s.fontSize = Math.max(24f, Math.min(48f, fontSize.floatValue()));
+            if (fontSize != null) {
+                float fs = Math.max(24f, Math.min(48f, fontSize.floatValue()));
+                if (Math.abs(fs - s.fontSize) > 0.01f) {
+                    s.fontSize = fs;
+                    persist = true;
+                    systemUiChanged = true;
+                }
+            }
             Double opacity = call.getDouble("opacity");
-            if (opacity != null) s.opacity = Math.max(0.45f, Math.min(1f, opacity.floatValue()));
+            if (opacity != null) {
+                float op = Math.max(0.45f, Math.min(1f, opacity.floatValue()));
+                if (Math.abs(op - s.opacity) > 0.005f) {
+                    s.opacity = op;
+                    persist = true;
+                }
+            }
             Double progress = call.getDouble("progress");
             if (progress != null) s.progress = Math.max(0f, Math.min(1f, progress.floatValue()));
             Integer lineDuration = call.getInt("lineDurationMs");
             if (lineDuration != null) s.lineDurationMs = Math.max(0, lineDuration);
         }
-        PlaybackService.persistLyricState(ctx);
+        // 高频进度同步不写盘、不刷新通知栏，避免每帧 SharedPreferences 写入和通知重建造成卡顿/闪烁
+        if (persist) PlaybackService.persistLyricState(ctx);
         PlaybackService.applyLyricState(ctx, false);
+        if (systemUiChanged) PlaybackService.refreshLyricSystemUi(ctx);
         call.resolve();
     }
 

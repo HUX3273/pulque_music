@@ -13537,3 +13537,549 @@
     animation: none;
   }
 }
+
+/* ============================================================
+   1.7.16 「我的」页云同步中心：唯一直达登录 / 账号管理入口
+   ============================================================ */
+.mobile-shell .qq-profile-avatar {
+  left: calc(var(--u) * 30);
+  top: calc(var(--u) * 22);
+  width: calc(var(--u) * 216);
+  height: calc(var(--u) * 216);
+  font-size: calc(var(--u) * 84);
+  pointer-events: none;
+}
+.mobile-shell .qq-profile-main {
+  padding: calc(var(--u) * 54) calc(var(--u) * 36) calc(var(--u) * 28) calc(var(--u) * 272);
+  min-height: calc(var(--u) * 258);
+  align-items: flex-start;
+}
+.mobile-shell .qq-profile-avatar svg {
+  width: calc(var(--u) * 100);
+  height: calc(var(--u) * 100);
+}
+.mobile-shell .qq-profile-right {
+  padding-top: calc(var(--u) * 4);
+}
+.mobile-shell .qq-cloud-entry {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 22);
+  width: 100%;
+  padding: calc(var(--u) * 26) calc(var(--u) * 34) calc(var(--u) * 28) calc(var(--u) * 38);
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    radial-gradient(120% 180% at 0% 50%, rgba(30, 215, 96, 0.11), transparent 52%),
+    rgba(255, 255, 255, 0.025);
+  color: #f5f5f7;
+  text-align: left;
+  transition: background 0.22s ease, transform 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-cloud-entry:active {
+  transform: scale(0.988);
+  background:
+    radial-gradient(120% 180% at 0% 50%, rgba(30, 215, 96, 0.2), transparent 56%),
+    rgba(255, 255, 255, 0.055);
+}
+.mobile-shell .qq-cloud-icon {
+  width: calc(var(--u) * 84);
+  height: calc(var(--u) * 84);
+  border-radius: calc(var(--u) * 26);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: #8b949e;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: color 0.22s ease, background 0.22s ease, box-shadow 0.22s ease;
+}
+.mobile-shell .qq-cloud-entry.connected .qq-cloud-icon {
+  color: #052e16;
+  background: linear-gradient(140deg, #3bf580, #1ed760 58%, #159c48);
+  box-shadow: 0 10px 24px -10px rgba(30, 215, 96, 0.75);
+}
+.mobile-shell .qq-cloud-icon svg {
+  width: calc(var(--u) * 44);
+  height: calc(var(--u) * 44);
+}
+.mobile-shell .qq-cloud-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 8);
+}
+.mobile-shell .qq-cloud-title {
+  font-size: calc(var(--u) * 40);
+  line-height: 1.2;
+  font-weight: 800;
+  color: #f5f5f7;
+  letter-spacing: 0.01em;
+}
+.mobile-shell .qq-cloud-sub {
+  font-size: calc(var(--u) * 30);
+  line-height: 1.35;
+  color: #8e8e93;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-shell .qq-cloud-entry.connected .qq-cloud-sub {
+  color: #6ee7a0;
+}
+.mobile-shell .qq-cloud-action {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  padding: calc(var(--u) * 14) calc(var(--u) * 18) calc(var(--u) * 14) calc(var(--u) * 26);
+  border-radius: 999px;
+  font-size: calc(var(--u) * 30);
+  font-weight: 800;
+  color: #052e16;
+  background: linear-gradient(135deg, #3bf580, #1ed760);
+  box-shadow: 0 8px 20px -12px rgba(30, 215, 96, 0.8);
+}
+.mobile-shell .qq-cloud-action svg {
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 30);
+}
+.mobile-shell .qq-cloud-entry:not(.connected) .qq-cloud-action {
+  color: #e5e7eb;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+}
+.mobile-shell .qq-profile-card {
+  overflow: hidden;
+}
+.mobile-shell .qq-cloud-entry {
+  border-bottom-left-radius: calc(var(--u) * 36);
+  border-bottom-right-radius: calc(var(--u) * 36);
+  overflow: hidden;
+}
+
+/* ============================================================
+   1.7.16 登录 / 账号管理子界面（移动端按 --u 体系重建字号与间距）
+   ============================================================ */
+.modal-backdrop.mobile-modal .login-modal-panel {
+  width: 100%;
+  max-width: none !important;
+  max-height: calc(100vh - calc(var(--u) * 120));
+  border-radius: calc(var(--u) * 48);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-header {
+  padding: calc(var(--u) * 38) calc(var(--u) * 36) calc(var(--u) * 16) calc(var(--u) * 42);
+  align-items: center;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-heading {
+  min-width: 0;
+}
+.modal-backdrop.mobile-modal .login-topbar {
+  gap: calc(var(--u) * 16);
+  font-size: calc(var(--u) * 44);
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  color: #f5f5f7;
+}
+.modal-backdrop.mobile-modal .login-topbar-mark {
+  width: calc(var(--u) * 60);
+  height: calc(var(--u) * 60);
+  border-radius: calc(var(--u) * 19);
+  box-shadow: 0 calc(var(--u) * 12) calc(var(--u) * 26) calc(var(--u) * -12) var(--accent);
+}
+.modal-backdrop.mobile-modal .login-topbar-mark svg {
+  width: calc(var(--u) * 32);
+  height: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-header .icon-btn {
+  width: calc(var(--u) * 72);
+  height: calc(var(--u) * 72);
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-header .icon-btn svg {
+  width: calc(var(--u) * 34);
+  height: calc(var(--u) * 34);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-body {
+  padding: calc(var(--u) * 8) calc(var(--u) * 40) calc(var(--u) * 26);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .modal-footer {
+  display: block;
+  padding: calc(var(--u) * 18) calc(var(--u) * 40) calc(var(--u) * 40);
+  border-top: none;
+  background: transparent;
+}
+.modal-backdrop.mobile-modal .login-view-enter {
+  animation: loginViewIn 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.modal-backdrop.mobile-modal .login-hero {
+  padding: calc(var(--u) * 18) 0 calc(var(--u) * 36);
+}
+.modal-backdrop.mobile-modal .login-hero-orb {
+  width: calc(var(--u) * 196);
+  height: calc(var(--u) * 196);
+  margin-bottom: calc(var(--u) * 26);
+}
+.modal-backdrop.mobile-modal .login-hero-logo {
+  width: calc(var(--u) * 150);
+  height: calc(var(--u) * 150);
+  border-radius: calc(var(--u) * 50);
+  box-shadow: 0 calc(var(--u) * 28) calc(var(--u) * 60) calc(var(--u) * -22) var(--accent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.modal-backdrop.mobile-modal .login-hero-logo svg {
+  width: calc(var(--u) * 68);
+  height: calc(var(--u) * 68);
+}
+.modal-backdrop.mobile-modal .login-hero-ring {
+  border-width: calc(var(--u) * 3);
+}
+.modal-backdrop.mobile-modal .login-hero-ring.ring-a {
+  width: calc(var(--u) * 196);
+  height: calc(var(--u) * 196);
+}
+.modal-backdrop.mobile-modal .login-hero-ring.ring-b {
+  width: calc(var(--u) * 250);
+  height: calc(var(--u) * 250);
+}
+.modal-backdrop.mobile-modal .login-hero h2 {
+  font-size: calc(var(--u) * 58);
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+}
+.modal-backdrop.mobile-modal .login-hero p {
+  margin-top: calc(var(--u) * 14);
+  font-size: calc(var(--u) * 36);
+  line-height: 1.45;
+  color: #a1a1aa;
+  padding: 0 calc(var(--u) * 12);
+}
+.modal-backdrop.mobile-modal .login-quick-form {
+  gap: calc(var(--u) * 24);
+  margin-bottom: calc(var(--u) * 26);
+}
+.modal-backdrop.mobile-modal .login-field {
+  gap: calc(var(--u) * 22);
+  min-height: calc(var(--u) * 128);
+  padding: calc(var(--u) * 20) calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .login-field:focus-within {
+  box-shadow: 0 0 0 calc(var(--u) * 7) var(--accent-soft), 0 calc(var(--u) * 18) calc(var(--u) * 36) calc(var(--u) * -28) var(--accent);
+  transform: translateY(calc(var(--u) * -2));
+}
+.modal-backdrop.mobile-modal .login-field-icon {
+  width: calc(var(--u) * 72);
+  height: calc(var(--u) * 72);
+  border-radius: calc(var(--u) * 22);
+}
+.modal-backdrop.mobile-modal .login-field-icon svg {
+  width: calc(var(--u) * 42);
+  height: calc(var(--u) * 42);
+}
+.modal-backdrop.mobile-modal .login-field-main {
+  gap: calc(var(--u) * 6);
+}
+.modal-backdrop.mobile-modal .login-field-main label,
+.modal-backdrop.mobile-modal .login-field-label {
+  font-size: calc(var(--u) * 30);
+  line-height: 1.25;
+  font-weight: 650;
+  color: #8e8e93;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-field-main input {
+  height: calc(var(--u) * 52) !important;
+  font-size: calc(var(--u) * 44);
+  line-height: calc(var(--u) * 52);
+  font-weight: 650;
+}
+.modal-backdrop.mobile-modal #pq-login-account {
+  letter-spacing: 0.06em;
+}
+.modal-backdrop.mobile-modal .login-eye-btn {
+  width: calc(var(--u) * 76);
+  height: calc(var(--u) * 76);
+  border-radius: calc(var(--u) * 24);
+}
+.modal-backdrop.mobile-modal .login-eye-btn svg {
+  width: calc(var(--u) * 42);
+  height: calc(var(--u) * 42);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-error {
+  margin: 0 0 calc(var(--u) * 24);
+  padding: calc(var(--u) * 20) calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 24);
+  font-size: calc(var(--u) * 34);
+  line-height: 1.5;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-feature-row {
+  gap: calc(var(--u) * 14);
+  margin-bottom: calc(var(--u) * 26);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-feature-row span {
+  gap: calc(var(--u) * 10);
+  padding: calc(var(--u) * 14) calc(var(--u) * 22);
+  border-radius: 999px;
+  font-size: calc(var(--u) * 32);
+  font-weight: 600;
+  color: #d4d4d8;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-feature-row svg {
+  width: calc(var(--u) * 34);
+  height: calc(var(--u) * 34);
+}
+.modal-backdrop.mobile-modal .login-security-note {
+  gap: calc(var(--u) * 18);
+  padding: calc(var(--u) * 24) calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 28);
+  font-size: calc(var(--u) * 32);
+  line-height: 1.62;
+  color: #8e8e93;
+}
+.modal-backdrop.mobile-modal .login-security-icon {
+  margin-top: calc(var(--u) * 4);
+}
+.modal-backdrop.mobile-modal .login-security-icon svg {
+  width: calc(var(--u) * 38);
+  height: calc(var(--u) * 38);
+}
+.modal-backdrop.mobile-modal .login-footer-stack {
+  gap: calc(var(--u) * 12);
+}
+.modal-backdrop.mobile-modal .login-primary-btn,
+.modal-backdrop.mobile-modal .login-secondary-btn {
+  min-height: calc(var(--u) * 116);
+  border-radius: calc(var(--u) * 34);
+  padding: 0 calc(var(--u) * 36);
+  font-size: calc(var(--u) * 44);
+  font-weight: 800;
+  gap: calc(var(--u) * 16);
+}
+.modal-backdrop.mobile-modal .login-primary-btn {
+  box-shadow: 0 calc(var(--u) * 24) calc(var(--u) * 44) calc(var(--u) * -24) var(--accent), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.modal-backdrop.mobile-modal .login-primary-btn svg,
+.modal-backdrop.mobile-modal .login-secondary-btn svg {
+  width: calc(var(--u) * 40);
+  height: calc(var(--u) * 40);
+}
+.modal-backdrop.mobile-modal .login-cancel-link {
+  padding: calc(var(--u) * 18) calc(var(--u) * 24);
+  font-size: calc(var(--u) * 36);
+}
+.modal-backdrop.mobile-modal .login-account-footer {
+  gap: calc(var(--u) * 20);
+}
+.modal-backdrop.mobile-modal .login-account {
+  gap: calc(var(--u) * 24);
+}
+.modal-backdrop.mobile-modal .login-account-hero {
+  gap: calc(var(--u) * 24);
+  padding: calc(var(--u) * 30);
+  border-radius: calc(var(--u) * 38);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-avatar {
+  width: calc(var(--u) * 128);
+  height: calc(var(--u) * 128);
+  font-size: calc(var(--u) * 50);
+  box-shadow: 0 0 0 calc(var(--u) * 6) var(--bg-elevated), 0 calc(var(--u) * 20) calc(var(--u) * 40) calc(var(--u) * -22) var(--accent);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-avatar-cam {
+  width: calc(var(--u) * 46);
+  height: calc(var(--u) * 46);
+  right: calc(var(--u) * -8);
+  bottom: calc(var(--u) * -8);
+  border-width: calc(var(--u) * 5);
+}
+.modal-backdrop.mobile-modal .login-avatar-cam svg {
+  width: calc(var(--u) * 24);
+  height: calc(var(--u) * 24);
+}
+.modal-backdrop.mobile-modal .login-account-eyebrow {
+  margin-bottom: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 24);
+  letter-spacing: 0.14em;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-account-name {
+  font-size: calc(var(--u) * 50);
+  line-height: 1.2;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-account-sub {
+  gap: calc(var(--u) * 10);
+  margin-top: calc(var(--u) * 10);
+  font-size: calc(var(--u) * 34);
+  color: #a1a1aa;
+}
+.modal-backdrop.mobile-modal .login-account-sub svg {
+  width: calc(var(--u) * 32);
+  height: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-status-pill {
+  gap: calc(var(--u) * 8);
+  padding: calc(var(--u) * 12) calc(var(--u) * 18);
+  font-size: calc(var(--u) * 28);
+}
+.modal-backdrop.mobile-modal .login-status-pill svg {
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 30);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-name-row {
+  gap: calc(var(--u) * 22);
+  padding: calc(var(--u) * 20) calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-name-row .login-field-icon {
+  width: calc(var(--u) * 72);
+  height: calc(var(--u) * 72);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-name-row input {
+  height: calc(var(--u) * 48) !important;
+  font-size: calc(var(--u) * 42);
+  font-weight: 650;
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-info-grid {
+  gap: calc(var(--u) * 16);
+}
+.modal-backdrop.mobile-modal .login-info-card {
+  gap: calc(var(--u) * 18);
+  padding: calc(var(--u) * 22) calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 28);
+}
+.modal-backdrop.mobile-modal .login-info-card:hover {
+  transform: none;
+}
+.modal-backdrop.mobile-modal .login-info-icon {
+  width: calc(var(--u) * 64);
+  height: calc(var(--u) * 64);
+  border-radius: calc(var(--u) * 20);
+}
+.modal-backdrop.mobile-modal .login-info-icon svg {
+  width: calc(var(--u) * 36);
+  height: calc(var(--u) * 36);
+}
+.modal-backdrop.mobile-modal .login-info-label {
+  margin-bottom: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 28);
+  color: #8e8e93;
+}
+.modal-backdrop.mobile-modal .login-info-card strong {
+  font-size: calc(var(--u) * 34);
+  line-height: 1.4;
+  font-weight: 650;
+}
+.modal-backdrop.mobile-modal .login-logout-btn {
+  gap: calc(var(--u) * 12);
+  height: calc(var(--u) * 84);
+  padding: 0 calc(var(--u) * 28);
+  border-radius: calc(var(--u) * 26);
+  font-size: calc(var(--u) * 38);
+  font-weight: 650;
+}
+.modal-backdrop.mobile-modal .login-logout-btn svg {
+  width: calc(var(--u) * 34);
+  height: calc(var(--u) * 34);
+}
+.modal-backdrop.mobile-modal .login-modal-panel .login-account .login-error {
+  margin: 0;
+}
+@media (max-height: 640px) {
+  .modal-backdrop.mobile-modal .login-hero-orb {
+    width: calc(var(--u) * 120);
+    height: calc(var(--u) * 120);
+    margin-bottom: calc(var(--u) * 16);
+  }
+  .modal-backdrop.mobile-modal .login-hero-logo {
+    width: calc(var(--u) * 94);
+    height: calc(var(--u) * 94);
+    border-radius: calc(var(--u) * 30);
+  }
+  .modal-backdrop.mobile-modal .login-hero-ring.ring-a {
+    width: calc(var(--u) * 120);
+    height: calc(var(--u) * 120);
+  }
+  .modal-backdrop.mobile-modal .login-hero-ring.ring-b {
+    width: calc(var(--u) * 154);
+    height: calc(var(--u) * 154);
+  }
+  .modal-backdrop.mobile-modal .login-hero {
+    padding: calc(var(--u) * 8) 0 calc(var(--u) * 22);
+  }
+}
+
+/* 1.7.16 歌单转换平台分享链接（移动端 --u 字号体系） */
+.modal-backdrop.mobile-modal .playlist-share-modal .modal-body {
+  padding-top: calc(var(--u) * 4);
+}
+.modal-backdrop.mobile-modal .playlist-share-body {
+  gap: calc(var(--u) * 24);
+}
+.modal-backdrop.mobile-modal .playlist-share-tabs {
+  gap: calc(var(--u) * 10);
+  padding: calc(var(--u) * 8);
+  border-radius: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .playlist-share-tab {
+  gap: calc(var(--u) * 12);
+  min-height: calc(var(--u) * 96);
+  border-radius: calc(var(--u) * 26);
+  font-size: calc(var(--u) * 40);
+  font-weight: 750;
+}
+.modal-backdrop.mobile-modal .playlist-share-tab-dot {
+  width: calc(var(--u) * 22);
+  height: calc(var(--u) * 22);
+}
+.modal-backdrop.mobile-modal .playlist-share-hint p {
+  font-size: calc(var(--u) * 36);
+  line-height: 1.62;
+  color: #a1a1aa;
+}
+.modal-backdrop.mobile-modal .playlist-share-tips {
+  gap: calc(var(--u) * 12);
+  margin-top: calc(var(--u) * 20);
+}
+.modal-backdrop.mobile-modal .playlist-share-tips span {
+  gap: calc(var(--u) * 8);
+  padding: calc(var(--u) * 12) calc(var(--u) * 18);
+  font-size: calc(var(--u) * 30);
+}
+.modal-backdrop.mobile-modal .playlist-share-tips svg {
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 30);
+}
+.modal-backdrop.mobile-modal .playlist-share-progress {
+  padding: calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 26);
+}
+.modal-backdrop.mobile-modal .playlist-share-progress-head {
+  font-size: calc(var(--u) * 34);
+  margin-bottom: calc(var(--u) * 16);
+}
+.modal-backdrop.mobile-modal .playlist-share-bar {
+  height: calc(var(--u) * 12);
+}
+.modal-backdrop.mobile-modal .playlist-share-summary {
+  gap: calc(var(--u) * 12) calc(var(--u) * 20);
+  font-size: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .playlist-share-summary svg {
+  width: calc(var(--u) * 32);
+  height: calc(var(--u) * 32);
+}
+.modal-backdrop.mobile-modal .playlist-share-output {
+  min-height: calc(var(--u) * 440);
+  max-height: 42vh;
+  padding: calc(var(--u) * 22) calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 28);
+  font-size: calc(var(--u) * 32);
+  line-height: 1.62;
+}
+
+

@@ -34,6 +34,7 @@ import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { Visualizer } from './Visualizer'
 import { isFavoriteTrack } from '@/lib/localSync'
+import { songIdentityKey } from '@shared/cover'
 
 const RATES = [0.75, 1, 1.25, 1.5]
 
@@ -67,6 +68,9 @@ export function FullPlayer() {
   const setRightTab = usePlayerStore((s) => s.setRightTab)
 
   const favorites = useLibraryStore((s) => s.favorites)
+  const coverOverrides = useLibraryStore((s) => s.coverOverrides)
+  const manualCover = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)]?.url || '' : ''
+  const effectiveCover = manualCover || currentTrack?.pic || ''
   const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
@@ -88,13 +92,13 @@ export function FullPlayer() {
   useEffect(() => {
     if (!open) return
     let alive = true
-    extractPalette(currentTrack?.pic, currentTrack?.name || 'pulque').then((p) => {
+    extractPalette(effectiveCover, currentTrack?.name || 'pulque').then((p) => {
       if (alive) setPalette(p)
     })
     return () => {
       alive = false
     }
-  }, [open, currentTrack?.pic, currentTrack?.name])
+  }, [open, effectiveCover, currentTrack?.name])
 
   useEffect(() => {
     if (open && currentTrack) useLyricsStore.getState().fetch(currentTrack).catch(() => undefined)
@@ -148,7 +152,7 @@ export function FullPlayer() {
   return createPortal(
     <div className="full-player" style={style}>
       <div className="full-bg">
-        {currentTrack?.pic && <img src={currentTrack.pic} alt="" draggable={false} />}
+        {effectiveCover && <img src={effectiveCover} alt="" draggable={false} />}
       </div>
       <div className="full-overlay" />
       <div className="full-top">
@@ -191,6 +195,7 @@ export function FullPlayer() {
                 <div className="full-cover-glow" />
                 <Cover
                   src={currentTrack.pic}
+                  track={currentTrack}
                   seed={currentTrack.name}
                   size={380}
                   radius={28}

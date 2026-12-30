@@ -12,6 +12,8 @@ export type RightTab = 'lyrics' | 'queue' | 'info'
 
 // 锁屏/切后台时被系统挂起而中断的播放：保持“播放中”状态，回到前台后自动续播
 let backgroundInterrupted = false
+// audio 元素的 timeupdate 只有约 4Hz；记录最近一次采样时刻，供桌面歌词做平滑时间外推
+let lastTimeUpdatePerf = 0
 
 interface PlayerState {
   hydrated: boolean
@@ -75,6 +77,15 @@ let pendingPosition = 0
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let volumeTimer: ReturnType<typeof setTimeout> | null = null
 let lastPersistAt = 0
+let lastMarkerAt = 0
+/** 轻量播放进度记忆：同步写入 localStorage，防止进程被系统立即回收时异步 store 写入来不及落盘 */
+const PROGRESS_MARKER_KEY = 'pulque_player_progress_v1'
+interface ProgressMarker {
+  key: string
+  position: number
+  duration: number
+  savedAt: number
+}
 let shuffleHistory: number[] = []
 let playRequestId = 0
 let directRetryUsed = false
@@ -131,6 +142,53 @@ function shuffleQueueKeepingCurrent(track: Track | null | undefined, queue: Trac
   return smartShuffleRemaining(track, queue, { recent: recentForShuffle([track]) })
 }
 
+function trackIdentity(track: Track | null | undefined): string {
+  return track ? `${track.source}:${track.id}` : ''
+}
+
+function saveProgressMarker(force = false): void {
+  try {
+    const s = usePlayerStore.getState()
+    if (!s.hydrated || !s.currentTrack) return
+    const now = Date.now()
+    if (!force && now - lastMarkerAt < 1000) return
+    lastMarkerAt = now
+    const marker: ProgressMarker = {
+      key: trackIdentity(s.currentTrack),
+      position: Math.max(0, s.currentTime / 1000),
+      duration: Math.max(0, s.duration / 1000),
+      savedAt: now
+    }
+    localStorage.setItem(PROGRESS_MARKER_KEY, JSON.stringify(marker))
+  } catch {
+    // localStorage 不可用时静默降级，完整快照仍会写入 store
+  }
+}
+
+function readProgressMarker(): ProgressMarker | null {
+  try {
+    const raw = localStorage.getItem(PROGRESS_MARKER_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<ProgressMarker>
+    if (!parsed || typeof parsed.key !== 'string' || typeof parsed.position !== 'number' || !Number.isFinite(parsed.position)) return null
+    return {
+      key: parsed.key,
+      position: Math.max(0, parsed.position),
+      duration: typeof parsed.duration === 'number' && Number.isFinite(parsed.duration) ? Math.max(0, parsed.duration) : 0,
+      savedAt: typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt) ? parsed.savedAt : 0
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistProgressNow(): void {
+  const s = usePlayerStore.getState()
+  if (!s.hydrated) return
+  saveProgressMarker(true)
+  persistPlayer(true)
+}
+
 function snapshot(): PlayerPersist {
   const s = usePlayerStore.getState()
   return {
@@ -141,6 +199,8 @@ function snapshot(): PlayerPersist {
     muted: s.muted,
     rate: s.rate,
     position: s.currentTime / 1000,
+    duration: s.duration / 1000,
+    savedAt: Date.now(),
     currentTrack: s.currentTrack
   }
 }
@@ -226,6 +286,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   if (!track) return
   clearAutoNext()
   audioEngine.pause()
+  pendingPosition = Math.max(0, startAt)
   const requestId = ++playRequestId
   directRetryUsed = false
   lastForceRefresh = forceRefresh
@@ -399,14 +460,36 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   hydrate: (data, settings) => {
     const d = data || {}
-    const queue = Array.isArray(d.queue) ? d.queue : []
+    let queue = Array.isArray(d.queue) ? d.queue : []
     let index = typeof d.index === 'number' ? d.index : -1
     if (index < 0 || index >= queue.length) index = queue.length ? 0 : -1
-    const currentTrack = queue[index] || d.currentTrack || null
+    let currentTrack = queue[index] || d.currentTrack || null
+    if (!queue.length && currentTrack) {
+      queue = [currentTrack]
+      index = 0
+    }
     const volume = typeof d.volume === 'number' ? clamp(d.volume, 0, 1) : 0.8
     const muted = Boolean(d.muted)
     const rate = typeof d.rate === 'number' ? clamp(d.rate, 0.5, 2) : 1
-    const position = typeof d.position === 'number' && d.position > 0 ? d.position : 0
+
+    // 播放记忆：优先恢复最后退出时的精确进度；只加载歌曲与进度，绝不自动开始播放。
+    let position = typeof d.position === 'number' && d.position > 0 ? d.position : 0
+    let durationSec = typeof d.duration === 'number' && Number.isFinite(d.duration) && d.duration > 0
+      ? d.duration
+      : (currentTrack?.duration ? currentTrack.duration / 1000 : 0)
+    const marker = readProgressMarker()
+    if (marker && currentTrack && marker.key === trackIdentity(currentTrack) && marker.savedAt >= (d.savedAt || 0)) {
+      position = marker.position
+      if (marker.duration > 0) durationSec = marker.duration
+    }
+    if (durationSec > 0) {
+      position = clamp(position, 0, Math.max(0, durationSec - 0.25))
+    }
+
+    audioEngine.pause()
+    clearAutoNext()
+    backgroundInterrupted = false
+    lastTimeUpdatePerf = 0
     pendingPosition = position
     audioEngine.setVolume(volume)
     audioEngine.setMuted(muted)
@@ -421,7 +504,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       muted,
       rate,
       currentTime: position * 1000,
-      duration: currentTrack?.duration || 0,
+      duration: durationSec * 1000,
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      error: null,
+      playSource: null,
+      buffered: 0,
       rightPanelOpen: settings?.showRightPanel ?? true,
       desktopLyricVisible: settings?.desktopLyricVisible ?? false,
       desktopLyricLocked: settings?.desktopLyricLocked ?? false
@@ -481,7 +570,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!s.currentTrack) {
       if (s.queue.length) {
         await startTrack(Math.max(0, s.currentIndex), pendingPosition)
-        pendingPosition = 0
       } else {
         toast.info('还没有歌曲', '去搜索一首喜欢的歌吧')
       }
@@ -489,7 +577,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     if (!audioEngine.hasSource()) {
       await startTrack(Math.max(0, s.currentIndex), pendingPosition)
-      pendingPosition = 0
       return
     }
     if (s.isPlaying) {
@@ -583,7 +670,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const dur = s.duration > 0 ? s.duration / 1000 : seconds
     const target = clamp(seconds, 0, Math.max(0, dur))
     audioEngine.seek(target)
+    lastTimeUpdatePerf = performance.now()
+    if (!audioEngine.hasSource()) pendingPosition = target
     set({ currentTime: target * 1000 })
+    saveProgressMarker(true)
     persistPlayer()
     if (resumeIfPaused && !s.isPlaying && !s.isLoading) {
       void get()
@@ -898,7 +988,9 @@ async function handleAudioError(message: string): Promise<void> {
 }
 
 audioEngine.onTime = (seconds) => {
+  lastTimeUpdatePerf = performance.now()
   usePlayerStore.setState({ currentTime: seconds * 1000 })
+  saveProgressMarker()
   if (Date.now() - lastPersistAt > 10_000) {
     lastPersistAt = Date.now()
     persistPlayer()
@@ -908,6 +1000,21 @@ audioEngine.onDuration = (seconds) => {
   if (Number.isFinite(seconds) && seconds > 0) {
     usePlayerStore.setState({ duration: seconds * 1000 })
   }
+}
+
+/**
+ * 桌面歌词专用：在两次 timeupdate 之间按单调时钟外推当前播放位置，
+ * 让悬浮歌词的逐字高亮与音频保持同步，避免最多约 250ms 的 timeupdate 采样延迟；
+ * 后台 WebView 定时器被系统节流时允许外推到 2 秒，下次 timeupdate 会立即校准。
+ */
+export function getSmoothPlaybackTimeMs(): number {
+  const s = usePlayerStore.getState()
+  if (!s.isPlaying) return s.currentTime
+  const elapsed = lastTimeUpdatePerf > 0
+    ? Math.min(2000, Math.max(0, performance.now() - lastTimeUpdatePerf))
+    : 0
+  const max = s.duration > 0 ? Math.max(0, s.duration - 40) : Number.POSITIVE_INFINITY
+  return Math.min(max, s.currentTime + elapsed)
 }
 audioEngine.onProgress = (buffered, duration) => {
   usePlayerStore.setState({ buffered: duration > 0 ? clamp(buffered / duration, 0, 1) : 0 })
@@ -931,6 +1038,7 @@ audioEngine.onPause = (unexpected) => {
     return
   }
   usePlayerStore.setState({ isPlaying: false })
+  saveProgressMarker(true)
   persistPlayer()
 }
 audioEngine.onCanPlay = () => {
@@ -942,8 +1050,17 @@ audioEngine.onError = (message) => {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
-    if (usePlayerStore.getState().hydrated) persistPlayer(true)
+    persistProgressNow()
   })
+  window.addEventListener('pagehide', () => {
+    persistProgressNow()
+  })
+  if (typeof document !== 'undefined') {
+    // 安卓 WebView 按 Home/锁屏/杀进程前不一定触发 beforeunload，页面隐藏时立即落盘完整播放记忆
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') persistProgressNow()
+    })
+  }
 }
 
 if (typeof document !== 'undefined') {

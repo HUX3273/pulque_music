@@ -35,7 +35,7 @@ export function MobileMiniPlayer() {
   return (
     <div className="mobile-mini-player qq-mini" onClick={(e) => openFull(e.target)}>
       <div className="qq-mini-cover">
-        <Cover src={currentTrack.pic} seed={currentTrack.name} className="qq-mini-cover-inner" />
+        <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="qq-mini-cover-inner" />
         <svg className="qq-mini-ring" viewBox="0 0 100 100" aria-hidden="true">
           <path
             d="M50 3 H77 A20 20 0 0 1 97 23 V77 A20 20 0 0 1 77 97 H23 A20 20 0 0 1 3 77 V23 A20 20 0 0 1 23 3 H50"

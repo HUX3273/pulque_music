@@ -11,10 +11,8 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
-import { safeError } from '@/lib/utils'
 import { Modal } from '@/components/Modal'
-import { fileToAvatarDataUrl } from '@/lib/avatar'
-import { QqCamera, QqChevronRight, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
+import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 
 export function MobileLibraryPage() {
   const navigate = useAppStore((s) => s.navigate)
@@ -29,7 +27,6 @@ export function MobileLibraryPage() {
   const status = useSyncStore((s) => s.status)
   const avatar = useSettingsStore((s) => s.settings.avatar || '')
   const displayName = useSettingsStore((s) => (s.settings.displayName || '').trim())
-  const updateSettings = useSettingsStore((s) => s.update)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const [createOpen, setCreateOpen] = useState(false)
@@ -40,7 +37,6 @@ export function MobileLibraryPage() {
   const [dragOffset, setDragOffset] = useState(0)
   const [settling, setSettling] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const dragRef = useRef<{
     id: string
     startY: number
@@ -62,16 +58,15 @@ export function MobileLibraryPage() {
   const activeDownloads = activeDownloadCount(tasks)
   const completed = tasks.filter((t) => t.status === 'completed').length
   const username = status?.configured ? maskCloudPhone(status.config.username) : ''
-  const shownName = displayName || username
+  const shownName = displayName || username || '本地用户'
   const initial = shownName ? shownName.slice(0, 1).toUpperCase() : ''
-  const totalPlays = history.reduce((sum, h) => sum + (h.playCount || 1), 0)
   const todayStart = new Date()
   todayStart.setHours(0, 0, 0, 0)
   const todayPlays = history
     .filter((h) => h.playedAt >= todayStart.getTime())
     .reduce((sum, h) => sum + (h.playCount || 1), 0)
   const lastSyncText = status?.config.lastSyncAt
-    ? `上次同步 ${new Date(status.config.lastSyncAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+    ? new Date(status.config.lastSyncAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : '尚未同步'
 
   const dragOffsets = useMemo(() => {
@@ -342,81 +337,49 @@ export function MobileLibraryPage() {
     { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
   ]
 
-  const openAvatarPicker = () => {
-    if (!status?.configured) {
-      openLogin()
-      return
-    }
-    avatarInputRef.current?.click()
-  }
-
-  const handleAvatarFile = (file: File | undefined) => {
-    if (!file) return
-    fileToAvatarDataUrl(file)
-      .then((dataUrl) => {
-        updateSettings({ avatar: dataUrl })
-        toast.success('头像已更新', '会随云同步到其他设备')
-      })
-      .catch((err) => toast.error('头像处理失败', safeError(err)))
-  }
-
   return (
     <div className="mobile-page qq-mine">
       <div className="qq-profile-wrap">
-        <button type="button" className="qq-profile-avatar" onClick={openAvatarPicker} aria-label="头像与账号">
-          {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
-          {status?.configured && <span className="qq-avatar-camera"><QqCamera size={11} /></span>}
-        </button>
-        <input
-          ref={avatarInputRef}
-          type="file"
-          accept="image/*"
-          className="qq-avatar-input"
-          onChange={(e) => {
-            handleAvatarFile(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
         <div className="qq-profile-card">
-          <div className="qq-profile-main" onClick={openLogin}>
+          <div className="qq-profile-avatar" aria-label="头像">
+            {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
+          </div>
+          <div className="qq-profile-main">
             <div className="qq-profile-info">
               <div className="qq-profile-name">
-                {status?.configured ? shownName : displayName || '登录云账号'}
+                {status?.configured ? shownName : displayName || '本地用户'}
                 {status?.configured && <span className="qq-verify">♪</span>}
               </div>
               <div className="qq-profile-badges">
-                <span className="qq-badge renew">{status?.configured ? '云同步已开启' : '云同步未开启'}</span>
+                <span className="qq-badge renew">{status?.configured ? '云同步已开启' : '云端未登录'}</span>
                 <span className="qq-badge vip">{playlists.length} 歌单</span>
                 <span className="qq-badge medal">{favorites.length} 收藏</span>
               </div>
             </div>
             <div className="qq-profile-right">
               <div className="qq-today-pill"><span>今日</span><em>{todayPlays} 首</em></div>
-              <div className="qq-claim">{status?.configured ? '管理账号 ›' : '去登录 ›'}</div>
             </div>
           </div>
-          <div className="qq-member-row">
-            <div className="qq-member-left">
-              <div className="qq-member-title">{status?.configured ? '云同步中心 ›' : '登录PQ音乐云账号 ›'}</div>
-              <div className="qq-member-sub">
-                {status?.configured ? `歌单、收藏与设置跨设备同步 · ${lastSyncText}` : '跨设备同步歌单、收藏与设置'}
-                <button
-                  type="button"
-                  className="qq-member-btn"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    openLogin()
-                  }}
-                >
-                  {status?.configured ? '管理' : '去登录'}
-                </button>
-              </div>
-            </div>
-            <div className="qq-listen-days">
-              <strong className={String(totalPlays).length > 2 ? 'small' : ''}>{totalPlays}</strong>
-              <span>累计播放</span>
-            </div>
-          </div>
+          <button
+            type="button"
+            className={`qq-cloud-entry${status?.configured ? ' connected' : ''}`}
+            onClick={openLogin}
+            aria-label="云同步中心：登录或管理账号"
+          >
+            <span className="qq-cloud-icon"><QqCloud size={28} /></span>
+            <span className="qq-cloud-text">
+              <span className="qq-cloud-title">云同步中心</span>
+              <span className="qq-cloud-sub">
+                {status?.configured
+                  ? `账号 ${username} · ${lastSyncText}`
+                  : '登录后跨端同步歌单、收藏、封面与设置'}
+              </span>
+            </span>
+            <span className="qq-cloud-action">
+              {status?.configured ? '账号管理' : '登录账号'}
+              <QqChevronRight size={18} />
+            </span>
+          </button>
         </div>
       </div>
 

@@ -360,6 +360,10 @@ export interface PlayerPersist {
   muted: boolean;
   rate: number;
   position: number;
+  /** 退出时歌曲总时长（秒），用于重启后在没有音频源时也能正确显示进度条比例 */
+  duration?: number;
+  /** 最近一次写入完整快照的时间戳，用于与轻量进度记忆比较新旧 */
+  savedAt?: number;
   currentTrack?: Track | null;
 }
 

@@ -11,6 +11,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Share2,
   Trash2,
   Upload
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
 import { EmptyState } from '@/components/EmptyState'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
+import { PlaylistPlatformShareModal } from '@/components/PlaylistPlatformShareModal'
 
 export function PlaylistsPage() {
   const playlists = useLibraryStore((s) => s.playlists)
@@ -47,6 +49,7 @@ export function PlaylistsPage() {
   const [importInput, setImportInput] = useState('')
   const [importing, setImporting] = useState(false)
   const [editing, setEditing] = useState<UserPlaylist | null>(null)
+  const [sharePlaylist, setSharePlaylist] = useState<UserPlaylist | null>(null)
   const [editName, setEditName] = useState('')
   const [editDesc, setEditDesc] = useState('')
   const [editCover, setEditCover] = useState<string | null>(null)
@@ -269,6 +272,13 @@ export function PlaylistsPage() {
           label: '编辑歌单信息',
           icon: <Pencil size={16} />,
           onClick: () => openEdit(pl)
+        },
+        {
+          id: 'share-platform',
+          label: '转为网易云 / QQ 音乐分享链接',
+          icon: <Share2 size={16} />,
+          disabled: !pl.tracks.length,
+          onClick: () => setSharePlaylist(pl)
         },
         { separator: true },
         {
@@ -578,6 +588,12 @@ export function PlaylistsPage() {
           <span>导入后会保存歌单内歌曲的快照，可离线查看列表；播放与下载仍需要网络。</span>
         </div>
       </Modal>
+
+      <PlaylistPlatformShareModal
+        playlist={sharePlaylist}
+        open={Boolean(sharePlaylist)}
+        onClose={() => setSharePlaylist(null)}
+      />
 
       <Modal
         open={Boolean(editing)}

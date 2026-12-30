@@ -46,7 +46,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStart() {
         super.onStart();
+        PlaybackService.setAppInForeground(true);
         keepWebViewAlive();
+    }
+
+    @Override
+    public void onStop() {
+        PlaybackService.setAppInForeground(false);
+        super.onStop();
     }
 
     private void requestRuntimePermissions() {

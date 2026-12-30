@@ -260,7 +260,7 @@ export function MobileSettingsPage() {
           sub={
             syncStatus?.configured
               ? `已开启 · ${accountName} · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}`
-              : '手机号 + 密码一键登录，跨设备同步歌单、收藏、头像与设置'
+              : '账号 + 密码一键登录，跨设备同步歌单、收藏、头像与设置'
           }
           right={<QqChevronRight size={22} />}
           onClick={openLogin}

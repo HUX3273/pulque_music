@@ -10,6 +10,7 @@ import {
   Pencil,
   Play,
   Search,
+  Share2,
   Shuffle,
   Trash2
 } from 'lucide-react'
@@ -29,6 +30,7 @@ import { BatchBar } from '@/components/BatchBar'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
 import { EmptyState } from '@/components/EmptyState'
 import { Modal } from '@/components/Modal'
+import { PlaylistPlatformShareModal } from '@/components/PlaylistPlatformShareModal'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { QqMore } from '@/components/QqIcons'
 
@@ -57,6 +59,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [matching, setMatching] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
 
   const tracks = playlist?.tracks || []
   const filtered = useMemo(() => {
@@ -214,6 +217,13 @@ export function UserPlaylistPage({ id }: { id: string }) {
           disabled: !downloadableAll.length,
           onClick: () => openDownloadDialog(downloadableAll, playlist.name)
         },
+        {
+          id: 'share-platform',
+          label: '转为网易云 / QQ 音乐分享链接',
+          icon: <Share2 size={16} />,
+          disabled: !tracks.length,
+          onClick: () => setShareOpen(true)
+        },
         { id: 'delete', label: '删除歌单', icon: <Trash2 size={16} />, danger: true, onClick: removePlaylist }
       ]
     })
@@ -279,6 +289,10 @@ export function UserPlaylistPage({ id }: { id: string }) {
             <button type="button" className="btn btn-secondary btn-lg" onClick={openEdit}>
               <Pencil size={16} />
               编辑信息
+            </button>
+            <button type="button" className="btn btn-secondary btn-lg" disabled={!tracks.length} onClick={() => setShareOpen(true)}>
+              <Share2 size={16} />
+              分享到平台
             </button>
             <button type="button" className="btn btn-danger-ghost btn-lg" onClick={removePlaylist}>
               <Trash2 size={16} />
@@ -414,6 +428,8 @@ export function UserPlaylistPage({ id }: { id: string }) {
           )}
         </>
       )}
+
+      <PlaylistPlatformShareModal playlist={playlist} open={shareOpen} onClose={() => setShareOpen(false)} />
 
       <Modal
         open={editOpen}

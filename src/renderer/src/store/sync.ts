@@ -550,7 +550,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     let status = get().status
     if (!status) status = await get().loadStatus()
     if (!status.configured) {
-      throw new Error('请先登录 PQ 云账号（手机号 + 密码）')
+      throw new Error('请先登录 PQ 云账号（账号 + 密码）')
     }
     set({ syncing: true, lastMessage: '' })
     try {

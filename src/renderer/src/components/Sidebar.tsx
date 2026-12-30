@@ -270,7 +270,7 @@ export function Sidebar() {
               {syncStatus?.configured ? `已登录 · ${displayName || maskCloudPhone(syncStatus.config.username)}` : '登录 PQ 云账号'}
             </div>
             <div className="account-card-sub">
-              {syncStatus?.configured ? '云同步已开启 · 点击管理' : '手机号 + 密码一键登录'}
+              {syncStatus?.configured ? '云同步已开启 · 点击管理' : '账号 + 密码一键登录'}
             </div>
           </div>
           {syncStatus?.configured && <span className="status-dot" />}

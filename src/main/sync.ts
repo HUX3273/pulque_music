@@ -214,7 +214,7 @@ export class SyncService {
   login(input: SyncLoginInput): SyncLoginResult {
     const phone = normalizeCloudPhone(input?.phone || '')
     const password = String(input?.password ?? '')
-    if (!/^1\d{10}$/.test(phone)) throw new Error('请输入 11 位手机号')
+    if (!/^1\d{10}$/.test(phone)) throw new Error('请输入正确的账号')
     if (!password) throw new Error('请输入登录密码')
 
     const now = Date.now()
@@ -230,7 +230,7 @@ export class SyncService {
     const verified = Boolean(account) && timingSafeEqualHex(attemptHash, account!.authHash)
     if (!verified || !account) {
       this.recordLoginFailure(phone)
-      throw new Error('手机号或密码错误；云账号需由开发者手动开通，不提供注册')
+      throw new Error('账号或密码错误；云账号需由开发者手动开通，不提供注册')
     }
 
     this.store.delete('syncLoginGuard')
