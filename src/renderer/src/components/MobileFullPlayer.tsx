@@ -94,20 +94,15 @@ const LYRIC_COLOR_PRESETS = [
   { value: '#9bd2ff', label: '天青', desc: '通透浅蓝' }
 ] as const
 const BG_EFFECT_OPTIONS = [
-  { id: 'aurora', label: '流光', desc: '极光与光带缓缓游走' },
-  { id: 'nebula', label: '星云', desc: '封面色彩如星云呼吸' },
-  { id: 'tide', label: '潮汐', desc: '柔光如潮水漫过屏幕' },
-  { id: 'prism', label: '棱镜', desc: '多束折射光缓慢流转' },
-  { id: 'pulse', label: '涟漪', desc: '光环随节拍层层荡开' },
-  { id: 'off', label: '关闭', desc: '仅保留静态模糊封面' }
+  { id: 'off', label: '无特效', desc: '背景动效候选暂时下线，仅保留入口' }
 ] as const
 type BgEffectId = (typeof BG_EFFECT_OPTIONS)[number]['id']
-function normalizeBgEffect(input?: string): BgEffectId {
-  const v = String(input || '').trim()
-  return BG_EFFECT_OPTIONS.some((o) => o.id === v) ? (v as BgEffectId) : 'aurora'
+function normalizeBgEffect(_input?: string): BgEffectId {
+  // 所有背景动效候选暂时下线，入口保留但统一按无特效运行，避免旧配置或云同步把动效重新带回来
+  return 'off'
 }
 function bgEffectLabel(id: string): string {
-  return BG_EFFECT_OPTIONS.find((o) => o.id === id)?.label || '流光'
+  return BG_EFFECT_OPTIONS.find((o) => o.id === id)?.label || '无特效'
 }
 function normalizeLyricColor(input?: string): string {
   const v = String(input || '').trim()
@@ -1286,61 +1281,6 @@ export function MobileFullPlayer() {
             <img src={resolvedCoverUrl} alt="" draggable={false} />
           </div>
         )}
-        {bgEffect !== 'off' && (
-          <div className={`mobile-full-bg-aurora pq-bg-fx pq-bg-fx-${bgEffect}`} aria-hidden="true">
-            {bgEffect === 'aurora' && (
-              <>
-                <span className="mobile-full-aura mobile-full-aura-a" />
-                <span className="mobile-full-aura mobile-full-aura-b" />
-                <span className="mobile-full-aura mobile-full-aura-c" />
-                <span className="mobile-full-aura mobile-full-aura-d" />
-                <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-a" />
-                <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-b" />
-                <span className="mobile-full-bg-sheen" />
-                <span className="mobile-full-bg-glow" />
-              </>
-            )}
-            {bgEffect === 'nebula' && (
-              <>
-                <span className="pq-nebula pq-nebula-1" />
-                <span className="pq-nebula pq-nebula-2" />
-                <span className="pq-nebula pq-nebula-3" />
-                <span className="pq-nebula pq-nebula-4" />
-                <span className="pq-nebula-swirl" />
-                <span className="pq-nebula-core" />
-              </>
-            )}
-            {bgEffect === 'tide' && (
-              <>
-                <span className="pq-tide-band pq-tide-band-a" />
-                <span className="pq-tide-band pq-tide-band-b" />
-                <span className="pq-tide-band pq-tide-band-c" />
-                <span className="pq-tide-foam" />
-                <span className="pq-tide-glow" />
-              </>
-            )}
-            {bgEffect === 'prism' && (
-              <>
-                <span className="pq-prism-halo" />
-                <span className="pq-prism-beam pq-prism-beam-a" />
-                <span className="pq-prism-beam pq-prism-beam-b" />
-                <span className="pq-prism-beam pq-prism-beam-c" />
-                <span className="pq-prism-flare" />
-              </>
-            )}
-            {bgEffect === 'pulse' && (
-              <>
-                <span className="pq-pulse-core" />
-                <span className="pq-pulse-ring pq-pulse-ring-1" />
-                <span className="pq-pulse-ring pq-pulse-ring-2" />
-                <span className="pq-pulse-ring pq-pulse-ring-3" />
-                <span className="pq-pulse-ring pq-pulse-ring-4" />
-                <span className="pq-pulse-wing pq-pulse-wing-a" />
-                <span className="pq-pulse-wing pq-pulse-wing-b" />
-              </>
-            )}
-          </div>
-        )}
         <span className="mobile-full-bg-vignette" aria-hidden="true" />
       </div>
       <div className="mobile-full-shade" />
@@ -1724,19 +1664,6 @@ export function MobileFullPlayer() {
                     type="button"
                     className="mm-row"
                     onClick={() => {
-                      toast.info('当前播放音质', qualityLabel ? `${qualityLabel}${playSource?.br ? ` · ${Math.round(playSource.br / 1000)}kbps` : ''}` : '标准音质', 1600)
-                    }}
-                  >
-                    <Headphones size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">音质：</span>
-                    <em className="mm-row-value">{qualityLabel || '标准'}</em>
-                    <i className="mm-quality-diamond" aria-hidden="true" />
-                    <span className="mm-row-hint">开启高品质音质听歌</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => {
                       closeMoreNow()
                       toggleLandscape().catch(() => undefined)
                     }}
@@ -1899,7 +1826,7 @@ export function MobileFullPlayer() {
                     )
                   })}
                 </div>
-                <p className="mm-bgfx-note">播放界面、歌词界面与歌曲信息界面同步生效；全部动效采用无缝循环，切换后立即应用并随账号云同步。</p>
+                <p className="mm-bgfx-note">背景动效候选已暂时下线，入口保留；当前默认且仅使用无特效，确保播放与歌词扫色保持流畅。</p>
               </div>
             ) : moreSub === 'speed' ? (
               <div className="mm-sub">

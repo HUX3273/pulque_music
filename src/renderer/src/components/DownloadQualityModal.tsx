@@ -1,19 +1,37 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Check, Download, Loader2 } from 'lucide-react'
 import { QUALITY_OPTIONS } from '@shared/quality'
-import type { DownloadQuality } from '@shared/types'
+import type { DownloadQuality, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useDownloadsStore } from '@/store/downloads'
+import { useLibraryStore } from '@/store/library'
 import { toast } from '@/store/toast'
 import { cn, safeError } from '@/lib/utils'
+import { findLocalTrackForOnline } from '@/lib/localSync'
 import { Modal } from './Modal'
 import { Cover } from './Cover'
+
+const BUSY_STATUSES = new Set(['queued', 'resolving', 'downloading', 'processing'])
+
+function sameSong(a: Track, b: Track): boolean {
+  if (!a || !b) return false
+  if (a.source === b.source && a.id && b.id && a.id === b.id) return true
+  const nameA = (a.name || '').trim().toLowerCase()
+  const nameB = (b.name || '').trim().toLowerCase()
+  if (!nameA || nameA !== nameB) return false
+  const artistsA = (a.artist || []).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  const artistsB = (b.artist || []).map((s) => s.trim().toLowerCase()).filter(Boolean)
+  if (!artistsA.length || !artistsB.length) return true
+  return artistsA.some((x) => artistsB.some((y) => x === y || x.includes(y) || y.includes(x)))
+}
 
 export function DownloadQualityModal() {
   const dialog = useAppStore((s) => s.downloadDialog)
   const close = useAppStore((s) => s.closeDownloadDialog)
   const defaultQuality = useSettingsStore((s) => s.settings.defaultQuality)
+  const localTracks = useLibraryStore((s) => s.localTracks)
+  const downloadTasks = useDownloadsStore((s) => s.tasks)
   const [quality, setQuality] = useState<DownloadQuality>(defaultQuality)
   const [busy, setBusy] = useState(false)
 
@@ -24,9 +42,37 @@ export function DownloadQualityModal() {
     }
   }, [dialog, defaultQuality])
 
-  const tracks = (dialog?.tracks || []).filter((t) => t.source !== 'local')
+  const allTracks = useMemo(
+    () => (dialog?.tracks || []).filter((t) => t.source !== 'local'),
+    [dialog]
+  )
+  const { tracks, skippedLocal, skippedBusy } = useMemo(() => {
+    const pending: Track[] = []
+    let local = 0
+    let busy = 0
+    for (const track of allTracks) {
+      const hasLocal = Boolean(findLocalTrackForOnline(track, localTracks))
+      const completed = downloadTasks.some((t) => t.status === 'completed' && sameSong(t.track, track))
+      const active = downloadTasks.some((t) => BUSY_STATUSES.has(t.status) && sameSong(t.track, track))
+      const hasResumable = downloadTasks.some((t) => (t.status === 'paused' || t.status === 'error') && sameSong(t.track, track))
+      if (hasLocal || completed) {
+        local++
+        continue
+      }
+      if (active && !hasResumable) {
+        busy++
+        continue
+      }
+      pending.push(track)
+    }
+    return { tracks: pending, skippedLocal: local, skippedBusy: busy }
+  }, [allTracks, localTracks, downloadTasks])
   const first = tracks[0]
-  const multiple = tracks.length > 1
+  const multiple = allTracks.length > 1
+  const skipped = skippedLocal + skippedBusy
+  const skippedNote = skipped > 0
+    ? `已自动跳过 ${[skippedLocal ? `${skippedLocal} 首本地已有文件` : '', skippedBusy ? `${skippedBusy} 首正在下载` : ''].filter(Boolean).join('、')}的歌曲`
+    : ''
 
   const confirm = async () => {
     if (!tracks.length || busy) return
@@ -41,7 +87,11 @@ export function DownloadQualityModal() {
         }
       } else {
         const count = await useDownloadsStore.getState().addMany(tracks, quality)
-        toast.success(`已加入 ${count} 首歌曲`, `正在按所选音质下载${dialog?.title ? ` · ${dialog.title}` : ''}`)
+        if (count > 0) {
+          toast.success(`已加入 ${count} 首歌曲`, `${skippedNote ? `已跳过 ${skipped} 首已有歌曲 · ` : ''}正在按所选音质下载${dialog?.title ? ` · ${dialog.title}` : ''}`)
+        } else {
+          toast.info('所选歌曲均已在本地或下载队列中')
+        }
       }
       close()
     } catch (err) {
@@ -56,20 +106,35 @@ export function DownloadQualityModal() {
       open={Boolean(dialog)}
       onClose={close}
       title="下载音乐"
-      subtitle={multiple ? `共 ${tracks.length} 首歌曲 · 选择下载音质` : '选择下载音质'}
+      subtitle={
+        multiple
+          ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''} · 选择下载音质`
+          : '选择下载音质'
+      }
       width={560}
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={close} disabled={busy}>
-            取消
+            {tracks.length ? '取消' : '关闭'}
           </button>
-          <button type="button" className="btn btn-primary" onClick={confirm} disabled={busy || !tracks.length}>
-            {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />}
-            {multiple ? `下载这 ${tracks.length} 首歌` : '开始下载'}
-          </button>
+          {tracks.length > 0 && (
+            <button type="button" className="btn btn-primary" onClick={confirm} disabled={busy}>
+              {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />}
+              {multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
+            </button>
+          )}
         </>
       }
     >
+      {skipped > 0 && (
+        <div className="dialog-note download-skip-note">
+          <Check size={14} />
+          <span>
+            {skippedNote}，无需重复下载。
+            {tracks.length === 0 ? '所选歌曲均已存在于本地或下载队列。' : `本次仅下载其余 ${tracks.length} 首。`}
+          </span>
+        </div>
+      )}
       {first && (
         <div className="download-dialog-track">
           <Cover src={first.pic} seed={first.name} size={58} radius={12} />

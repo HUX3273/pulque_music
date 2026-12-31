@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart, Loader2 } from 'lucide-react'
+import { Check, Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart, Loader2 } from 'lucide-react'
 import type { OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -7,16 +7,20 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatCount, formatDuration, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { BatchBar } from '@/components/BatchBar'
+import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { openTrackMenu } from '@/lib/menus'
 import { recordRecentPlaylist } from '@/lib/recentPlaylists'
 import { isFavoriteTrack } from '@/lib/localSync'
+import { trackSelectKey } from '@/lib/selection'
 
 export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kind?: 'online' | 'chart'; title?: string; cover?: string | null }) {
   const navigate = useAppStore((s) => s.navigate)
   const back = useAppStore((s) => s.back)
   const historyIndex = useAppStore((s) => s.historyIndex)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
+  const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const importPlaylist = useLibraryStore((s) => s.importPlaylist)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
@@ -30,6 +34,9 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   const [error, setError] = useState('')
   const [descOpen, setDescOpen] = useState(false)
   const [visibleCount, setVisibleCount] = useState(60)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [locateKey, setLocateKey] = useState<string | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -55,6 +62,8 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
     setData(null)
     setDescOpen(false)
     setVisibleCount(60)
+    setSelectionMode(false)
+    setSelected(new Set())
     // 页面切换动画先落地，再异步取数渲染：下一帧才开始请求，避免阻塞切页首帧
     let cancelled = false
     const raf = window.requestAnimationFrame(() => {
@@ -69,6 +78,57 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
 
   const tracks = data?.tracks || []
   const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount])
+  const selectedTracks = useMemo(() => tracks.filter((t) => selected.has(trackSelectKey(t))), [tracks, selected])
+  const downloadable = useMemo(() => selectedTracks.filter((t) => t.source !== 'local'), [selectedTracks])
+  const allSelected = tracks.length > 0 && tracks.every((t) => selected.has(trackSelectKey(t)))
+  const someSelected = tracks.some((t) => selected.has(trackSelectKey(t)))
+
+  const exitSelection = () => {
+    setSelectionMode(false)
+    setSelected(new Set())
+  }
+
+  const toggleAll = () => {
+    if (allSelected) setSelected(new Set())
+    else setSelected(new Set(tracks.map((t) => trackSelectKey(t))))
+  }
+
+  const batchLike = () => {
+    if (!selectedTracks.length) return
+    let added = 0
+    selectedTracks.forEach((t) => {
+      if (!isFavoriteTrack(favorites, t)) {
+        toggleFavorite(t)
+        added++
+      }
+    })
+    if (added > 0) toast.success(`已添加 ${added} 首到我喜欢`)
+    else toast.info('选中的歌曲都已经在「我喜欢」中')
+  }
+
+  const locatePlaying = () => {
+    if (!currentTrack) {
+      toast.info('还没有正在播放的歌曲')
+      return
+    }
+    const key = trackSelectKey(currentTrack)
+    const index = tracks.findIndex((t) => trackSelectKey(t) === key)
+    if (index < 0) {
+      toast.info('当前播放歌曲不在这个歌单中', currentTrack.name)
+      return
+    }
+    setLocateKey(key)
+    setVisibleCount((count) => Math.max(count, index + 4))
+    const scroll = (attempt: number) => {
+      window.requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>(`.qqp-page .qqp-row[data-track-key="${CSS.escape(key)}"]`)
+        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        else if (attempt < 12) scroll(attempt + 1)
+      })
+    }
+    scroll(0)
+    window.setTimeout(() => setLocateKey((cur) => (cur === key ? null : cur)), 1800)
+  }
 
   const goBack = () => {
     if (historyIndex > 0) back()
@@ -173,26 +233,71 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
         ) : (
           <>
             <div className="qqp-list-head">
-              <strong>歌曲列表</strong>
-              <span>共 {tracks.length} 首</span>
+              <div>
+                <strong>歌曲列表</strong>
+                <span>共 {tracks.length} 首</span>
+              </div>
+              <button
+                type="button"
+                className={cn('qqp-batch-btn', selectionMode && 'active')}
+                onClick={() => {
+                  if (selectionMode) exitSelection()
+                  else setSelectionMode(true)
+                }}
+              >
+                {selectionMode ? '完成' : '批量'}
+              </button>
             </div>
             <div className="qqp-tracks">
               {visibleTracks.map((track: Track, idx) => {
                 const isCurrent = Boolean(currentTrack && currentTrack.id === track.id && currentTrack.source === track.source)
                 const liked = isFavoriteTrack(favorites, track)
+                const key = trackSelectKey(track)
+                const checked = selected.has(key)
                 return (
                   <div
                     key={`${track.source}:${track.id}:${idx}`}
-                    className={cn('qqp-row', isCurrent && 'playing')}
-                    onClick={() => playTrack(track, tracks).catch(() => undefined)}
+                    data-track-key={key}
+                    className={cn('qqp-row', isCurrent && 'playing', checked && 'selected', locateKey === key && 'locate-flash')}
+                    onClick={() => {
+                      if (selectionMode) {
+                        setSelected((prev) => {
+                          const next = new Set(prev)
+                          if (next.has(key)) next.delete(key)
+                          else next.add(key)
+                          return next
+                        })
+                      } else {
+                        playTrack(track, tracks).catch(() => undefined)
+                      }
+                    }}
                   >
-                    <span className="qqp-index">
-                      {isCurrent && isPlaying ? (
-                        <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
-                      ) : (
-                        String(idx + 1).padStart(2, '0')
-                      )}
-                    </span>
+                    {selectionMode ? (
+                      <button
+                        type="button"
+                        className={cn('qqp-check', checked && 'checked')}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setSelected((prev) => {
+                            const next = new Set(prev)
+                            if (next.has(key)) next.delete(key)
+                            else next.add(key)
+                            return next
+                          })
+                        }}
+                        aria-label={checked ? '取消选择' : '选择歌曲'}
+                      >
+                        {checked ? <Check size={14} strokeWidth={3} /> : null}
+                      </button>
+                    ) : (
+                      <span className="qqp-index">
+                        {isCurrent && isPlaying ? (
+                          <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
+                        ) : (
+                          String(idx + 1).padStart(2, '0')
+                        )}
+                      </span>
+                    )}
                     <Cover src={track.pic} seed={track.name} track={track} className="qqp-row-cover" radius={10} />
                     <div className="qqp-row-main">
                       <strong>{track.name}</strong>
@@ -201,36 +306,40 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
                         {track.album ? ` · ${track.album}` : ''}
                       </span>
                     </div>
-                    {track.duration ? <span className="qqp-dur">{formatDuration(track.duration)}</span> : null}
-                    <button
-                      type="button"
-                      className={cn('qqp-row-like', liked && 'active')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        const added = toggleFavorite(track)
-                        toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
-                      }}
-                      aria-label={liked ? '取消喜欢' : '喜欢'}
-                    >
-                      <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
-                    </button>
-                    <button
-                      type="button"
-                      className="qqp-row-more"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                        openTrackMenu(track, {
-                          x: rect.right - 4,
-                          y: rect.bottom + 4,
-                          list: tracks,
-                          onPlay: () => playTrack(track, tracks).catch(() => undefined)
-                        })
-                      }}
-                      aria-label="更多操作"
-                    >
-                      <MoreVertical size={18} />
-                    </button>
+                    {!selectionMode && track.duration ? <span className="qqp-dur">{formatDuration(track.duration)}</span> : null}
+                    {!selectionMode && (
+                      <>
+                        <button
+                          type="button"
+                          className={cn('qqp-row-like', liked && 'active')}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            const added = toggleFavorite(track)
+                            toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
+                          }}
+                          aria-label={liked ? '取消喜欢' : '喜欢'}
+                        >
+                          <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          type="button"
+                          className="qqp-row-more"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                            openTrackMenu(track, {
+                              x: rect.right - 4,
+                              y: rect.bottom + 4,
+                              list: tracks,
+                              onPlay: () => playTrack(track, tracks).catch(() => undefined)
+                            })
+                          }}
+                          aria-label="更多操作"
+                        >
+                          <MoreVertical size={18} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 )
               })}
@@ -246,6 +355,38 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
       {loading && data ? (
         <div className="qqp-inline-loading" aria-hidden="true"><Loader2 size={15} className="spin" />正在刷新歌单…</div>
       ) : null}
+      {currentTrack && !selectionMode ? <LocatePlayingButton onClick={locatePlaying} /> : null}
+      {selectionMode && (
+        <BatchBar
+          count={selectedTracks.length}
+          total={tracks.length}
+          allSelected={allSelected}
+          someSelected={someSelected}
+          onToggleAll={toggleAll}
+          onExit={exitSelection}
+          actions={[
+            {
+              key: 'playlist',
+              label: '添加到歌单',
+              icon: <FolderPlus size={15} />,
+              onClick: () => openAddToPlaylist(selectedTracks)
+            },
+            {
+              key: 'download',
+              label: '下载',
+              icon: <Download size={15} />,
+              disabled: downloadable.length === 0,
+              onClick: () => openDownloadDialog(downloadable, `${heroTitle} · 选中歌曲`)
+            },
+            {
+              key: 'like',
+              label: '喜欢',
+              icon: <Heart size={15} />,
+              onClick: batchLike
+            }
+          ]}
+        />
+      )}
     </div>
   )
 }

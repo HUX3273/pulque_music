@@ -22168,3 +22168,645 @@
   background-size: 100% 100% !important;
 }
 
+/* ============================================================
+   1.7.26 体验修复批次
+   ============================================================ */
+
+/* ---------- 「我的」顶部用户信息卡：深色玻璃 + 静态极光渐变 ---------- */
+.mobile-shell .qq-profile-wrap.qq-user-wrap {
+  padding: 12px 16px 0 !important;
+  margin: 0 !important;
+  box-sizing: border-box;
+}
+.mobile-shell .qq-user-hero {
+  position: relative;
+  padding: 16px 14px 12px;
+  border-radius: 24px;
+  overflow: hidden;
+  isolation: isolate;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
+  background:
+    radial-gradient(120% 150% at 100% -10%, rgba(62, 207, 114, 0.24) 0%, rgba(31, 126, 82, 0.12) 34%, rgba(10, 14, 12, 0) 62%),
+    radial-gradient(90% 120% at 0% 110%, rgba(46, 104, 170, 0.16) 0%, rgba(10, 14, 18, 0) 58%),
+    linear-gradient(145deg, #1a1d20 0%, #111518 48%, #0b1410 100%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.065);
+}
+.mobile-shell .qq-user-hero-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.045) 48%, transparent 62%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.028) 0 1px, transparent 1px 22px);
+  -webkit-mask-image: linear-gradient(155deg, #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 86%);
+  mask-image: linear-gradient(155deg, #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 86%);
+}
+.mobile-shell .qq-user-hero > *:not(.qq-user-hero-bg) { position: relative; z-index: 1; }
+.mobile-shell .qq-user-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.mobile-shell .qq-user-avatar {
+  position: relative;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  overflow: visible;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, #2c3a33, #16221c);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 24px;
+  font-weight: 800;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-user-avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  box-shadow: 0 0 0 2px rgba(8, 11, 10, 0.85), 0 0 0 3.5px rgba(255, 255, 255, 0.12), 0 10px 22px rgba(0, 0, 0, 0.4);
+}
+.mobile-shell .qq-user-avatar-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+.mobile-shell .qq-user-avatar-ring.online {
+  border-color: rgba(92, 224, 140, 0.55);
+  box-shadow: 0 0 14px rgba(62, 207, 114, 0.22);
+}
+.mobile-shell .qq-user-avatar-ring.online::after {
+  content: '';
+  position: absolute;
+  right: 1px;
+  bottom: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4ade80;
+  border: 1.5px solid #0d1310;
+}
+.mobile-shell .qq-user-identity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.mobile-shell .qq-user-eyebrow {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(255, 255, 255, 0.4);
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.mobile-shell .qq-user-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-user-name span {
+  display: block;
+  max-width: 100%;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: 0.005em;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-shell .qq-user-name svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: rgba(255, 255, 255, 0.32);
+}
+.mobile-shell .qq-user-name:active { opacity: 0.72; }
+.mobile-shell .qq-user-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mobile-shell .qq-user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell button.qq-user-cloud.connected {
+  color: #8fe8ad;
+  border-color: rgba(62, 207, 114, 0.2);
+  background: rgba(62, 207, 114, 0.1);
+}
+.mobile-shell .qq-user-cloud svg { width: 11px; height: 11px; }
+.mobile-shell .qq-user-account {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(255, 255, 255, 0.45);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-shell .qq-user-edit {
+  flex: none;
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-user-edit:active { background: rgba(255, 255, 255, 0.13); }
+.mobile-shell .qq-user-stats {
+  display: flex;
+  align-items: center;
+  margin-top: 14px;
+  padding: 9px 2px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.035);
+}
+.mobile-shell .qq-user-stat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-user-stat:active { opacity: 0.65; }
+.mobile-shell .qq-user-stat strong {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mobile-shell .qq-user-stat strong em {
+  margin-left: 1px;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.46);
+}
+.mobile-shell .qq-user-stat span {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  white-space: nowrap;
+}
+.mobile-shell .qq-user-stat-divider {
+  flex: none;
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.075);
+}
+.mobile-shell .qq-user-stat-streak strong {
+  color: #8fe8ad;
+}
+.mobile-shell .qq-user-sync {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  min-height: 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-shell .qq-user-sync:active { transform: scale(0.985); background: rgba(255, 255, 255, 0.095); }
+.mobile-shell .qq-user-sync-icon {
+  flex: none;
+  width: 29px;
+  height: 29px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.075);
+  color: rgba(255, 255, 255, 0.7);
+}
+.mobile-shell .qq-user-sync.connected .qq-user-sync-icon {
+  background: rgba(62, 207, 114, 0.15);
+  color: #5fdc8c;
+}
+.mobile-shell .qq-user-sync-icon svg { width: 16px; height: 16px; }
+.mobile-shell .qq-user-sync-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mobile-shell .qq-user-sync-text strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.93);
+  line-height: 1.1;
+}
+.mobile-shell .qq-user-sync-text em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.46);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-shell .qq-user-sync > svg { flex: none; width: 14px; height: 14px; color: rgba(255, 255, 255, 0.28); }
+
+/* ---------- 「我的」页组件间距收紧；最近播放标题到封面距离与歌单区对齐 ---------- */
+.mobile-shell .qq-stats {
+  padding: 12px 16px 10px;
+}
+.mobile-shell .qq-recent-section {
+  margin-top: 18px;
+}
+.mobile-shell .qq-mine-head {
+  margin-bottom: 6px;
+  padding: 0 16px;
+}
+.mobile-shell .qq-recent-scroll {
+  padding: 0 16px 2px;
+  margin-top: 0;
+}
+.mobile-shell .qq-playlists-section {
+  margin-top: 14px;
+}
+.mobile-shell .qq-pl-tabs {
+  padding: 0 16px 6px;
+}
+
+/* ---------- 最近播放（歌曲）页：放大条目，阅读更轻松 ---------- */
+.mobile-shell .qq-history-list {
+  padding: 6px 14px 0;
+}
+.mobile-shell .qq-history-row {
+  min-height: 84px;
+  padding: 11px 8px;
+  gap: 0;
+}
+.mobile-shell .qq-history-cover {
+  width: 62px;
+  height: 62px;
+  border-radius: 14px;
+  margin-right: 14px;
+}
+.mobile-shell .qq-history-cover > span {
+  right: 5px;
+  bottom: 5px;
+  width: 23px;
+  height: 23px;
+  background: rgba(0, 0, 0, 0.62);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+.mobile-shell .qq-history-cover > span svg {
+  width: 12px;
+  height: 12px;
+}
+.mobile-shell .qq-history-info strong {
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.22;
+}
+.mobile-shell .qq-history-info span {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.5);
+}
+.mobile-shell .qq-history-actions {
+  margin-left: 6px;
+}
+.mobile-shell .qq-history-actions button {
+  width: 40px;
+  height: 40px;
+}
+.mobile-shell .qq-history-actions button svg {
+  width: 23px;
+  height: 23px;
+}
+
+/* ---------- 背景动效默认关闭：静态封面不再呼吸缩放，切后台暂停全部装饰动画 ---------- */
+.mobile-full-player.bg-fx-off .mobile-full-bg > .mobile-full-bg-cover img {
+  animation: none !important;
+  will-change: auto !important;
+  transform: scale(1.22) translate3d(0, 0, 0);
+}
+.mobile-full-player.bg-fx-off .mobile-full-bg,
+.mobile-full-player.bg-fx-off .mobile-full-shade {
+  animation: none !important;
+}
+html.app-background .mobile-full-player *,
+html.app-background .mobile-full-player *::before,
+html.app-background .mobile-full-player *::after {
+  animation-play-state: paused !important;
+}
+
+/* 歌词扫色改用双层文字 transform 裁切显影（仅合成层变换，每帧零字形重绘） */
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token {
+  position: relative;
+  overflow: visible;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token.is-sweeping {
+  color: var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) !important;
+  -webkit-text-fill-color: currentColor !important;
+  background-image: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token .lyric-token-fill {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token.is-sweeping .lyric-token-fill {
+  display: block;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token-fill-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  transform: translate3d(calc(var(--lyric-char-progress, 0%) - 100%), 0, 0);
+  will-change: transform;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token-fill-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  white-space: pre;
+  color: var(--lyric-accent, #ffffff);
+  -webkit-text-fill-color: var(--lyric-accent, #ffffff);
+  transform: translate3d(calc(100% - var(--lyric-char-progress, 0%)), 0, 0);
+  will-change: transform;
+}
+
+
+/* ===== 1.7.26 移动端批量操作栏 / 歌单批量 / 下载批量 ===== */
+.mobile-shell .batch-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: calc(var(--u) * 34);
+  margin: 0;
+  padding: calc(var(--u) * 44) calc(var(--u) * 44) calc(var(--u) * 42 + env(safe-area-inset-bottom));
+  border-radius: calc(var(--u) * 56) calc(var(--u) * 56) 0 0;
+  background: linear-gradient(180deg, rgba(24, 24, 27, 0.97), rgba(9, 9, 11, 0.995));
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 calc(var(--u) * -40) calc(var(--u) * 90) rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  box-sizing: border-box;
+  animation: qqBatchBarIn 0.24s cubic-bezier(0.22, 0.8, 0.28, 1) both;
+}
+@keyframes qqBatchBarIn {
+  from { transform: translate3d(0, 100%, 0); opacity: 0.6; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+.mobile-shell .batch-bar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: calc(var(--u) * 26);
+  min-width: 0;
+  padding-right: calc(var(--u) * 224);
+}
+.mobile-shell .batch-bar-actions .btn.batch-exit {
+  position: absolute;
+  top: calc(var(--u) * 38);
+  right: calc(var(--u) * 44);
+  height: calc(var(--u) * 84);
+  min-width: 0;
+  padding: 0 calc(var(--u) * 30);
+  font-size: calc(var(--u) * 38);
+  border-radius: 999px;
+}
+.mobile-shell .batch-bar .select-check {
+  flex: none;
+  width: calc(var(--u) * 76);
+  height: calc(var(--u) * 76);
+  border-radius: 50%;
+  border: calc(var(--u) * 5) solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.05);
+  color: #04160b;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+}
+.mobile-shell .batch-bar .select-check.checked,
+.mobile-shell .batch-bar .select-check.indeterminate {
+  background: #1ed760;
+  border-color: #1ed760;
+}
+.mobile-shell .batch-bar .select-check svg { width: calc(var(--u) * 46); height: calc(var(--u) * 46); }
+.mobile-shell .batch-count {
+  font-size: calc(var(--u) * 42);
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+.mobile-shell .batch-count strong {
+  font-size: calc(var(--u) * 48);
+  font-weight: 800;
+  color: #1ed760;
+  margin: 0 calc(var(--u) * 6);
+}
+.mobile-shell .batch-select-all {
+  flex: none;
+  height: calc(var(--u) * 104);
+  padding: 0 calc(var(--u) * 34);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: calc(var(--u) * 40);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.mobile-shell .batch-select-all:disabled { opacity: 0.35; }
+.mobile-shell .batch-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: calc(var(--u) * 22);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: calc(var(--u) * 4);
+}
+.mobile-shell .batch-bar-actions::-webkit-scrollbar { display: none; }
+.mobile-shell .batch-bar-actions .btn {
+  flex: 1 0 auto;
+  min-width: calc(var(--u) * 230);
+  height: calc(var(--u) * 116);
+  padding: 0 calc(var(--u) * 36);
+  border-radius: calc(var(--u) * 30);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 14);
+  font-size: calc(var(--u) * 42);
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f5f7;
+  -webkit-tap-highlight-color: transparent;
+  margin: 0;
+}
+.mobile-shell .batch-bar-actions .btn svg { width: calc(var(--u) * 46); height: calc(var(--u) * 46); flex: none; }
+.mobile-shell .batch-bar-actions .btn:disabled,
+.mobile-shell .batch-bar-actions .btn.disabled { opacity: 0.32; }
+.mobile-shell .batch-bar-actions .btn.btn-primary { background: #1ed760; color: #04160b; border-color: transparent; }
+.mobile-shell .batch-bar-actions .btn.btn-danger-ghost { color: #ff6b61; background: rgba(255, 69, 58, 0.12); border-color: rgba(255, 69, 58, 0.16); }
+.mobile-shell .batch-bar-actions .batch-exit { color: rgba(255, 255, 255, 0.72); background: rgba(255, 255, 255, 0.065); border-color: rgba(255, 255, 255, 0.08); }
+.mobile-shell:has(.batch-bar) .qqp-body,
+.mobile-shell:has(.batch-bar) .qq-dlpage { padding-bottom: calc(var(--u) * 420 + env(safe-area-inset-bottom)) !important; }
+
+.mobile-shell .qqp-list-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 4);
+  min-width: 0;
+}
+.mobile-shell .qqp-list-head .qqp-batch-btn {
+  height: calc(var(--u) * 104);
+  padding: 0 calc(var(--u) * 36);
+  font-size: calc(var(--u) * 40);
+}
+
+.mobile-shell .qq-dl-check {
+  margin-right: calc(var(--u) * 26);
+  width: calc(var(--u) * 78) !important;
+  height: calc(var(--u) * 78) !important;
+  border-radius: 50%;
+  flex: none;
+}
+.mobile-shell .qq-dl-row.selected { background: rgba(30, 215, 96, 0.08); }
+.mobile-shell .qq-dl-sel-done {
+  flex: none;
+  height: calc(var(--u) * 104);
+  padding: 0 calc(var(--u) * 34);
+  border-radius: 999px;
+  border: 1px solid rgba(30, 215, 96, 0.2);
+  background: rgba(30, 215, 96, 0.14);
+  color: #57e389;
+  font-size: calc(var(--u) * 40);
+  font-weight: 750;
+}
+.mobile-shell .qq-toolbar-icons { gap: calc(var(--u) * 18); }
+.mobile-shell .qq-dl-batch-toggle {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: rgba(255, 255, 255, 0.84) !important;
+}
+.mobile-shell .qq-dl-batch-toggle.active {
+  background: rgba(30, 215, 96, 0.16) !important;
+  color: #1ed760 !important;
+}
+.download-skip-note {
+  margin-bottom: 12px;
+  border-color: rgba(30, 215, 96, 0.2);
+  background: rgba(30, 215, 96, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+}
+/* 歌单页定位当前播放行高亮 */
+.mobile-shell .qqp-row.locate-flash {
+  animation: qqpLocateFlash 1.7s ease-out both;
+}
+@keyframes qqpLocateFlash {
+  0% { background: rgba(30, 215, 96, 0.26); box-shadow: 0 0 0 1px rgba(30, 215, 96, 0.4), 0 0 22px rgba(30, 215, 96, 0.2); }
+  55% { background: rgba(30, 215, 96, 0.16); box-shadow: 0 0 0 1px rgba(30, 215, 96, 0.18), 0 0 14px rgba(30, 215, 96, 0.1); }
+  100% { background: rgba(30, 215, 96, 0.075); box-shadow: 0 0 0 1px rgba(30, 215, 96, 0), 0 0 0 rgba(30, 215, 96, 0); }
+}
+
+/* 歌单歌曲行：收紧左侧编号/封面间距，封面与信息左移；爱心与更多靠右，避免与编号重叠 */
+.mobile-shell .qqp-row {
+  gap: 0;
+  padding: 9px 4px 9px 2px;
+}
+.mobile-shell .qqp-row > * + * { margin-left: 8px; }
+.mobile-shell .qqp-row > .qqp-index {
+  flex: 0 0 28px;
+  width: 28px;
+  margin-left: 0;
+  font-size: 12px;
+  letter-spacing: -0.2px;
+}
+.mobile-shell .qqp-row > .qqp-row-cover { margin-left: 8px; }
+.mobile-shell .qqp-row > .qqp-dur { margin-left: 8px; }
+.mobile-shell .qqp-row > .qqp-row-like {
+  width: 30px;
+  margin-left: 8px;
+}
+.mobile-shell .qqp-row > .qqp-row-more {
+  width: 26px;
+  margin-left: 2px;
+}

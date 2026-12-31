@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.View;
@@ -366,8 +367,48 @@ public class PulqueNativePlugin extends Plugin {
         return name;
     }
 
+    private boolean isAudioFileName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        return lower.endsWith(".mp3") || lower.endsWith(".flac") || lower.endsWith(".m4a") || lower.endsWith(".aac")
+                || lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.endsWith(".wav") || lower.endsWith(".ape");
+    }
+
+    /**
+     * 兼容旧版本下载目录：历史版本曾把歌曲保存到 Music/谱雀音乐、Music/栖音音乐。
+     * 统一选择当前真正存放歌曲的子目录（以最近一次下载的文件为准），避免下载与“打开目录”各指向不同文件夹。
+     */
+    private File resolveMusicDir() {
+        File root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+        File current = new File(root, MUSIC_SUBDIR);
+        String[] known = new String[]{ MUSIC_SUBDIR, "谱雀音乐", "栖音音乐" };
+        File best = null;
+        long bestTime = -1;
+        for (String name : known) {
+            File dir = new File(root, name);
+            if (!dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            int count = 0;
+            long latest = 0;
+            for (File f : files) {
+                if (f.isFile() && isAudioFileName(f.getName())) {
+                    count++;
+                    if (f.lastModified() > latest) latest = f.lastModified();
+                }
+            }
+            if (count > 0 && latest > bestTime) {
+                best = dir;
+                bestTime = latest;
+            }
+        }
+        if (best != null) return best;
+        if (!current.exists()) current.mkdirs();
+        return current;
+    }
+
     private String uniqueFileName(String fileName) {
-        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), MUSIC_SUBDIR);
+        File dir = resolveMusicDir();
         if (!dir.exists()) dir.mkdirs();
         File candidate = new File(dir, fileName);
         if (!candidate.exists()) return fileName;
@@ -397,7 +438,7 @@ public class PulqueNativePlugin extends Plugin {
             request.setTitle(fileName);
             request.setDescription("PQ音乐下载");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, MUSIC_SUBDIR + "/" + fileName);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, resolveMusicDir().getName() + "/" + fileName);
             request.setAllowedOverMetered(true);
             request.setAllowedOverRoaming(true);
             request.addRequestHeader("User-Agent", UA);
@@ -545,20 +586,15 @@ public class PulqueNativePlugin extends Plugin {
     @PluginMethod
     public void openFolder(PluginCall call) {
         try {
-            String path = call.getString("path", "Music/" + MUSIC_SUBDIR);
-            path = path.replaceAll("^/+", "").replaceAll("/+$", "");
-            if (path.startsWith("Music/")) {
-                // DocumentsUI external storage document URI
-                String docId = "primary:" + path;
-                Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode(docId));
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                intent.setDataAndType(uri, "vnd.android.document/directory");
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(intent);
-                call.resolve();
-                return;
-            }
-            call.reject("不支持的目录");
+            // 始终打开真实存放下载歌曲的目录（兼容旧版目录名），不直接信任前端传入的固定路径。
+            File target = resolveMusicDir();
+            String docId = Environment.DIRECTORY_MUSIC + "/" + target.getName();
+            Uri uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + docId);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
         } catch (Exception e) {
             call.reject("打开目录失败：" + e.getMessage());
         }
@@ -903,7 +939,8 @@ public class PulqueNativePlugin extends Plugin {
             }
             String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " > 3000";
             cursor = getContext().getContentResolver().query(collection, projection, selection, null, MediaStore.Audio.Media.DATE_ADDED + " DESC");
-            File coverDir = new File(getContext().getCacheDir(), "local-covers");
+            // 本地歌曲内嵌封面属于用户本地资源缓存，放 filesDir 而不是 cacheDir，避免被系统清理后反复走线上匹配。
+            File coverDir = new File(getContext().getFilesDir(), "local-covers");
             if (!coverDir.exists()) coverDir.mkdirs();
             int count = 0;
             if (cursor != null) {
@@ -938,7 +975,9 @@ public class PulqueNativePlugin extends Plugin {
                         if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
                     }
                     boolean hasSeparator = cleanTitle.contains(" - ") || cleanTitle.contains(" – ") || cleanTitle.contains(" — ");
-                    boolean downloadedAppFile = path.contains("/Music/PQ音乐/") || path.contains("\\Music\\PQ音乐\\");
+                    boolean downloadedAppFile = path.contains("/Music/PQ音乐/") || path.contains("\\Music\\PQ音乐\\")
+                            || path.contains("/Music/谱雀音乐/") || path.contains("\\Music\\谱雀音乐\\")
+                            || path.contains("/Music/栖音音乐/") || path.contains("\\Music\\栖音音乐\\");
                     boolean suspiciousMeta = looksGarbled(cleanTitle) || looksGarbled(artist) || looksGarbled(album);
                     // 内嵌标签优先：MediaStore 对部分 ID3/GBK 文件会缓存乱码，尤其是本应用下载后重新写入标签的文件。
                     if (unknownArtist || hasSeparator || cleanTitle.isEmpty() || downloadedAppFile || suspiciousMeta) {
@@ -1505,10 +1544,16 @@ public class PulqueNativePlugin extends Plugin {
             Response response = client.newCall(rb.build()).execute();
             String text = response.body() != null ? response.body().string() : "";
             int status = response.code();
+            String etag = response.header("ETag");
+            String lastModified = response.header("Last-Modified");
+            String contentLength = response.header("Content-Length");
             response.close();
             JSObject ret = new JSObject();
             ret.put("status", status);
             ret.put("text", text);
+            ret.put("etag", etag != null ? etag : "");
+            ret.put("lastModified", lastModified != null ? lastModified : "");
+            ret.put("contentLength", contentLength != null ? contentLength : "");
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());

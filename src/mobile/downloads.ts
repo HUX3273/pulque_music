@@ -532,9 +532,15 @@ export const mobileDownloads = {
   },
 
   async addMany(tracks: Track[], quality: DownloadQuality): Promise<number> {
+    await loadTasks()
     let count = 0
     for (const track of tracks) {
       try {
+        if (track.source === 'local') continue
+        const existing = tasks.find(
+          (t) => t.track.id === track.id && t.quality === quality && t.status !== 'error' && t.status !== 'paused'
+        )
+        if (existing) continue
         await this.add(track, quality)
         count++
       } catch {
@@ -609,7 +615,8 @@ export const mobileDownloads = {
     const task = tasks.find((t) => t.id === id)
     if (!task) return
     if (task.nativeId) await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
-    if (deleteFile) {
+    const shouldDelete = deleteFile || task.status !== 'completed'
+    if (shouldDelete) {
       await PulqueNative.deleteFile({ path: task.filePath, uri: task.localUri }).catch(() => undefined)
     }
     tasks = tasks.filter((t) => t.id !== id)

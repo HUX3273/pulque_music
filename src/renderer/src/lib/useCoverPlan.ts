@@ -10,7 +10,6 @@ import {
   subscribeCoverKey,
   type CoverPlan
 } from './coverCache'
-
 type CoverTrack = Pick<Track, 'source' | 'id' | 'name' | 'artist' | 'pic'>
 
 /**
@@ -40,32 +39,34 @@ export function useCoverPlan(
   const getSnapshot = useCallback(() => getCoverKeyVersion(cacheKey), [cacheKey])
   const cacheVersion = useSyncExternalStore(subscribe, getSnapshot, () => 0)
   const artistSig = Array.isArray(track?.artist) ? track.artist.join('\u0001') : ''
+  const eagerCache = options?.eagerCache === true
   const plan = useMemo(
     () => resolveCoverPlan(track, src, manualUrl),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [track?.source, track?.id, track?.name, artistSig, track?.pic, src, manualUrl, cacheKey, cacheVersion]
   )
+  const displayPlan = useMemo(() => {
+    if (eagerCache) return plan
+    // 列表页不为了显示一张尚未落盘的手动封面立刻在线拉取 1000px 大图：有本地缓存/音源封面时优先展示已有封面，
+    // 等用户真正打开播放页或对该歌曲进行操作时（eagerCache）再落盘并全局替换。
+    const uncachedManualRemote = (item: CoverPlan['items'][number]) =>
+      item.origin === 'manual' && !item.cached && /^https?:\/\//i.test(item.url)
+    const fallbackItems = plan.items.filter((item) => !uncachedManualRemote(item))
+    if (!fallbackItems.length || fallbackItems.length === plan.items.length) return plan
+    return { ...plan, items: fallbackItems }
+  }, [plan, eagerCache])
 
   useEffect(() => {
-    const allTasks = plan.tasks
-    if (!allTasks.length) return
-    // 列表中的普通封面只走展示链（优先已有本地缓存，否则在线加载并由 WebView HTTP 缓存复用），
-    // 不再在启动/渲染时为每一张列表封面额外发起一次原生下载，避免进首页就产生大量重复流量。
-    // 仅手动封面（用户主动设置）与播放器/通知栏等当前曲目封面需要主动落盘。
-    const eagerCache = options?.eagerCache === true
-    const tasks = allTasks.filter((task) => task.variant === 'manual' || eagerCache)
+    if (!eagerCache) return
+    const tasks = plan.tasks
     if (!tasks.length) return
+    // 只有播放器/歌词页/通知栏等当前实际访问的曲目（eagerCache）才主动落盘封面缓存；
+    // 首页/列表中的封面只走展示链（优先已有本地缓存，否则由 WebView HTTP 缓存复用），
+    // 避免冷启动批量下载高清封面消耗流量。
     let cancelled = false
     const run = () => {
       if (cancelled) return
       for (const task of tasks) runCoverCacheTask(task).catch(() => undefined)
-    }
-    // 用户手动换封面：立即缓存，保证离线可用；普通封面放到空闲帧，优先保证滑动/切页流畅。
-    if (tasks.some((task) => task.variant === 'manual')) {
-      run()
-      return () => {
-        cancelled = true
-      }
     }
     const w = window as any
     if (typeof w.requestIdleCallback === 'function' && typeof w.cancelIdleCallback === 'function') {
@@ -80,9 +81,9 @@ export function useCoverPlan(
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [plan, options?.eagerCache])
+  }, [plan, eagerCache])
 
-  return plan
+  return displayPlan
 }
 
 /** 单个最佳封面地址（优先本地/缓存），适合背景、桌面歌词、媒体通知等直接使用 URL 的场景。 */

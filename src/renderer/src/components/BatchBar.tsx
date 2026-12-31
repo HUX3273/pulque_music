@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, Minus, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isMobileApp } from '@/lib/platform'
 
 export interface BatchAction {
   key: string
@@ -33,7 +35,7 @@ export function BatchBar({
   actions,
   unit = '首'
 }: BatchBarProps) {
-  return (
+  const bar = (
     <div className="batch-bar" role="region" aria-label="批量操作">
       <div className="batch-bar-left">
         <button
@@ -76,4 +78,7 @@ export function BatchBar({
       </div>
     </div>
   )
+  if (!isMobileApp()) return bar
+  const host = document.querySelector('.mobile-shell') || document.body
+  return createPortal(bar, host)
 }

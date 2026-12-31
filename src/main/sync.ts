@@ -9,6 +9,7 @@ import type {
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
+  SyncRemoteMeta,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
@@ -421,6 +422,28 @@ export class SyncService {
       }
     }
     return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
+  }
+
+  async remoteMeta(): Promise<SyncRemoteMeta> {
+    const { config, auth } = this.requireCredentials()
+    const fileUrl = joinUrl(config.url, config.remotePath)
+    const res = await this.request(fileUrl, {
+      method: 'HEAD',
+      headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+    })
+    if (res.status === 404 || res.status === 409) return { exists: false }
+    if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
+    if (!res.ok) throw new Error(`读取云端文件信息失败（HTTP ${res.status}）`)
+    const etag = res.headers.get('etag') || ''
+    const lastModified = res.headers.get('last-modified') || ''
+    const size = Number(res.headers.get('content-length') || 0) || undefined
+    return {
+      exists: true,
+      etag: etag || undefined,
+      lastModified: lastModified || undefined,
+      size,
+      version: etag ? `${etag}|${size ?? ''}` : `${lastModified}|${size ?? ''}`
+    }
   }
 
   async pull(): Promise<SyncPullResult> {

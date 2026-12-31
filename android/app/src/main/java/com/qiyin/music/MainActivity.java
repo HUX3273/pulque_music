@@ -448,11 +448,11 @@ public class MainActivity extends BridgeActivity {
                     }
                     mainHandler.postDelayed(() -> {
                         if (token == snapshotToken) fadeOutCover();
-                    }, 110);
+                    }, 28);
                 });
             };
             vto.addOnDrawListener(holder[0]);
-            // 兜底：若设备较慢迟迟没有 onDraw 回调，最多 760ms 后也淡出，避免遮罩长时间停留
+            // 兜底：若设备较慢迟迟没有 onDraw 回调，最多 420ms 后也淡出，避免遮罩长时间停留
             mainHandler.postDelayed(() -> {
                 if (token != snapshotToken || fired[0]) return;
                 fired[0] = true;
@@ -461,7 +461,7 @@ public class MainActivity extends BridgeActivity {
                 } catch (Exception ignored) {
                 }
                 fadeOutCover();
-            }, 760);
+            }, 420);
         } catch (Exception ignored) {
             mainHandler.postDelayed(reveal, 200);
         }
@@ -483,7 +483,7 @@ public class MainActivity extends BridgeActivity {
             resumeCover.animate().cancel();
             resumeCover.animate()
                     .alpha(0f)
-                    .setDuration(140)
+                    .setDuration(110)
                     .setInterpolator(new DecelerateInterpolator())
                     .withEndAction(() -> {
                         if (resumeCover != null) {
@@ -523,14 +523,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 锁屏或切后台时 Chromium WebView 默认会降低页面优先级、暂停定时器甚至挂起 HTML5 音频，
-     * 导致“黑屏就断、亮屏续播”。这里保持 WebView 的页面时钟运行，真正阻止 CPU 休眠由
-     * PlaybackService 的 PARTIAL_WAKE_LOCK + WifiLock 负责。
+     * 后台保活只恢复 WebView 计时器；绝不再额外调用 webView.onResume()。
+     * Capacitor 每次回前台已经调用过 onResume，重复调用会造成 Chromium WebView 生命周期状态不平衡，
+     * 长时间运行后可能在 libwebviewchromium 内触发 native 空指针崩溃。
      */
     private void keepWebViewAlive() {
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().onResume();
                 getBridge().getWebView().resumeTimers();
             }
         } catch (Exception ignored) {
@@ -561,8 +560,8 @@ public class MainActivity extends BridgeActivity {
         // 正在退出应用时不要再把 WebView 拉回运行态，否则 HTML5 音频会在后台继续播放并自动切到下一首
         if (!isFinishing() && !isChangingConfigurations()) {
             keepWebViewAlive();
+            dispatchLifecycleToJs("pulque:native-background");
         }
-        dispatchLifecycleToJs("pulque:native-background");
     }
 
     @Override
@@ -589,13 +588,13 @@ public class MainActivity extends BridgeActivity {
                 awaitingForegroundReady = true;
                 final int waitToken = ++foregroundReadyToken;
                 // 正常由 JS 首帧提交后调用 onForegroundContentReady() 立即揭开；
-                // 兜底 2600ms 后才按首个 onDraw 淡出，绝不提前露出未完成重绘的 WebView。
+                // 兜底 900ms 后才按首个 onDraw 淡出，避免 JS 异常时遮罩长时间遮住画面。
                 mainHandler.postDelayed(() -> {
                     if (waitToken == foregroundReadyToken && awaitingForegroundReady) {
                         awaitingForegroundReady = false;
                         revealAfterFirstDraw();
                     }
-                }, 2600);
+                }, 900);
             }
         }
         dispatchLifecycleToJs("pulque:native-foreground");
@@ -624,13 +623,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (isFinishing()) {
-            try {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().onPause();
-                    getBridge().getWebView().pauseTimers();
-                }
-            } catch (Exception ignored) {
-            }
+            // 不再手动调用 webView.onPause()/pauseTimers()：Capacitor 的 bridge.onDestroy 会统一销毁 WebView，
+            // 退出阶段重复触发 Chromium 生命周期是 libwebviewchromium native 崩溃的高风险来源。
             PlaybackService.stopImmediately(this);
         }
         if (launchCover != null) {

@@ -648,6 +648,7 @@ export function installMobileShim(): void {
       saveConfig: (input: any) => mobileSync.saveConfig(input),
       test: (input?: any) => mobileSync.test(input),
       pull: () => mobileSync.pull(),
+      remoteMeta: () => mobileSync.remoteMeta(),
       push: (payload: any) => mobileSync.push(payload),
       setLastSync: (ts: number) => mobileSync.setLastSync(ts),
       logout: () => mobileSync.logout()

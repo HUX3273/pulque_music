@@ -35,7 +35,7 @@ export function MobileLibraryPage() {
   const recentPlaylists = useRecentPlaylists()
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
-  const [tab, setTab] = useState<'created' | 'collected' | 'recent'>('created')
+  const [tab, setTab] = useState<'created' | 'collected' | 'history'>('created')
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragTarget, setDragTarget] = useState<number | null>(null)
   const [dragOffset, setDragOffset] = useState(0)
@@ -513,90 +513,85 @@ export function MobileLibraryPage() {
 
   return (
     <div className="mobile-page qq-mine">
-      <div className="qq-profile-wrap qq-minecard-wrap">
-        <div className="qq-minecard">
-          <div className="qq-minecard-bg" aria-hidden="true" />
-          <div className="qq-minecard-dash" aria-hidden="true" />
-          <button
-            type="button"
-            className="qq-minecard-avatar"
-            onClick={openProfile}
-            aria-label="头像：点击进入个人资料"
-            title="个人资料"
-          >
-            {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
-          </button>
-          <div className="qq-minecard-head">
+      <div className="qq-profile-wrap qq-user-wrap">
+        <div className="qq-user-hero">
+          <div className="qq-user-hero-bg" aria-hidden="true" />
+          <div className="qq-user-hero-top">
             <button
               type="button"
-              className="qq-minecard-name"
+              className="qq-user-avatar"
               onClick={openProfile}
-              aria-label="查看个人资料"
+              aria-label="头像：点击进入个人资料"
+              title="个人资料"
             >
-              <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
+              {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
+              <span className={`qq-user-avatar-ring${status?.configured ? ' online' : ''}`} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              className="qq-minecard-today"
-              onClick={() => navigate({ name: 'history' })}
-              aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}
-            >
-              <em>{todayPlays}</em>
+            <div className="qq-user-identity">
+              <span className="qq-user-eyebrow">PQ MUSIC · 音乐档案</span>
+              <button
+                type="button"
+                className="qq-user-name"
+                onClick={openProfile}
+                aria-label="查看个人资料"
+              >
+                <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
+                <QqChevronRight size={15} />
+              </button>
+              <div className="qq-user-chips">
+                <button
+                  type="button"
+                  className={`qq-user-chip qq-user-cloud${status?.configured ? ' connected' : ''}`}
+                  onClick={openLogin}
+                  aria-label={status?.configured ? '云同步已开启，打开云同步中心' : '云端未登录，点击登录'}
+                >
+                  <QqCloud size={12} />
+                  <span>{status?.configured ? '云同步已开启' : '云端未登录'}</span>
+                </button>
+                {status?.configured && username && (
+                  <span className="qq-user-chip qq-user-account">{username}</span>
+                )}
+              </div>
+            </div>
+            <button type="button" className="qq-user-edit" onClick={openProfile} aria-label="编辑个人资料">
+              编辑
+            </button>
+          </div>
+
+          <div className="qq-user-stats">
+            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'playlists' })} aria-label={`${playlists.length} 个歌单，查看全部歌单`}>
+              <strong>{playlists.length}</strong>
+              <span>歌单</span>
+            </button>
+            <i className="qq-user-stat-divider" aria-hidden="true" />
+            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'liked' })} aria-label={`${favorites.length} 首收藏，查看我喜欢`}>
+              <strong>{favorites.length}</strong>
+              <span>收藏</span>
+            </button>
+            <i className="qq-user-stat-divider" aria-hidden="true" />
+            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'history' })} aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}>
+              <strong>{todayPlays}</strong>
               <span>今日收听</span>
             </button>
-          </div>
-          <div className="qq-minecard-badges">
-            <button
-              type="button"
-              className={`qq-minecard-status${status?.configured ? ' connected' : ''}`}
-              onClick={openLogin}
-              aria-label={status?.configured ? '云同步已开启，打开云同步中心' : '云端未登录，点击登录'}
-            >
-              <QqCloud size={13} />
-              <span>{status?.configured ? '云同步已开启' : '云端未登录'}</span>
-            </button>
-            <button
-              type="button"
-              className="qq-minecard-meta"
-              onClick={() => navigate({ name: 'playlists' })}
-              aria-label={`${playlists.length} 个歌单，查看全部歌单`}
-            >
-              <strong>{playlists.length}</strong> 歌单
-            </button>
-            <button
-              type="button"
-              className="qq-minecard-meta"
-              onClick={() => navigate({ name: 'liked' })}
-              aria-label={`${favorites.length} 首收藏，查看我喜欢`}
-            >
-              <strong>{favorites.length}</strong> 收藏
+            <i className="qq-user-stat-divider" aria-hidden="true" />
+            <button type="button" className="qq-user-stat qq-user-stat-streak" onClick={() => navigate({ name: 'history' })} aria-label={`连续听歌 ${listenStreak} 天，查看听歌记录`}>
+              <strong>{streakDigits}<em>天</em></strong>
+              <span>连续听歌</span>
             </button>
           </div>
+
           <button
             type="button"
-            className={`qq-minecard-sync${status?.configured ? ' connected' : ''}`}
+            className={`qq-user-sync${status?.configured ? ' connected' : ''}`}
             onClick={openLogin}
             aria-label="云同步中心：登录或管理账号"
           >
-            <span className="qq-minecard-sync-icon"><QqCloud size={17} /></span>
-            <span className="qq-minecard-sync-text">
+            <span className="qq-user-sync-icon"><QqCloud size={17} /></span>
+            <span className="qq-user-sync-text">
               <strong>云同步中心</strong>
               <em>{status?.configured ? `${username || 'PQ 云账号'} · ${lastSyncText}` : '登录账号，跨设备同步歌单与收藏'}</em>
             </span>
             <QqChevronRight size={16} />
-          </button>
-          <button
-            type="button"
-            className="qq-minecard-streak"
-            onClick={() => navigate({ name: 'history' })}
-            aria-label={`连续听歌 ${listenStreak} 天，查看听歌记录`}
-          >
-            <span className="qq-minecard-digits" aria-hidden="true">
-              {streakDigits.split('').map((d, i) => (
-                <em key={i}>{d}</em>
-              ))}
-            </span>
-            <span className="qq-minecard-streak-label">连续听歌</span>
           </button>
         </div>
       </div>
@@ -657,8 +652,8 @@ export function MobileLibraryPage() {
           <button type="button" className={`qq-pl-tab${tab === 'collected' ? ' active' : ''}`} onClick={() => setTab('collected')}>
             收藏歌单 0
           </button>
-          <button type="button" className={`qq-pl-tab${tab === 'recent' ? ' active' : ''}`} onClick={() => setTab('recent')}>
-            最近播放歌单 {recentPlaylistRows.length}
+          <button type="button" className={`qq-pl-tab${tab === 'history' ? ' active' : ''}`} onClick={() => setTab('history')}>
+            历史歌单 {recentPlaylistRows.length}
           </button>
           <div className="qq-pl-actions">
             <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><QqPlus size={22} /></button>
@@ -671,7 +666,7 @@ export function MobileLibraryPage() {
           autoHeight
           index={tab === 'created' ? 0 : tab === 'collected' ? 1 : 2}
           count={3}
-          onIndexChange={(i) => setTab(i === 0 ? 'created' : i === 1 ? 'collected' : 'recent')}
+          onIndexChange={(i) => setTab(i === 0 ? 'created' : i === 1 ? 'collected' : 'history')}
           ignoreSelector="input, textarea"
           className="qq-pl-pager"
         >
@@ -742,7 +737,7 @@ export function MobileLibraryPage() {
             <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
           </div>
         </div>
-        <div className="qq-pl-pane" role="tabpanel" aria-label="最近播放歌单">
+        <div className="qq-pl-pane" role="tabpanel" aria-label="历史歌单">
           <div className="qq-pl-list">
             {recentPlaylistRows.map((row) => (
               <div key={row.key} className="qq-pl-row" onClick={row.onClick}>

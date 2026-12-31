@@ -92,6 +92,12 @@ const LyricLineButton = memo(function LyricLineButton({
           ? tokens.map((token, index) => (
               <span key={index} className="lyric-token">
                 {token}
+                {/* 扫色使用双层文字 + 纯 transform 裁切显影：不重绘字形，避免渐变 background-clip 每帧重栅格化造成卡顿跳变 */}
+                <span className="lyric-token-fill" aria-hidden="true">
+                  <span className="lyric-token-fill-mask">
+                    <span className="lyric-token-fill-text">{token}</span>
+                  </span>
+                </span>
               </span>
             ))
           : line.text}
@@ -143,13 +149,15 @@ export function LyricsView({
       setStoreActiveIndex(-1)
       return
     }
-    const update = (timeMs: number) => {
-      const next = findActiveLine(parsed.lines, timeMs + timeOffsetMs)
+    const update = () => {
+      const state = usePlayerStore.getState()
+      const time = state.isPlaying ? getSmoothPlaybackTimeMs() : state.currentTime
+      const next = findActiveLine(parsed.lines, time + timeOffsetMs)
       setStoreActiveIndex((prev) => (prev === next ? prev : next))
     }
-    update(usePlayerStore.getState().currentTime)
+    update()
     return usePlayerStore.subscribe((state, prev) => {
-      if (state.currentTime !== prev.currentTime) update(state.currentTime)
+      if (state.currentTime !== prev.currentTime || state.isPlaying !== prev.isPlaying) update()
     })
   }, [followStoreTime, parsed, timeOffsetMs])
 
@@ -353,6 +361,11 @@ export function LyricsView({
 
     const tick = () => {
       if (!activeLineEl) return
+      // 切到后台时暂停扫色写入；回前台后由单调时钟平滑追平，避免后台空转抢占恢复首帧
+      if (document.documentElement.classList.contains('app-background')) {
+        raf = window.requestAnimationFrame(tick)
+        return
+      }
       // 横滑切换三页及落页吸附期间暂停扫色写入，把主线程/合成器让给切页手势
       if (fullPlayerEl?.classList.contains('dragging') || fullPlayerEl?.classList.contains('settling')) {
         raf = window.requestAnimationFrame(tick)
@@ -373,6 +386,13 @@ export function LyricsView({
       if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
       lastRatio = ratio
       paint(activeLineEl, ratio)
+      // 跟随 store 模式下用同一平滑时钟判定换行：不再等 4Hz timeupdate，换行瞬间也不会因为晚到而“跳一截”
+      if (followStoreTime) {
+        const nextIndex = findActiveLine(lines, nowMs)
+        if (nextIndex !== activeIndex) {
+          setStoreActiveIndex((prev) => (prev === nextIndex ? prev : nextIndex))
+        }
+      }
       raf = window.requestAnimationFrame(tick)
     }
 
@@ -395,7 +415,7 @@ export function LyricsView({
         lastLine.style.removeProperty('--lyric-progress-px')
       }
     }
-  }, [active, parsed, activeIndex, timeOffsetMs, fontSize])
+  }, [active, parsed, activeIndex, timeOffsetMs, fontSize, followStoreTime])
 
   useEffect(() => cancelAutoScroll, [cancelAutoScroll])
 

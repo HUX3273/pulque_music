@@ -620,14 +620,16 @@ export function resolveCoverPlan(
   let staleManual = ''
   if (manual) {
     const cachedManual = entry?.manual
-    if (cachedManual?.localUrl && cachedManual.sourceUrl === manual) {
-      push(cachedManual.localUrl, 'manual', true)
+    const manualFresh = Boolean(cachedManual?.localUrl && cachedManual.sourceUrl === manual)
+    if (manualFresh) {
+      push(cachedManual!.localUrl, 'manual', true)
     } else if (cachedManual?.localUrl) {
       staleManual = cachedManual.localUrl
     }
     if (!isLocalCoverUrl(manual) || manual.startsWith('data:image/')) {
       push(manual, 'manual', isLocalCoverUrl(manual))
-      if (key) addTask('manual', key, manual)
+      // 本地已缓存同一张手动封面时不再重复排队下载；未命中缓存的任务由 useCoverPlan 按需触发。
+      if (key && !manualFresh) addTask('manual', key, manual)
     } else {
       push(manual, 'manual', true)
     }
@@ -724,16 +726,23 @@ export async function setManualCover(
   await ensureManualCoverCached(key, nextUrl)
 }
 
-/** 云端覆盖同步后对齐本地封面缓存：删除被替换/取消的旧手动缓存，补缓存新的手动封面。 */
+/**
+ * 云端覆盖同步后对齐本地封面缓存：只清理被替换/取消的旧手动缓存文件。
+ * 新的手动封面不在这里集中下载——等到用户实际打开播放页/歌词页（当前曲目封面）时再按需落盘，
+ * 避免每次冷启动同步云端数据后立刻批量下载十几张高清手动封面消耗流量。
+ */
 export function reconcileCoverOverrides(overrides: Record<string, { url?: string } | undefined> | null | undefined): void {
   loadIndex()
   const map = overrides || {}
   let changed = false
   const changedKeys: string[] = []
-  const ensureQueue: { key: string; url: string }[] = []
+  const overrideUrlForCacheKey = (cacheKey: string): string => {
+    const identity = cacheKey.startsWith('song:') ? cacheKey.slice(5) : cacheKey.replace(/^[^:]+:/, '')
+    return normalizeUrl(map[identity]?.url || map[cacheKey]?.url)
+  }
   for (const key of Object.keys(index)) {
     const entry = index[key]
-    const wanted = normalizeUrl(map[key]?.url)
+    const wanted = overrideUrlForCacheKey(key)
     const prev = entry?.manual
     if (prev && prev.sourceUrl !== wanted) {
       deleteAssetFile(prev)
@@ -742,29 +751,8 @@ export function reconcileCoverOverrides(overrides: Record<string, { url?: string
       changed = true
       changedKeys.push(key)
     }
-    if (wanted) ensureQueue.push({ key, url: wanted })
-  }
-  for (const [key, override] of Object.entries(map)) {
-    const wanted = normalizeUrl(override?.url)
-    if (!wanted) continue
-    if (!index[key]) {
-      // 远端新增的 coverOverride：延迟到 resolve/ensure 时缓存，避免启动时集中下载过多
-      continue
-    }
-    ensureQueue.push({ key, url: wanted })
   }
   if (changed) persist(false, changedKeys)
-  const seen = new Set<string>()
-  for (const item of ensureQueue) {
-    const id = `${item.key}|${item.url}`
-    if (seen.has(id)) continue
-    seen.add(id)
-    // 只补缓存已有 manual 索引但缺本地文件的情况；真正新增封面由 Cover 展示时触发
-    const entry = index[item.key]
-    if (entry?.manual && entry.manual.sourceUrl === item.url && !entry.manual.localUrl) {
-      ensureManualCoverCached(item.key, item.url).catch(() => undefined)
-    }
-  }
 }
 
 /** 清除全部封面缓存文件并重置索引；手动封面 URL 设置保留，后续展示时按需重新缓存。 */

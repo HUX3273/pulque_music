@@ -25,6 +25,10 @@ function scheduleAfterPaint(task: () => void): void {
   }
 }
 
+// 歌词缓存恢复尽早启动（不阻塞首屏渲染），确保用户点开播放页/桌面歌词之前持久化歌词已就绪，
+// 不会因为首帧后才读缓存而误判未命中并重新联网拉取。
+void hydrateLyricsCache().catch(() => undefined)
+
 const container = document.getElementById('root')
 if (container) {
   createRoot(container).render(
@@ -49,7 +53,6 @@ if (container) {
     }
 
     scheduleAfterPaint(() => {
-      hydrateLyricsCache().catch(() => undefined)
       ;(window.pulque.api as any).hydrateCache?.().catch(() => undefined)
       useDownloadsStore
         .getState()

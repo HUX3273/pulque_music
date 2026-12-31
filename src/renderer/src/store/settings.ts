@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lyricsFontSize: 21,
   lyricsAutoScroll: true,
   lyricColor: '#ffffff',
-  playerBgEffect: 'aurora',
+  playerBgEffect: 'off',
   audioEffect: 'off',
   enabledSources: { netease: true, joox: true, flac: true, musicfree: true },
   musicFreeUrl: 'https://moro.cn.mt/plugins/index.json',
@@ -63,7 +63,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: { ...DEFAULT_SETTINGS },
   hydrated: false,
   hydrate: (s) => {
-    set({ settings: { ...DEFAULT_SETTINGS, ...(s || {}) }, hydrated: true })
+    // 背景动效候选暂时下线：旧版本本地配置或云端同步值一律归一为无特效
+    set({ settings: { ...DEFAULT_SETTINGS, ...(s || {}), playerBgEffect: 'off' }, hydrated: true })
   },
   update: (patch) => {
     const next = { ...get().settings, ...patch }
@@ -76,7 +77,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
   applyRemote: (patch) => {
-    const next = { ...get().settings, ...patch }
+    const next = { ...get().settings, ...patch, playerBgEffect: 'off' }
     set({ settings: next })
     persist(next)
   },

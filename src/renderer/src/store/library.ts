@@ -502,10 +502,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const merged = repairSwappedLocalTrackOrientations(tracks.map(normalizeLocalTrackMeta)).map((t) => {
       const old = (t.filePath && prevByFile.get(t.filePath)) || prevByMeta.get(localSyncId(t))
       if (!old) return t
+      // 重新扫描本地库时保留已验证的线上匹配身份/补全后的元数据，避免每次扫描都丢掉匹配结果再重新搜索。
       return {
         ...t,
+        ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
         pic: t.pic || old.pic || old.online?.pic || null,
-        online: t.online || old.online
+        online: t.online || old.online,
+        metaVerified: t.metaVerified || old.metaVerified
       }
     })
     const state = get()

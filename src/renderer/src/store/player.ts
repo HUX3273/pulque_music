@@ -19,6 +19,7 @@ let lastTimeUpdatePerf = 0
 /** 同一播放/seek 修订内平滑时间必须单调不回退，避免 timeupdate 校准抖动造成歌词扫色左右卡闪 */
 let smoothRevision = -1
 let smoothMonotonicMs = 0
+let smoothFramePerf = 0
 /** 手动拖动/点击歌词跳转后的保护窗口，过滤 seek 过程中排队到达的旧 timeupdate，避免进度与歌词扫色回跳 */
 let pendingSeekGuard: { targetMs: number; at: number; expiresAt: number } | null = null
 /** 跳转修订号：桌面歌词行内仅当该值变化才允许进度回退（用于区分用户 seek 与跨桥节拍抖动） */
@@ -1179,26 +1180,42 @@ audioEngine.onDuration = (seconds) => {
  */
 export function getSmoothPlaybackTimeMs(): number {
   const s = usePlayerStore.getState()
+  const nowPerf = performance.now()
   if (!s.isPlaying) {
     smoothRevision = playbackSeekRevision
     smoothMonotonicMs = s.currentTime
+    smoothFramePerf = nowPerf
     return s.currentTime
   }
   const elapsed = lastTimeUpdatePerf > 0
-    ? Math.min(2000, Math.max(0, performance.now() - lastTimeUpdatePerf))
+    ? Math.min(2000, Math.max(0, nowPerf - lastTimeUpdatePerf))
     : 0
   const max = s.duration > 0 ? Math.max(0, s.duration - 40) : Number.POSITIVE_INFINITY
-  let value = Math.min(max, s.currentTime + elapsed)
+  const predicted = Math.min(max, s.currentTime + elapsed)
   if (smoothRevision !== playbackSeekRevision) {
     smoothRevision = playbackSeekRevision
-    smoothMonotonicMs = value
-  } else if (value < smoothMonotonicMs) {
-    // 新的 timeupdate 采样可能比上一帧外推值略晚一点；同一播放段内保持单调，避免扫色回退
-    value = Math.min(max, smoothMonotonicMs)
-  } else {
-    smoothMonotonicMs = value
+    smoothMonotonicMs = predicted
+    smoothFramePerf = nowPerf
+    return smoothMonotonicMs
   }
-  return value
+  const dt = smoothFramePerf > 0 ? Math.max(0, Math.min(120, nowPerf - smoothFramePerf)) : 0
+  if (dt < 0.5) return smoothMonotonicMs
+  smoothFramePerf = nowPerf
+  let next = smoothMonotonicMs + dt
+  const error = predicted - next
+  if (Math.abs(error) > 900) {
+    // 后台返回/长时间节流后直接贴合真实播放位置
+    next = predicted
+  } else if (error > 0) {
+    // 音频采样偶尔领先：以最多约 1.35 倍速率平滑追赶，避免歌词扫色一帧跳出去
+    next += Math.min(error, Math.min(14, dt * 0.35 + 0.4))
+  } else if (error < 0) {
+    // 音频 timeupdate 采样略落后于外推：轻踩刹车等待真实播放位置追上，绝不回退或卡死
+    next = smoothMonotonicMs + dt * 0.58
+  }
+  next = Math.max(smoothMonotonicMs, Math.min(max, next))
+  smoothMonotonicMs = next
+  return next
 }
 
 /** 跳转修订号（seek / 切歌 / stop 时递增），供桌面歌词判定同一行内是否发生真实跳转 */

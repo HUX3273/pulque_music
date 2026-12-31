@@ -257,40 +257,6 @@ function MobileSongDetailPageInner({
   if (!highlightFacts.length && durationText) highlightFacts.push(`时长 ${durationText}`)
   if (!highlightFacts.length && sourceLabel) highlightFacts.push(sourceLabel)
 
-  const headline = publishYear && track.album
-    ? `《${track.name}》收录于${publishYear}年专辑《${track.album}》`
-    : track.album
-      ? `《${track.name}》收录于专辑《${track.album}》`
-      : publishText
-        ? `《${track.name}》发行于${publishText}`
-        : genreTag
-          ? `《${track.name}》· ${genreTag}`
-          : `关于《${track.name}》`
-
-  const sublineParts: string[] = []
-  if (mainArtist) sublineParts.push(`${artistLabel}演唱`)
-  if (durationText) sublineParts.push(`全长 ${durationText}`)
-  if (sourceLabel && !isLocal) sublineParts.push(sourceLabel)
-  const subline = sublineParts.join(' · ') || `${artistLabel} · 歌曲信息`
-
-  const sentenceA = `${artistLabel}演唱的《${track.name}》${track.album ? `收录于专辑《${track.album}》` : ''}${
-    publishText ? `，${publishText}发行` : ''
-  }${genreTag ? `，带有${genreTag}风格标签` : ''}${durationText ? `，全曲时长 ${durationText}` : ''}。`
-  const statParts: string[] = []
-  if (listenCount > 0) statParts.push(`${formatCount(listenCount)} 人正在收听`)
-  if (favoriteCount > 0) statParts.push(`${formatCount(favoriteCount)} 次收藏`)
-  const sentenceB = statParts.length
-    ? `${statParts.join('，')}。`
-    : isLocal
-      ? '当前为本地音乐，暂无线上收听与收藏数据。'
-      : '当前暂无更多线上收听数据。'
-  const sentenceC = similar.length
-    ? `下方整理了${artistLabel}的其他热门作品，以及喜欢这首歌的人常听的歌单。`
-    : playlists.length
-      ? '下方收录了与这首歌相关的歌单，可以继续探索。'
-      : '暂无更多关联推荐，可展开「歌曲详情」查看完整发行信息。'
-  const paragraph = `${sentenceA}${sentenceB}${sentenceC}`
-
   const playSimilar = (list: Track[], start = 0) => {
     if (!list.length) return
     playTrack(list[start], list).catch(() => toast.error('播放失败，请重试'))
@@ -384,21 +350,6 @@ function MobileSongDetailPageInner({
           </span>
         )}
       </div>
-
-      <section className="mobile-detail-ai">
-        <div className="mobile-detail-ai-head">
-          <h2>{headline}</h2>
-          <span className="mobile-detail-ai-brand">
-            <i aria-hidden="true">♪</i>
-            歌曲解读
-          </span>
-        </div>
-        <h3>{subline}</h3>
-        <p>
-          <span className="mobile-detail-ai-note" aria-hidden="true">♫</span>
-          {paragraph}
-        </p>
-      </section>
 
       <section className="mobile-detail-similar">
         <div className="mobile-detail-section-head">

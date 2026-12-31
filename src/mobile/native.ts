@@ -70,7 +70,7 @@ export interface PulqueNativePlugin {
     method: string
     headers?: Record<string, string>
     body?: string
-  }): Promise<{ status: number; text: string }>
+  }): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: string }>
 }
 
 export const PulqueNative = registerPlugin<PulqueNativePlugin>('PulqueNative')

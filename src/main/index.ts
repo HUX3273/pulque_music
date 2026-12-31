@@ -861,6 +861,7 @@ function registerIpc(): void {
   ipcMain.handle('sync:saveConfig', (_event, input: any) => syncService.saveConfig(input))
   ipcMain.handle('sync:test', (_event, input: any) => syncService.test(input))
   ipcMain.handle('sync:pull', () => syncService.pull())
+  ipcMain.handle('sync:remoteMeta', () => syncService.remoteMeta())
   ipcMain.handle('sync:push', (_event, payload: any) => syncService.push(payload))
   ipcMain.handle('sync:setLastSync', (_event, ts: number) => {
     syncService.setLastSync(Number(ts) || Date.now())

@@ -24,22 +24,75 @@ import { MobileSquarePage } from './MobileSquarePage'
 
 let mobileHomeCache: HomeData | null = null
 let mobileHomeCacheAt = 0
+const HOME_CACHE_KEY = 'qiyin_home_cache'
+const HOME_DAILY_REFRESH_KEY = 'qiyin_home_daily_refresh_day'
+const HOME_TRACKS_CACHE_KEY = 'qiyin_home_tracks_cache_v2'
 
+/** 首页骨架与首屏推荐曲目都做本地持久缓存：同一天内冷启动直接离线首帧；跨天只自动刷新一次。 */
 function readHomeCache(): HomeData | null {
   if (mobileHomeCache) return mobileHomeCache
   try {
-    const raw = localStorage.getItem('qiyin_home_cache')
+    const raw = localStorage.getItem(HOME_CACHE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as { at?: number; data?: HomeData }
-    if (parsed?.data && parsed.at && Date.now() - parsed.at < 30 * 60_000) {
+    if (parsed?.data && Array.isArray(parsed.data.recommended) && parsed.data.recommended.length) {
       mobileHomeCache = parsed.data
-      mobileHomeCacheAt = parsed.at
+      mobileHomeCacheAt = Number(parsed.at || parsed.data.fetchedAt || 0)
       return parsed.data
     }
   } catch {
     // ignore
   }
   return null
+}
+
+function dayKeyOf(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** 每天最多自动刷新一次首页：当天已刷新过（或缓存就是当天拉的）就直接用本地缓存。 */
+function claimDailyHomeRefresh(): boolean {
+  const today = todayKey()
+  if (dayKeyOf(mobileHomeCacheAt) === today) return false
+  try {
+    if (localStorage.getItem(HOME_DAILY_REFRESH_KEY) === today) return false
+    localStorage.setItem(HOME_DAILY_REFRESH_KEY, today)
+  } catch {
+    // localStorage 不可用时仍允许本次自动刷新
+  }
+  return true
+}
+
+function readHomeTracksCache(): Record<string, Track[]> {
+  try {
+    const raw = localStorage.getItem(HOME_TRACKS_CACHE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as { map?: Record<string, Track[]> }
+    const out: Record<string, Track[]> = {}
+    for (const [id, list] of Object.entries(parsed?.map || {})) {
+      if (Array.isArray(list) && list.length) out[id] = list
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function persistHomeTracksCache(map: Record<string, Track[]>, data: HomeData | null): void {
+  try {
+    // 只缓存首页首屏混合推荐真正会用到的前 3 个推荐歌单，避免本地缓存无限膨胀。
+    const keepIds = (data?.recommended || []).slice(0, 3).map((p) => p.id)
+    const slim: Record<string, Track[]> = {}
+    for (const id of keepIds) {
+      if (map[id]?.length) slim[id] = map[id]
+    }
+    localStorage.setItem(HOME_TRACKS_CACHE_KEY, JSON.stringify({ at: Date.now(), map: slim }))
+  } catch {
+    // ignore quota errors
+  }
 }
 
 const HOME_TABS = ['推荐', '刷歌', '乐馆'] as const
@@ -82,8 +135,12 @@ export function MobileHomePage() {
   })
   const mountedRef = useRef<Set<number>>(new Set(mountedPages))
   const [hidePrograms, setHidePrograms] = useState(false)
-  const [tracksByPl, setTracksByPl] = useState<Record<string, Track[]>>({})
-  const fetchedRef = useRef<Set<string>>(new Set())
+  const initialTracksRef = useRef<Record<string, Track[]> | null>(null)
+  if (initialTracksRef.current === null) initialTracksRef.current = readHomeTracksCache()
+  const [tracksByPl, setTracksByPl] = useState<Record<string, Track[]>>(initialTracksRef.current)
+  const fetchedRef = useRef<Set<string>>(new Set(Object.keys(initialTracksRef.current)))
+  const dataRef = useRef<HomeData | null>(initialDataRef.current)
+  dataRef.current = data
   const navigate = useAppStore((s) => s.navigate)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
@@ -92,10 +149,11 @@ export function MobileHomePage() {
   const history = useLibraryStore((s) => s.history)
   const [swipeLoading, setSwipeLoading] = useState(false)
 
-  const load = async (force = false) => {
+  const load = async (force = false, silent = false) => {
     if (!force && mobileHomeCache) return
-    if (force) setRefreshing(true)
-    else setLoading(!mobileHomeCache)
+    if (force) {
+      if (!silent) setRefreshing(true)
+    } else setLoading(!mobileHomeCache)
     try {
       const d = await window.pulque.api.home(force)
       mobileHomeCache = d
@@ -103,16 +161,22 @@ export function MobileHomePage() {
       if (force) {
         // 下拉刷新 / 换一批：清空歌单曲目抓取标记并换一组混合种子，确保推荐内容真的换新
         fetchedRef.current.clear()
+        setTracksByPl((prev) => {
+          const keep = new Set(d.recommended.slice(0, 3).map((p: OnlinePlaylist) => p.id))
+          const next = Object.fromEntries(Object.entries(prev).filter(([id]) => keep.has(id)))
+          persistHomeTracksCache(next, d)
+          return next
+        })
         setRefreshNonce((n) => n + 1)
       }
       try {
-        localStorage.setItem('qiyin_home_cache', JSON.stringify({ at: Date.now(), data: d }))
+        localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), data: d }))
       } catch {
         // ignore
       }
       setData(d)
     } catch (err) {
-      toast.error('首页加载失败', safeError(err))
+      if (!silent) toast.error('首页加载失败', safeError(err))
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -120,12 +184,12 @@ export function MobileHomePage() {
   }
 
   useEffect(() => {
-    // 返回首页时若缓存还新鲜则不再强制重拉（避免每次切回首页都闪刷新/换内容造成卡顿）；
-    // 下拉刷新与“换一批”仍会显式 force 刷新。
-    if (initialDataRef.current && Date.now() - mobileHomeCacheAt > 3 * 60_000) {
-      load(true).catch(() => undefined)
-    } else if (!initialDataRef.current) {
+    // 冷启动先用本地首页快照直出；首次无缓存才请求一次。
+    // 有缓存时每天最多自动刷新一次（当天已拉取或已尝试过则完全离线），其余刷新仅由下拉刷新/换一批显式触发。
+    if (!initialDataRef.current) {
       load().catch(() => undefined)
+    } else if (claimDailyHomeRefresh()) {
+      load(true, true).catch(() => undefined)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -136,12 +200,11 @@ export function MobileHomePage() {
   const recommended = data?.recommended || []
   const charts = data?.charts || []
 
+  // 只预取首屏混合推荐真正用到的前 3 个推荐歌单（且已有持久曲目缓存时完全不请求）；
+  // 每日推荐/心情/榜单等歌单曲目全部推迟到用户实际点击播放或刷新时才按需拉取。
   useEffect(() => {
     if (!data) return
-    const ids = [
-      ...data.recommended.slice(0, 6).map((p) => p.id),
-      ...data.charts.slice(0, 3).map((p) => p.id)
-    ]
+    const ids = data.recommended.slice(0, 3).map((p) => p.id)
     let cancelled = false
     for (const id of ids) {
       if (fetchedRef.current.has(id)) continue
@@ -150,9 +213,16 @@ export function MobileHomePage() {
         .playlist(id)
         .then((full) => {
           if (cancelled) return
-          setTracksByPl((prev) => ({ ...prev, [id]: full.tracks || [] }))
+          const list = full.tracks || []
+          setTracksByPl((prev) => {
+            const next = { ...prev, [id]: list }
+            persistHomeTracksCache(next, dataRef.current)
+            return next
+          })
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (!cancelled) fetchedRef.current.delete(id)
+        })
     }
     return () => {
       cancelled = true

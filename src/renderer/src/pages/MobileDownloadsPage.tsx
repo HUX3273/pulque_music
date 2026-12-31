@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Check, Trash2 } from 'lucide-react'
 import type { DownloadTask, Track } from '@shared/types'
 import { qualityShort } from '@shared/quality'
 import { useAppStore } from '@/store/app'
@@ -10,6 +11,7 @@ import { toast } from '@/store/toast'
 import { openDownloadTaskMenu } from '@/lib/menus'
 import { formatBytes, formatDateTime, formatEta, formatSpeed, safeError } from '@/lib/utils'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { BatchBar } from '@/components/BatchBar'
 import { Cover } from '@/components/Cover'
 import {
   QqCheckList,
@@ -56,6 +58,8 @@ export function MobileDownloadsPage() {
   const playTrack = usePlayerStore((s) => s.playTrack)
   const [showCompleted, setShowCompleted] = useState(true)
   const [starting, setStarting] = useState(false)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
 
   const activeCount = activeDownloadCount(tasks)
   const pausedTasks = tasks.filter((t) => t.status === 'paused' || t.status === 'error')
@@ -71,6 +75,64 @@ export function MobileDownloadsPage() {
       return d !== 0 ? d : (b.createdAt || 0) - (a.createdAt || 0)
     })
   }, [tasks, showCompleted])
+
+  const selectedTasks = visible.filter((t) => selected.has(t.id))
+  const selectedResumable = selectedTasks.filter((t) => t.status === 'paused' || t.status === 'error')
+  const selectedActive = selectedTasks.filter((t) => ['queued', 'resolving', 'downloading', 'processing'].includes(t.status))
+  const allSelected = visible.length > 0 && visible.every((t) => selected.has(t.id))
+  const someSelected = selectedTasks.length > 0
+
+  const exitSelection = () => {
+    setSelectionMode(false)
+    setSelected(new Set())
+  }
+
+  const toggleSelectTask = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleSelectAll = () => {
+    if (allSelected) setSelected(new Set())
+    else setSelected(new Set(visible.map((t) => t.id)))
+  }
+
+  const batchResume = async () => {
+    if (!selectedResumable.length) return
+    for (const task of selectedResumable) {
+      await useDownloadsStore.getState().resume(task.id).catch(() => undefined)
+    }
+    toast.success(`已继续 ${selectedResumable.length} 个下载任务`)
+    exitSelection()
+  }
+
+  const batchPause = async () => {
+    if (!selectedActive.length) return
+    for (const task of selectedActive) {
+      await useDownloadsStore.getState().pause(task.id).catch(() => undefined)
+    }
+    toast.success(`已暂停 ${selectedActive.length} 个下载任务`)
+    exitSelection()
+  }
+
+  const batchRemove = async () => {
+    if (!selectedTasks.length) return
+    const completedCountInBatch = selectedTasks.filter((t) => t.status === 'completed').length
+    const incompleteCount = selectedTasks.length - completedCountInBatch
+    for (const task of selectedTasks) {
+      await useDownloadsStore.getState().remove(task.id, false).catch(() => undefined)
+    }
+    const parts = [
+      incompleteCount ? `删除 ${incompleteCount} 个未完成任务` : '',
+      completedCountInBatch ? `移除 ${completedCountInBatch} 条完成记录（本地文件已保留）` : ''
+    ].filter(Boolean)
+    toast.success('已批量处理', parts.join('，'))
+    exitSelection()
+  }
 
   const playLocalTask = (task: DownloadTask) => {
     if (!task.filePath) return
@@ -206,9 +268,13 @@ export function MobileDownloadsPage() {
           <QqChevronLeft size={28} />
         </button>
         <div className="qq-ref-title-center">正在下载</div>
-        <button type="button" className="qq-ref-more" onClick={openHeaderMenu} aria-label="下载管理">
-          <QqMore size={26} />
-        </button>
+        {selectionMode ? (
+          <button type="button" className="qq-dl-sel-done" onClick={exitSelection}>完成</button>
+        ) : (
+          <button type="button" className="qq-ref-more" onClick={openHeaderMenu} aria-label="下载管理">
+            <QqMore size={26} />
+          </button>
+        )}
       </header>
 
       <div className="qq-play-toolbar qq-dl-toolbar">
@@ -234,6 +300,19 @@ export function MobileDownloadsPage() {
           >
             {showCompleted ? '隐藏已完成' : '显示已完成'}
           </button>
+          {tasks.length > 0 && (
+            <button
+              type="button"
+              className={`qq-dl-filter qq-dl-batch-toggle${selectionMode ? ' active' : ''}`}
+              onClick={() => {
+                if (selectionMode) exitSelection()
+                else setSelectionMode(true)
+              }}
+              aria-label="批量管理下载任务"
+            >
+              {selectionMode ? '退出批量' : '批量管理'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -251,12 +330,29 @@ export function MobileDownloadsPage() {
             const hq = (task.actualBr || task.quality || 0) >= 320 || task.track.lossless
             const isActive = task.status === 'downloading' || task.status === 'resolving' || task.status === 'queued' || task.status === 'processing'
             const pct = Math.max(0, Math.min(100, Math.round(task.progress || 0)))
+            const checked = selected.has(task.id)
             return (
               <div
                 key={task.id}
-                className={`qq-dl-row${task.status === 'completed' ? ' completed' : ''}${task.status === 'error' ? ' error' : ''}`}
-                onClick={() => openTask(task)}
+                className={`qq-dl-row${task.status === 'completed' ? ' completed' : ''}${task.status === 'error' ? ' error' : ''}${checked ? ' selected' : ''}`}
+                onClick={() => {
+                  if (selectionMode) toggleSelectTask(task.id)
+                  else openTask(task)
+                }}
               >
+                {selectionMode && (
+                  <button
+                    type="button"
+                    className={`qqp-check qq-dl-check${checked ? ' checked' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleSelectTask(task.id)
+                    }}
+                    aria-label={checked ? '取消选择' : '选择任务'}
+                  >
+                    {checked ? <Check size={14} strokeWidth={3} /> : null}
+                  </button>
+                )}
                 <div className="qq-dl-cover">
                   <Cover src={task.track.pic} seed={task.track.name} track={task.track} />
                   <span className={`qq-dl-cover-badge ${task.status}`}>
@@ -281,13 +377,50 @@ export function MobileDownloadsPage() {
                     </div>
                   )}
                 </div>
-                <button type="button" className="qq-dl-more" onClick={(e) => openTaskMenu(e, task)} aria-label="更多操作">
-                  <QqMore size={22} />
-                </button>
+                {!selectionMode && (
+                  <button type="button" className="qq-dl-more" onClick={(e) => openTaskMenu(e, task)} aria-label="更多操作">
+                    <QqMore size={22} />
+                  </button>
+                )}
               </div>
             )
           })}
         </div>
+      )}
+      {selectionMode && (
+        <BatchBar
+          count={selectedTasks.length}
+          total={visible.length}
+          allSelected={allSelected}
+          someSelected={someSelected}
+          onToggleAll={toggleSelectAll}
+          onExit={exitSelection}
+          unit="个"
+          actions={[
+            {
+              key: 'resume',
+              label: '继续',
+              icon: <QqPlay size={15} />,
+              disabled: selectedResumable.length === 0,
+              onClick: () => batchResume().catch(() => undefined)
+            },
+            {
+              key: 'pause',
+              label: '暂停',
+              icon: <QqPause size={15} />,
+              disabled: selectedActive.length === 0,
+              onClick: () => batchPause().catch(() => undefined)
+            },
+            {
+              key: 'remove',
+              label: '删除任务',
+              icon: <Trash2 size={15} />,
+              danger: true,
+              disabled: selectedTasks.length === 0,
+              onClick: () => batchRemove().catch(() => undefined)
+            }
+          ]}
+        />
       )}
     </div>
   )

@@ -98,8 +98,23 @@ function canonicalTombstones(t: Partial<SyncTombstones> | undefined): SyncTombst
   }
 }
 
+// 53-bit 同步指纹：只需要稳定的短摘要做“本地/云端是否一致”判断，
+// 绝不能把整份 1.9MB 同步正文塞进 localStorage checkpoints。
+function cyrb53(input: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
 function fingerprint(payload: SyncPayload): string {
-  return JSON.stringify({
+  const canonical = JSON.stringify({
     settingsUpdatedAt: payload.settingsUpdatedAt,
     data: {
       favorites: payload.data.favorites,
@@ -122,6 +137,7 @@ function fingerprint(payload: SyncPayload): string {
     },
     tombstones: canonicalTombstones(payload.tombstones)
   })
+  return cyrb53(canonical)
 }
 
 function buildLocalPayload(status: SyncStatus | null): SyncPayload {
@@ -515,8 +531,89 @@ function clearLocalCloudData(): void {
 }
 
 let lastSyncedHash: string | null = null
+let lastRemoteVersion = ''
+let lastPullAt = 0
+let checkpointScope = ''
 let autoTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+const CHECKPOINT_KEY = 'qiyin_sync_checkpoint_v1'
+// 冷启动后给本地库/设置恢复留出稳定时间：期间不排自动同步，也不做正文拉取
+const AUTO_SYNC_BOOT_DELAY_MS = 45_000
+const SYNC_MODULE_BOOT_AT = Date.now()
+// 其他设备持续改云端时，自动同步最少间隔多久才做一次完整正文拉取
+const AUTO_PULL_COOLDOWN_MS = 5 * 60_000
+
+interface SyncCheckpoint {
+  scope: string
+  localHash: string
+  remoteVersion: string
+  lastPullAt?: number
+}
+
+function syncScopeOf(status: SyncStatus | null): string {
+  const c = status?.config
+  return `${c?.accountId || ''}|${c?.url || ''}|${c?.remotePath || ''}|${c?.username || ''}`
+}
+
+function hydrateCheckpoint(status: SyncStatus | null): void {
+  const scope = syncScopeOf(status)
+  if (checkpointScope === scope) return
+  checkpointScope = scope
+  lastSyncedHash = null
+  lastRemoteVersion = ''
+  lastPullAt = 0
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(CHECKPOINT_KEY) : null
+    if (!raw) return
+    const cp = JSON.parse(raw) as SyncCheckpoint
+    if (cp && cp.scope === scope) {
+      lastSyncedHash = cp.localHash || null
+      lastRemoteVersion = cp.remoteVersion || ''
+      lastPullAt = typeof cp.lastPullAt === 'number' ? cp.lastPullAt : 0
+    }
+  } catch {
+    // ignore corrupted checkpoint
+  }
+}
+
+function persistCheckpoint(): void {
+  if (!checkpointScope) return
+  try {
+    if (typeof localStorage === 'undefined') return
+    const cp: SyncCheckpoint = {
+      scope: checkpointScope,
+      localHash: lastSyncedHash || '',
+      remoteVersion: lastRemoteVersion || '',
+      lastPullAt
+    }
+    localStorage.setItem(CHECKPOINT_KEY, JSON.stringify(cp))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function resetCheckpoint(): void {
+  checkpointScope = ''
+  lastSyncedHash = null
+  lastRemoteVersion = ''
+  lastPullAt = 0
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(CHECKPOINT_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+async function inspectRemoteMeta(): Promise<{ exists: boolean; version?: string } | null> {
+  try {
+    const api = window.pulque?.sync?.remoteMeta
+    if (typeof api !== 'function') return null
+    return await api()
+  } catch {
+    return null
+  }
+}
 
 interface SyncState {
   status: SyncStatus | null
@@ -526,7 +623,10 @@ interface SyncState {
   login: (input: { phone: string; password: string }) => Promise<{ status: SyncStatus; switched: boolean }>
   saveConfig: (input: SyncConfigInput) => Promise<SyncStatus>
   test: (input?: Partial<SyncConfigInput>) => Promise<SyncTestResult>
-  syncNow: (mode: 'merge' | 'push' | 'pull') => Promise<{ ok: boolean; message: string }>
+  syncNow: (
+    mode: 'merge' | 'push' | 'pull',
+    options?: { auto?: boolean; startup?: boolean }
+  ) => Promise<{ ok: boolean; message: string }>
   logout: () => Promise<SyncStatus>
   scheduleAutoSync: () => void
   startAutoSync: () => () => void
@@ -547,14 +647,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     const result = await window.pulque.sync.login(input)
     if (result.switched) clearLocalCloudData()
     set({ status: result.status, lastMessage: '' })
-    lastSyncedHash = null
+    resetCheckpoint()
     return result
   },
 
   saveConfig: async (input) => {
     const status = await window.pulque.sync.saveConfig(input)
     set({ status })
-    lastSyncedHash = null
+    resetCheckpoint()
     return status
   },
 
@@ -562,45 +662,126 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     return window.pulque.sync.test(input)
   },
 
-  syncNow: async (mode) => {
+  syncNow: async (mode, options) => {
     if (get().syncing) return { ok: false, message: '正在同步中，请稍候' }
-    let status = get().status
-    if (!status) status = await get().loadStatus()
-    if (!status.configured) {
-      throw new Error('请先登录 PQ 云账号（账号 + 密码）')
-    }
+    // 必须在任何 await 之前占位，否则启动瞬间两个并发触发会同时通过上面的检查，
+    // 各自拉取/上传完整同步文件，既费流量又会互相覆盖 checkpoint。
     set({ syncing: true, lastMessage: '' })
     try {
+      let status = get().status
+      if (!status) status = await get().loadStatus()
+      if (!status.configured) {
+        throw new Error('请先登录 PQ 云账号（账号 + 密码）')
+      }
+      hydrateCheckpoint(status)
       if (mode === 'push') {
         const local = buildLocalPayload(status)
         await window.pulque.sync.push(local)
         await window.pulque.sync.setLastSync(Date.now())
-        await get().loadStatus()
-        lastSyncedHash = fingerprint(local)
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        const metaAfter = await inspectRemoteMeta()
+        if (metaAfter?.exists && metaAfter.version) lastRemoteVersion = metaAfter.version
+        persistCheckpoint()
         const message = '已上传到云端'
         set({ lastMessage: message })
         return { ok: true, message }
       }
-      const remote = await window.pulque.sync.pull()
       if (mode === 'pull') {
+        const remote = await window.pulque.sync.pull()
         if (!remote.exists || !remote.payload) throw new Error('云端还没有同步数据')
         applyPayload(remote.payload, true)
         await window.pulque.sync.setLastSync(Date.now())
-        await get().loadStatus()
-        lastSyncedHash = fingerprint(remote.payload)
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        const metaAfter = await inspectRemoteMeta()
+        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+        persistCheckpoint()
         const message = '已从云端恢复数据'
         set({ lastMessage: message })
         return { ok: true, message }
       }
+      // merge：先用 HEAD/PROPFIND 查云端版本，未变化时零正文下载。
+      // 自动云同步仍然保留，而且每 90~150 秒轮询只消耗一个极小的元信息请求；
+      // 只有云端真的被其他设备更新，或需要首次建立基线时才下载完整同步文件。
+      const remoteMeta = await inspectRemoteMeta()
+      const localNow = buildLocalPayload(status)
+      const localFp = fingerprint(localNow)
+      const localDirty = !lastSyncedHash || localFp !== lastSyncedHash
+      if (remoteMeta && remoteMeta.exists && lastRemoteVersion && remoteMeta.version === lastRemoteVersion) {
+        if (!localDirty) {
+          await window.pulque.sync.setLastSync(Date.now())
+          await get().loadStatus()
+          const message = '已是最新，云端无变化'
+          set({ lastMessage: message })
+          return { ok: true, message }
+        }
+        // 云端没变、只有本地新增了改动：直接合并上传本地，无需先下载 1.9MB 再合并。
+        await window.pulque.sync.push(localNow)
+        await window.pulque.sync.setLastSync(Date.now())
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        const metaAfter = await inspectRemoteMeta()
+        if (metaAfter?.exists && metaAfter.version) lastRemoteVersion = metaAfter.version
+        persistCheckpoint()
+        const message = '同步完成，云端已更新'
+        set({ lastMessage: message })
+        return { ok: true, message }
+      }
+      // 其他设备在频繁改动云端但本地并无新改动时，自动同步对完整正文拉取做冷却，
+      // 避免每次轮询/每次冷启动都下载整份 1~2MB 同步文件（手动同步不受限）。
+      if (
+        options?.auto &&
+        !localDirty &&
+        remoteMeta &&
+        remoteMeta.exists &&
+        lastPullAt &&
+        Date.now() - lastPullAt < AUTO_PULL_COOLDOWN_MS
+      ) {
+        const message = '云端有更新，稍后自动同步'
+        set({ lastMessage: message })
+        return { ok: true, message }
+      }
+      // 冷启动后的首次自动检查只做轻量 HEAD：确认云端有更新也不在刚打开软件时拉整份正文，
+      // 留给之后的常规轮询/用户操作触发，保证“打开软件”阶段几乎零流量。
+      if (options?.startup && !localDirty && remoteMeta && remoteMeta.exists) {
+        const message = '检测到云端更新，稍后自动同步'
+        set({ lastMessage: message })
+        return { ok: true, message }
+      }
+      const remote = await window.pulque.sync.pull()
+      lastPullAt = Date.now()
       // 必须在网络请求返回之后再读取本地状态：pull() 期间用户新点的收藏、歌单改动
       // 如果用在请求前拍的旧快照去合并并 applyPayload，会被整体覆盖丢失（读-改-写竞态）。
       const local = buildLocalPayload(status)
       if (!remote.exists || !remote.payload) {
         await window.pulque.sync.push(local)
         await window.pulque.sync.setLastSync(Date.now())
-        await get().loadStatus()
-        lastSyncedHash = fingerprint(local)
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        const metaAfter = await inspectRemoteMeta()
+        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+        persistCheckpoint()
         const message = '云端暂无数据，已上传本地数据'
+        set({ lastMessage: message })
+        return { ok: true, message }
+      }
+      const localUnchanged = Boolean(lastSyncedHash && fingerprint(local) === lastSyncedHash)
+      if (localUnchanged) {
+        // 本地自上次同步后没有任何改动，云端变化来自其他设备：
+        // 直接采用云端数据并落盘，不再把本地旧顺序/元数据差异合并后回传，
+        // 否则每次启动都会重新上传一份“合并结果”，云端版本永远在变、流量永远停不下来。
+        applyPayload(remote.payload, true)
+        await window.pulque.sync.setLastSync(Date.now())
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
+        if (!lastRemoteVersion) {
+          const metaAfter = await inspectRemoteMeta()
+          lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+        }
+        persistCheckpoint()
+        const message = '已从云端更新'
         set({ lastMessage: message })
         return { ok: true, message }
       }
@@ -612,16 +793,22 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       applyPayload(payload, settingsFromRemote)
       if (mergedFp === remoteFp) {
         await window.pulque.sync.setLastSync(Date.now())
-        await get().loadStatus()
-        lastSyncedHash = mergedFp
+        const latest = await get().loadStatus()
+        lastSyncedHash = fingerprint(buildLocalPayload(latest))
+        const metaAfter = await inspectRemoteMeta()
+        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+        persistCheckpoint()
         const message = '已是最新，无需上传'
         set({ lastMessage: message })
         return { ok: true, message }
       }
       await window.pulque.sync.push(payload)
       await window.pulque.sync.setLastSync(Date.now())
-      await get().loadStatus()
-      lastSyncedHash = mergedFp
+      const latest = await get().loadStatus()
+      lastSyncedHash = fingerprint(buildLocalPayload(latest))
+      const metaAfter = await inspectRemoteMeta()
+      lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+      persistCheckpoint()
       const message = '同步完成，云端与本地已合并'
       set({ lastMessage: message })
       return { ok: true, message }
@@ -633,11 +820,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   logout: async () => {
     const status = await window.pulque.sync.logout()
     set({ status, lastMessage: '' })
-    lastSyncedHash = null
+    resetCheckpoint()
     return status
   },
 
   scheduleAutoSync: () => {
+    // 启动恢复阶段本地库/设置还会经历几次异步落稳，此时指纹变化不代表用户改动，
+    // 直接跳过，交给 startAutoSync 的启动延迟检查处理。
+    if (Date.now() - SYNC_MODULE_BOOT_AT < AUTO_SYNC_BOOT_DELAY_MS) return
     if (autoTimer) clearTimeout(autoTimer)
     autoTimer = setTimeout(async () => {
       autoTimer = null
@@ -648,10 +838,11 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       }
       const status = s.status
       if (!status?.configured || !status.config.autoSync) return
+      hydrateCheckpoint(status)
       const local = buildLocalPayload(status)
       if (lastSyncedHash && fingerprint(local) === lastSyncedHash) return
       try {
-        await get().syncNow('merge')
+        await get().syncNow('merge', { auto: true })
       } catch {
         // auto sync is best-effort; manual sync shows the error
       }
@@ -671,7 +862,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         const s = get()
         if (!s.syncing && s.status?.configured && s.status.config.autoSync) {
           try {
-            const res = await s.syncNow('merge')
+            const res = await s.syncNow('merge', { auto: true })
             if (res.ok) failures = 0
           } catch {
             failures++
@@ -692,12 +883,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
             if (disposed) return
             const s = get()
             if (s.status?.configured && s.status.config.autoSync) {
-              s.syncNow('merge').catch(() => {
+              s.syncNow('merge', { auto: true, startup: true }).catch(() => {
                 failures++
                 schedulePoll(20_000)
               })
             }
-          }, 2600)
+            // 冷启动后延后自动同步：给首页/本地库恢复让路，也让“打开软件”阶段保持接近 0 流量。
+            // 真正有云端变化时这里也只是一次极小的 HEAD/PROPFIND。
+          }, AUTO_SYNC_BOOT_DELAY_MS)
         }
       })
       .catch(() => undefined)

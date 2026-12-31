@@ -263,6 +263,63 @@ export interface OnlineMatchResult {
 const onlineMatchCache = new Map<string, OnlineMatchResult | null>()
 let onlineMatchCooldownUntil = 0
 
+// 本地歌曲的线上匹配结果（含封面/歌词对应的 online 元信息）跨重启持久化：
+// 同一本地文件匹配成功后再次播放、扫描或重启都不再发起搜索请求；确实没有匹配的也记住一段时间避免反复查。
+const ONLINE_MATCH_PERSIST_KEY = 'qiyin_local_online_match_v2'
+const MATCH_POSITIVE_TTL_MS = 90 * 24 * 60 * 60_000
+const MATCH_NEGATIVE_TTL_MS = 24 * 60 * 60_000
+const MAX_PERSISTED_MATCHES = 300
+type PersistedMatchEntry = { result: OnlineMatchResult | null; savedAt: number }
+let persistedMatches: Record<string, PersistedMatchEntry> | null = null
+
+function localFileMatchKey(track: Track): string {
+  // 真实本地文件用路径+大小定位（不随元数据修正或歌名/歌手补全变化）；没有大小信息时追加曲目身份兜底。
+  // 云端同步来的占位曲目没有 filePath，退回同步身份键。
+  if (track.filePath && track.size) return `file:${track.filePath}|${track.size}`
+  if (track.filePath) return `file:${track.filePath}|${localSyncId(track)}`
+  return `meta:${localSyncId(track)}`
+}
+
+function loadPersistedMatches(): Record<string, PersistedMatchEntry> {
+  if (persistedMatches) return persistedMatches
+  try {
+    if (typeof localStorage === 'undefined') return (persistedMatches = {})
+    const raw = localStorage.getItem(ONLINE_MATCH_PERSIST_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    persistedMatches = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    persistedMatches = {}
+  }
+  return persistedMatches!
+}
+
+function savePersistedMatches(): void {
+  try {
+    if (typeof localStorage === 'undefined' || !persistedMatches) return
+    const entries = Object.entries(persistedMatches).sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0))
+    const kept: Record<string, PersistedMatchEntry> = {}
+    for (const [key, entry] of entries.slice(0, MAX_PERSISTED_MATCHES)) kept[key] = entry
+    persistedMatches = kept
+    localStorage.setItem(ONLINE_MATCH_PERSIST_KEY, JSON.stringify(kept))
+  } catch {
+    // 本地存储不可用/配额不足时保留内存结果，不影响播放
+  }
+}
+
+function readPersistedMatch(key: string): { found: boolean; result: OnlineMatchResult | null } {
+  const entry = loadPersistedMatches()[key]
+  if (!entry || typeof entry !== 'object' || !Number.isFinite(entry.savedAt)) return { found: false, result: null }
+  const ttl = entry.result ? MATCH_POSITIVE_TTL_MS : MATCH_NEGATIVE_TTL_MS
+  if (Date.now() - entry.savedAt > ttl) return { found: false, result: null }
+  return { found: true, result: entry.result || null }
+}
+
+function writePersistedMatch(key: string, result: OnlineMatchResult | null): void {
+  const map = loadPersistedMatches()
+  map[key] = { result, savedAt: Date.now() }
+  savePersistedMatches()
+}
+
 export function isOnlineMatchCoolingDown(): boolean {
   return Date.now() < onlineMatchCooldownUntil
 }
@@ -271,9 +328,21 @@ export function clearOnlineMatchCache(track?: Track): void {
   onlineMatchCooldownUntil = 0
   if (!track) {
     onlineMatchCache.clear()
+    persistedMatches = {}
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(ONLINE_MATCH_PERSIST_KEY)
+    } catch {
+      // ignore
+    }
     return
   }
   onlineMatchCache.delete(localSyncId(track))
+  const map = loadPersistedMatches()
+  const fileKey = localFileMatchKey(track)
+  if (map[fileKey]) {
+    delete map[fileKey]
+    savePersistedMatches()
+  }
 }
 
 function isUnknownArtistName(value: string): boolean {
@@ -390,6 +459,12 @@ export async function matchOnlineTrackDetailed(localTrack: Track): Promise<Onlin
   if (Date.now() < onlineMatchCooldownUntil) return null
   const key = localSyncId(localTrack)
   if (onlineMatchCache.has(key)) return onlineMatchCache.get(key) || null
+  const fileKey = localFileMatchKey(localTrack)
+  const persisted = readPersistedMatch(fileKey)
+  if (persisted.found) {
+    onlineMatchCache.set(key, persisted.result)
+    return persisted.result
+  }
   const candidates = orientationCandidates(localTrack)
   if (!candidates.length) return null
   try {
@@ -419,10 +494,12 @@ export async function matchOnlineTrackDetailed(localTrack: Track): Promise<Onlin
           }
         }
         onlineMatchCache.set(key, result)
+        writePersistedMatch(fileKey, result)
         return result
       }
     }
     onlineMatchCache.set(key, null)
+    writePersistedMatch(fileKey, null)
     return null
   } catch {
     onlineMatchCooldownUntil = Date.now() + 30_000

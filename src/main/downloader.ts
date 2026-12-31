@@ -192,7 +192,8 @@ export class DownloadManager extends EventEmitter {
           t.status === 'resolving' ||
           t.status === 'downloading' ||
           t.status === 'processing' ||
-          t.status === 'paused')
+          t.status === 'paused' ||
+          t.status === 'error')
     )
     if (existing) {
       if (existing.status === 'completed' && existing.filePath && fs.existsSync(existing.filePath)) {
@@ -237,8 +238,9 @@ export class DownloadManager extends EventEmitter {
     let count = 0
     for (const track of tracks) {
       try {
+        if (track.source === 'local') continue
         const existing = this.tasks.find(
-          (t) => t.track.id === track.id && t.quality === quality && t.status !== 'error'
+          (t) => t.track.id === track.id && t.quality === quality && t.status !== 'error' && t.status !== 'paused'
         )
         if (existing) continue
         this.add(track, quality)

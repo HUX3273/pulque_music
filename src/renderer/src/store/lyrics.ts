@@ -9,7 +9,7 @@ import {
 } from '@shared/instrumental'
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed } from '@/lib/localSync'
+import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { useLibraryStore } from './library'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -42,8 +42,18 @@ export function lyricKey(track: Pick<Track, 'source' | 'id'>): string {
 
 const LEGACY_LYRIC_KEY = 'pulque_lyrics_cache_v1'
 const LYRIC_PREF_KEY = 'qiyin_lyrics_cache_v2'
-const MAX_PERSISTED_LYRICS = 50
-const MAX_PERSISTED_LYRIC_CHARS = 900_000
+const MAX_PERSISTED_LYRICS = 160
+const MAX_PERSISTED_LYRIC_CHARS = 2_400_000
+
+/** 本地歌曲持久化缓存键优先用文件路径：即使曲目 id 重建/元数据修正，也能命中同一份歌词缓存。 */
+function persistedLyricKey(track: Pick<Track, 'source' | 'id' | 'filePath'>): string {
+  if (track.source === 'local' && track.filePath) return `local:file:${track.filePath}`
+  return lyricKey(track)
+}
+
+function isLocalLyricKey(key: string): boolean {
+  return key.startsWith('local:')
+}
 
 type PersistedLyricEntry = { parsed: ParsedLyrics; savedAt: number }
 let persistedLyrics: Record<string, PersistedLyricEntry> = {}
@@ -133,9 +143,12 @@ function flushPersistedLyrics(): void {
 
 function persistLyricsNow(): void {
   try {
-    const entries = Object.entries(persistedLyrics).sort(
-      (a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)
-    )
+    const entries = Object.entries(persistedLyrics).sort((a, b) => {
+      // 本地歌曲的歌词缓存优先保留，避免长时间刷线上歌曲把本地匹配结果挤出缓存后再次联网。
+      const localDiff = Number(isLocalLyricKey(b[0])) - Number(isLocalLyricKey(a[0]))
+      if (localDiff !== 0) return localDiff
+      return (b[1].savedAt || 0) - (a[1].savedAt || 0)
+    })
     const kept: Record<string, PersistedLyricEntry> = {}
     let total = 0
     for (const [key, entry] of entries) {
@@ -165,7 +178,12 @@ function savePersistedLyric(key: string, parsed: ParsedLyrics): void {
     persistedLyrics[key] = { parsed, savedAt: Date.now() }
     const entries = Object.entries(persistedLyrics)
     if (entries.length > MAX_PERSISTED_LYRICS) {
-      entries.sort((a, b) => (a[1].savedAt || 0) - (b[1].savedAt || 0))
+      // 先淘汰最早的线上歌词，最后才淘汰本地歌词（本地内嵌歌词重读虽不耗流量，但匹配歌词重拉会）
+      entries.sort((a, b) => {
+        const localDiff = Number(isLocalLyricKey(a[0])) - Number(isLocalLyricKey(b[0]))
+        if (localDiff !== 0) return localDiff
+        return (a[1].savedAt || 0) - (b[1].savedAt || 0)
+      })
       const removeCount = entries.length - MAX_PERSISTED_LYRICS
       for (let i = 0; i < removeCount; i++) delete persistedLyrics[entries[i][0]]
     }
@@ -236,12 +254,14 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   fetch: async (track, force = false) => {
     // 冷启动时 fetch 可能早于首帧后的歌词缓存恢复：先等缓存就绪，避免离线/弱网重启后误报歌词加载失败
     if (!lyricsHydrated) {
+      // 冷启动必须等原生偏好里的持久化歌词读出来再判断未命中；800ms 在慢设备上会提前失败并重复在线拉取。
       await Promise.race([
         lyricsHydratedPromise,
-        new Promise<void>((resolve) => setTimeout(resolve, 800))
+        new Promise<void>((resolve) => setTimeout(resolve, 5000))
       ])
     }
     const key = lyricKey(track)
+    const pKey = persistedLyricKey(track)
     const state = get()
     const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
     if (override && override.lyric) {
@@ -266,11 +286,20 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           errors: { ...current.errors, [key]: '' }
         })
       }
-      savePersistedLyric(key, parsed)
+      savePersistedLyric(pKey, parsed)
       return
     }
     if (!force && (state.cache[key] || state.loading[key])) return
-    const persisted = loadPersistedLyric(key)
+    let persisted = loadPersistedLyric(pKey)
+    if (!persisted && pKey !== key) {
+      // 兼容旧版按 local:id 存的缓存：迁移到稳定文件键，不重新联网
+      const legacy = loadPersistedLyric(key)
+      if (legacy) {
+        persisted = legacy
+        persistedLyrics[pKey] = { parsed: legacy, savedAt: Date.now() }
+        schedulePersistLyrics()
+      }
+    }
     if (!force && persisted) {
       set({
         cache: { ...state.cache, [key]: persisted },
@@ -306,9 +335,22 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           if (isInstrumentalLyric(raw)) return instrumentalParsed()
           let parsed = parseLyrics(raw)
           if (parsed.lines.length) return parsed
+          const detail = track.online ? null : await matchOnlineTrackDetailed(track)
+          if (detail) {
+            // 匹配成功后把线上身份/封面写回曲库并持久化，后续重启直接复用，不再重复搜索匹配。
+            try {
+              useLibraryStore.getState().enrichLocalTrack(track, {
+                online: onlineRefFromTrack(detail.match),
+                metaVerified: true,
+                ...(track.pic ? {} : { pic: detail.match.pic || null })
+              })
+            } catch {
+              // 曲库写入失败不影响本次歌词加载
+            }
+          }
           const onlineTrack = track.online
             ? { ...track, source: track.online.source, id: track.online.id, lyric_id: track.online.lyric_id, url_id: track.online.url_id, pic: track.online.pic || track.pic }
-            : (await matchOnlineTrackDetailed(track))?.match || null
+            : detail?.match || null
           if (!onlineTrack) return parsed
           const res = await fetchOnlineLyric(onlineTrack)
           if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
@@ -335,7 +377,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         }))
         return
       }
-      savePersistedLyric(key, parsed)
+      savePersistedLyric(persistedLyricKey(track), parsed)
       set((s) => ({
         cache: { ...s.cache, [key]: parsed },
         loading: { ...s.loading, [key]: false }

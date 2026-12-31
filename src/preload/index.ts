@@ -14,6 +14,7 @@ import type {
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
+  SyncRemoteMeta,
   SyncStatus,
   SyncTestResult,
   Track
@@ -161,6 +162,7 @@ const api = {
     saveConfig: (input: SyncConfigInput) => ipcRenderer.invoke('sync:saveConfig', input) as Promise<SyncStatus>,
     test: (input?: Partial<SyncConfigInput>) => ipcRenderer.invoke('sync:test', input) as Promise<SyncTestResult>,
     pull: () => ipcRenderer.invoke('sync:pull') as Promise<SyncPullResult>,
+    remoteMeta: () => ipcRenderer.invoke('sync:remoteMeta') as Promise<SyncRemoteMeta>,
     push: (payload: SyncPayload) => ipcRenderer.invoke('sync:push', payload) as Promise<SyncPushResult>,
     setLastSync: (ts: number) => ipcRenderer.invoke('sync:setLastSync', ts) as Promise<boolean>,
     logout: () => ipcRenderer.invoke('sync:logout') as Promise<SyncStatus>

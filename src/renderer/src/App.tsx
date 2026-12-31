@@ -10,7 +10,7 @@ import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
 import { getLyricWindow } from '@/lib/lrc'
-import { compareVersions, safeError } from '@/lib/utils'
+import { safeError } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
 import { runAutoCleanupIfNeeded } from '@/lib/autoClean'
@@ -136,6 +136,12 @@ function DesktopLyricRuntime() {
     () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   )
 
+  // 只有桌面歌词实际开启时才加载歌词；冷启动恢复上次歌曲但桌面歌词关闭时不发任何歌词请求。
+  useEffect(() => {
+    if (!desktopLyricVisible || !currentTrack) return
+    useLyricsStore.getState().fetch(currentTrack).catch(() => undefined)
+  }, [desktopLyricVisible, currentTrack?.id, currentTrack?.source])
+
   useEffect(() => {
     pushDesktopLyricState()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -187,24 +193,35 @@ function DesktopLyricRuntime() {
       }
     }
     const runForegroundHandshake = () => {
-      // 回前台：让可见性触发的 store/组件更新提交完一帧后，通知原生 MainActivity；
-      // 原生会继续等 WebView 真正 onDraw 并留出合成余量再淡出快照（若原生不支持则静默忽略）。
-      // 低帧率/主线程繁忙时 rAF 可能被延后数百毫秒，额外用定时器兜底，避免错过原生握手时机。
+      // 回前台：原生仍会等 WebView 真正 onDraw 后再揭开快照，这里不再额外叠加 50ms 等待，
+      // 首个 rAF 提交完所需状态后立刻握手，缩短从后台返回时的遮罩停留时间；定时器仅作低帧率兜底。
       cancelHandshake()
       readyNotified = false
       raf1 = window.requestAnimationFrame(() => {
         raf1 = 0
-        settleTimer = window.setTimeout(notifyNativeReady, 50)
+        notifyNativeReady()
       })
-      readyFallbackTimer = window.setTimeout(notifyNativeReady, 150)
+      readyFallbackTimer = window.setTimeout(notifyNativeReady, 90)
     }
     const enterBackground = () => {
       cancelHandshake()
+      try {
+        document.documentElement.classList.add('app-background')
+      } catch {
+        // ignore
+      }
       setPageHidden(true)
       pushDesktopLyricState()
     }
     const onVisibility = () => {
       const hidden = document.visibilityState === 'hidden' || nativeBackground
+      if (!hidden) {
+        try {
+          document.documentElement.classList.remove('app-background')
+        } catch {
+          // ignore
+        }
+      }
       setPageHidden(hidden)
       if (hidden) {
         enterBackground()
@@ -218,8 +235,18 @@ function DesktopLyricRuntime() {
     }
     const onNativeForeground = () => {
       nativeBackground = false
+      try {
+        document.documentElement.classList.remove('app-background')
+      } catch {
+        // ignore
+      }
       setPageHidden(false)
       runForegroundHandshake()
+    }
+    try {
+      if (document.visibilityState === 'hidden') document.documentElement.classList.add('app-background')
+    } catch {
+      // ignore
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pulque:native-background', onNativeBackground)
@@ -328,34 +355,7 @@ export default function App() {
     return () => window.removeEventListener('pulque:open-update', onOpenUpdate)
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    const timer = window.setTimeout(async () => {
-      try {
-        const info: any = await window.pulque.app.info()
-        const mobile = info?.platform === 'android'
-        const result: any = await window.pulque.update.check(mobile ? Number(info?.versionCode || 0) : String(info?.version || ''))
-        if (cancelled || !result) return
-        if (mobile) {
-          if (Number(result.versionCode || 0) <= Number(info?.versionCode || 0)) return
-        } else if (compareVersions(String(result.version || result.versionName || ''), String(info?.version || '')) <= 0) {
-          return
-        }
-        const ver = String(result.versionName || result.version || result.versionCode || '')
-        const prompted = localStorage.getItem('pulque_update_prompted_version') || ''
-        if (!ver || ver === prompted) return
-        localStorage.setItem('pulque_update_prompted_version', ver)
-        setUpdateInfo(result)
-        setUpdateOpen(true)
-      } catch {
-        // auto update check is best-effort (offline / not logged in)
-      }
-    }, 2200)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [])
+  // 更新检查只在用户主动打开设置里的“检查更新”时发起，不在冷启动后台偷偷联网。
 
   // 空闲时预热安卓端高频子页面与播放器代码块，首次进入时不再等待动态 import 导致过渡空窗/卡顿
   useEffect(() => {
@@ -451,26 +451,11 @@ export default function App() {
   }, [page])
 
   useEffect(() => {
-    const run = () => {
-      try {
-        const warmup = (window.pulque.api as any)?.warmupMusicFree
-        if (typeof warmup === 'function') warmup()
-      } catch {
-        // MusicFree warmup is best-effort
-      }
-    }
-    // 启动首屏阶段先让出主线程/网络，避免多个远程插件并发请求抢占首屏加载
-    if (isMobileApp()) {
-      const timer = window.setTimeout(run, 1800)
-      return () => window.clearTimeout(timer)
-    }
-    run()
-  }, [])
-
-  useEffect(() => {
     const stopAutoSync = useSyncStore.getState().startAutoSync()
     const unsubLibrary = useLibraryStore.subscribe((state, prev) => {
-      if (!state.hydrated) return
+      if (!state.hydrated || !prev.hydrated) return
+      // 云同步合并回写本地数据时不能再反向排一次自动同步，否则会陷入“拉取→apply→8 秒后再拉取”的流量死循环。
+      if (useSyncStore.getState().syncing) return
       if (
         state.favorites !== prev.favorites ||
         state.playlists !== prev.playlists ||
@@ -484,7 +469,8 @@ export default function App() {
       }
     })
     const unsubSettings = useSettingsStore.subscribe((state, prev) => {
-      if (!state.hydrated) return
+      if (!state.hydrated || !prev.hydrated) return
+      if (useSyncStore.getState().syncing) return
       if (state.settings !== prev.settings) useSyncStore.getState().scheduleAutoSync()
     })
     return () => {
@@ -718,6 +704,9 @@ export default function App() {
       if (!playbackEngagedRef.current && Date.now() - bootAtRef.current < 2600) return
       const p = usePlayerStore.getState()
       if (action === 'play') {
+        // 冷启动仅恢复暂停曲目、播放服务尚未真正启用时，不接受任何“play”指令，
+        // 否则恢复曲目会被误起播并立刻请求播放地址（冷启动流量/非法自动播放）。
+        if (!playbackEngagedRef.current) return
         if (!p.isPlaying) await p.togglePlay()
       } else if (action === 'pause') {
         if (p.isPlaying) await p.togglePlay()
@@ -767,6 +756,7 @@ export default function App() {
       }
     }
     set('play', () => {
+      if (isMobileApp() && !playbackEngagedRef.current) return
       const p = usePlayerStore.getState()
       if (!p.isPlaying) p.togglePlay().catch(() => undefined)
     })
@@ -793,10 +783,6 @@ export default function App() {
       }
     }
   }, [])
-
-  useEffect(() => {
-    if (currentTrack) useLyricsStore.getState().fetch(currentTrack).catch(() => undefined)
-  }, [currentTrack?.id, currentTrack?.source])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -542,6 +542,15 @@ export interface SyncPullResult {
   updatedAt?: number;
 }
 
+/** 云端同步文件的轻量元信息（HEAD/PROPFIND），用于未变化时跳过整文件下载 */
+export interface SyncRemoteMeta {
+  exists: boolean;
+  version?: string;
+  etag?: string;
+  lastModified?: string;
+  size?: number;
+}
+
 export interface SyncPushResult {
   ok: boolean;
   updatedAt: number;

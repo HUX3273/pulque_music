@@ -7,6 +7,7 @@ import type {
   SyncPayload,
   SyncPullResult,
   SyncPushResult,
+  SyncRemoteMeta,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
@@ -189,7 +190,7 @@ async function decryptPayload(text: string, passphrase: string): Promise<SyncPay
 async function davRequest(
   url: string,
   options: { method: string; headers?: Record<string, string>; data?: string; timeout?: number }
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: number }> {
   try {
     const res = await PulqueNative.webdavRequest({
       url,
@@ -200,7 +201,14 @@ async function davRequest(
       },
       body: options.data
     })
-    return { status: res.status, text: res.text || '' }
+    const len = Number(res.contentLength)
+    return {
+      status: res.status,
+      text: res.text || '',
+      etag: res.etag || undefined,
+      lastModified: res.lastModified || undefined,
+      contentLength: Number.isFinite(len) && len > 0 ? len : undefined
+    }
   } catch (err: any) {
     throw new Error(`网络请求失败：${err?.message || err}`)
   }
@@ -483,6 +491,56 @@ export const mobileSync = {
       throw new Error('云端数据与当前账号不匹配，已拒绝读取以保护账号隐私')
     }
     return { exists: true, payload, updatedAt: payload.updatedAt }
+  },
+
+  async remoteMeta(): Promise<SyncRemoteMeta> {
+    const { config, auth } = await requireCredentials()
+    const fileUrl = joinUrl(config.url, config.remotePath)
+    // HEAD 只拿响应头，不传输 1.9MB 同步正文；只有云端文件真正变化时才触发 pull。
+    const head = await davRequest(fileUrl, {
+      method: 'HEAD',
+      headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+    })
+    if (head.status === 404 || head.status === 409) return { exists: false }
+    if (head.status === 401 || head.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
+    if (head.status === 200 || head.status === 204) {
+      const etag = head.etag || ''
+      const lastModified = head.lastModified || ''
+      const size = head.contentLength
+      if (etag || lastModified || size) {
+        return {
+          exists: true,
+          etag: etag || undefined,
+          lastModified: lastModified || undefined,
+          size,
+          version: etag ? `${etag}|${size ?? ''}` : `${lastModified}|${size ?? ''}`
+        }
+      }
+    }
+    // 少数 WebDAV 服务对 HEAD 不返回元信息：退回 PROPFIND(Depth:0)（响应仅约 1KB）。
+    const prop = await davRequest(fileUrl, {
+      method: 'PROPFIND',
+      headers: {
+        Authorization: auth,
+        Depth: '0',
+        'Content-Type': 'application/xml; charset=utf-8'
+      },
+      data: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>'
+    })
+    if (prop.status === 404 || prop.status === 409) return { exists: false }
+    if (prop.status === 401 || prop.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
+    if (prop.status !== 207 && prop.status !== 200) throw new Error(`读取云端文件信息失败（HTTP ${prop.status}）`)
+    const etag = (prop.text.match(/<[^>]*getetag[^>]*>\s*([^<]+?)\s*</i)?.[1] || '').replace(/&quot;/g, '"').trim()
+    const lastModified = (prop.text.match(/<[^>]*getlastmodified[^>]*>\s*([^<]+?)\s*</i)?.[1] || '').trim()
+    const sizeRaw = prop.text.match(/<[^>]*getcontentlength[^>]*>\s*(\d+)\s*</i)?.[1]
+    const size = sizeRaw ? Number(sizeRaw) : undefined
+    return {
+      exists: true,
+      etag: etag || undefined,
+      lastModified: lastModified || undefined,
+      size,
+      version: etag ? `${etag}|${size ?? ''}` : `${lastModified}|${size ?? ''}`
+    }
   },
 
   async push(payload: SyncPayload): Promise<SyncPushResult> {

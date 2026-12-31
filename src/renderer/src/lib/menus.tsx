@@ -265,7 +265,7 @@ export function openDownloadTaskMenu(
   if (options.onRemove) {
     items.push({
       id: 'remove',
-      label: '删除下载记录',
+      label: options.status === 'completed' ? '删除下载记录' : '删除下载任务',
       icon: <Trash2 size={16} />,
       onClick: options.onRemove
     })

@@ -24,10 +24,13 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
         .filter(
           (t) =>
             t.source === 'local' &&
-            (isLocalPlaceholder(t) || !t.pic || !t.online || !t.metaVerified) &&
+            // 只为真正的“无文件占位曲目”（通常是跨端同步后本机还没有文件）自动补线上身份。
+            // 本地已有完整元数据/封面/歌词的歌曲不再自动批量搜索：只会在用户真正播放且需要歌词时按需匹配一次，
+            // 并把结果与匹配歌词持久缓存，避免每次进入本地页或重启都重复消耗流量。
+            isLocalPlaceholder(t) &&
             (unmatchedUntil.get(`${t.source}:${t.id}:${t.filePath || ''}`) || 0) <= now
         )
-        .slice(0, 12)
+        .slice(0, 6)
       for (const t of targets) {
         if (disposed) return
         const key = `${t.source}:${t.id}:${t.filePath || ''}`

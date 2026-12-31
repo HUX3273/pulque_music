@@ -541,6 +541,8 @@ export class MobileMusicApi {
   }
 
   private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
+    // 必须等原生缓存恢复完成再判断命中，否则冷启动会误判未命中并重复联网。
+    await this.cache.hydrate()
     const hit = this.cache.get<T>(key)
     if (hit !== undefined) return hit
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1474,7 +1476,12 @@ export class MobileMusicApi {
   }
 
   private async neToplist(): Promise<OnlinePlaylist[]> {
-    const fromOtter = this.otterPost('/netease/toplist', {})
+    // 串行主备，不并发打两份接口：成功就不请求备用线路，直接减半首页/榜单流量。
+    const fromNe = await this.neGet('/api/toplist')
+      .then((data) => (data?.list || []).map((c: any) => ({ ...this.mapPlaylistSummary(c), isChart: true, topTracks: [] })))
+      .catch(() => [] as OnlinePlaylist[])
+    if (fromNe.length) return fromNe
+    return await this.otterPost('/netease/toplist', {})
       .then((data) => {
         const list: any[] = data?.data?.list || data?.list || []
         return list.map((c) => ({
@@ -1483,11 +1490,7 @@ export class MobileMusicApi {
           topTracks: (c.tracks || []).map((t: any) => ({ name: t.first || '', artist: t.second || '' }))
         }))
       })
-      .catch(() => [])
-    const fromNe = this.neGet('/api/toplist')
-      .then((data) => (data?.list || []).map((c: any) => ({ ...this.mapPlaylistSummary(c), isChart: true, topTracks: [] })))
-      .catch(() => [])
-    return firstNonEmpty<OnlinePlaylist>([fromOtter, fromNe], 5000)
+      .catch(() => [] as OnlinePlaylist[])
   }
 
   async charts(): Promise<OnlinePlaylist[]> {
@@ -1495,13 +1498,13 @@ export class MobileMusicApi {
   }
 
   private async neRecommend(): Promise<OnlinePlaylist[]> {
-    const fromNe = this.neGet('/api/personalized/playlist?limit=12')
+    const fromNe = await this.neGet('/api/personalized/playlist?limit=12')
       .then((data) => (data?.result || []).map((p: any) => this.mapPlaylistSummary(p)))
-      .catch(() => [])
-    const fromOtter = this.otterPost('/netease/recommend', {})
+      .catch(() => [] as OnlinePlaylist[])
+    if (fromNe.length) return fromNe
+    return await this.otterPost('/netease/recommend', {})
       .then((data) => (data?.data?.result || data?.result || []).map((p: any) => this.mapPlaylistSummary(p)))
-      .catch(() => [])
-    return firstNonEmpty<OnlinePlaylist>([fromNe, fromOtter], 5000)
+      .catch(() => [] as OnlinePlaylist[])
   }
 
   private async nePlaylistSquare(cat: string, order: string, limit: number, offset: number): Promise<PlaylistPageResult> {
@@ -1526,8 +1529,10 @@ export class MobileMusicApi {
 
   async home(force = false): Promise<HomeData> {
     const key = 'home'
+    await this.cache.hydrate()
     if (!force) {
-      const hit = this.cache.get<HomeData>(key)
+      // 非用户主动刷新：本地缓存（即使已超过软 TTL）直接秒返，不因“过期”自动联网。
+      const hit = this.cache.get<HomeData>(key) || this.cache.getStale<HomeData>(key)
       if (hit) return hit
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1541,7 +1546,7 @@ export class MobileMusicApi {
       ])
       if (!recommended.length && !chartList.length) throw new Error('首页内容加载失败，请检查网络后重试')
       const data: HomeData = { recommended, hotPlaylists: [], charts: chartList.slice(0, 4), fetchedAt: Date.now() }
-      this.cache.set(key, data, 10 * 60_000)
+      this.cache.set(key, data, 30 * 24 * 60 * 60_000)
       return data
     } catch (err) {
       const stale = this.cache.getStale<HomeData>(key)

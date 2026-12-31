@@ -30,6 +30,7 @@ import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
+import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
 import { EmptyState } from '@/components/EmptyState'
 import { Modal } from '@/components/Modal'
@@ -81,6 +82,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const [editCover, setEditCover] = useState<string | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [locateKey, setLocateKey] = useState<string | null>(null)
   const [matching, setMatching] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
 
@@ -126,7 +128,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
   }, [playlist?.id])
 
   useEffect(() => {
-    setVisibleCount(24)
+    if (filter) setVisibleCount(24)
   }, [filter])
 
   useEffect(() => {
@@ -181,6 +183,32 @@ export function UserPlaylistPage({ id }: { id: string }) {
     })
     if (added > 0) toast.success(`已添加 ${added} 首到我喜欢`)
     else toast.info('选中的歌曲都已经在「我喜欢」中')
+  }
+
+  const locatePlaying = () => {
+    if (!currentTrack) {
+      toast.info('还没有正在播放的歌曲')
+      return
+    }
+    const key = trackSelectKey(currentTrack)
+    const inTracks = tracks.findIndex((t) => trackSelectKey(t) === key)
+    if (inTracks < 0) {
+      toast.info('当前播放歌曲不在这个歌单中', currentTrack.name)
+      return
+    }
+    const inFiltered = filtered.findIndex((t) => trackSelectKey(t) === key)
+    if (filter && inFiltered < 0) setFilter('')
+    setLocateKey(key)
+    setVisibleCount((count) => Math.max(count, inTracks + 4))
+    const scroll = (attempt: number) => {
+      window.requestAnimationFrame(() => {
+        const row = document.querySelector<HTMLElement>(`.qqp-user-page .qqp-row[data-track-key="${CSS.escape(key)}"]`)
+        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        else if (attempt < 12) scroll(attempt + 1)
+      })
+    }
+    scroll(0)
+    window.setTimeout(() => setLocateKey((cur) => (cur === key ? null : cur)), 1800)
   }
 
   const matchAllLocal = async () => {
@@ -446,7 +474,8 @@ export function UserPlaylistPage({ id }: { id: string }) {
                     return (
                       <div
                         key={`${track.source}:${track.id}:${idx}`}
-                        className={`qqp-row${isCurrent ? ' playing' : ''}${checked ? ' selected' : ''}`}
+                        data-track-key={key}
+                        className={`qqp-row${isCurrent ? ' playing' : ''}${checked ? ' selected' : ''}${locateKey === key ? ' locate-flash' : ''}`}
                         onClick={() => {
                           if (selectionMode) toggleRowSelect(key)
                           else playTrack(track, tracks).catch(() => undefined)
@@ -596,6 +625,8 @@ export function UserPlaylistPage({ id }: { id: string }) {
             ]}
           />
         )}
+
+        {currentTrack && !selectionMode ? <LocatePlayingButton onClick={locatePlaying} /> : null}
 
         <PlaylistPlatformShareModal playlist={playlist} open={shareOpen} onClose={() => setShareOpen(false)} />
 
