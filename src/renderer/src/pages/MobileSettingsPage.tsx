@@ -12,7 +12,7 @@ import { clearLyricsCache, getLyricsCacheStats, useLyricsStore } from '@/store/l
 import { toast } from '@/store/toast'
 import { cn, formatBytes, formatDateTime, safeError } from '@/lib/utils'
 import { maskCloudPhone } from '@shared/cloudPhone'
-import { clearAllCoverCache, getCoverCacheStats, useCoverCacheVersion } from '@/lib/coverCache'
+import { clearAllCoverCache, getCoverCacheStats, getCoverCacheStatsAsync, useCoverCacheVersion } from '@/lib/coverCache'
 import { getLastAutoCleanResult, runAutoCleanup, type AutoCleanResult } from '@/lib/autoClean'
 import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
@@ -206,9 +206,38 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
   const [mfUrlValue, setMfUrlValue] = useState('')
   const [mfUrlError, setMfUrlError] = useState('')
   const coverCacheVersion = useCoverCacheVersion()
-  const coverStats = useMemo(() => getCoverCacheStats(), [coverCacheVersion])
+  const [coverStats, setCoverStats] = useState(() => getCoverCacheStats())
+  useEffect(() => {
+    let alive = true
+    setCoverStats(getCoverCacheStats())
+    getCoverCacheStatsAsync()
+      .then((next) => {
+        if (alive) setCoverStats(next)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [coverCacheVersion])
   const [lastClean, setLastClean] = useState<AutoCleanResult | null>(() => getLastAutoCleanResult())
   const [cleaningNow, setCleaningNow] = useState(false)
+  const lastCleanDedupe = lastClean
+    ? lastClean.removedLocalTracks +
+      lastClean.removedFavorites +
+      lastClean.mergedHistory +
+      lastClean.removedPlaylistTracks +
+      lastClean.removedFolders
+    : 0
+  const lastCleanSummary = (() => {
+    if (!lastClean) return ''
+    const parts: string[] = []
+    const totalBytes = lastClean.freedTotalBytes || 0
+    if (totalBytes > 0) parts.push(`释放 ${formatBytes(totalBytes)}`)
+    if (lastClean.removedApiEntries > 0) parts.push(`接口缓存 ${lastClean.removedApiEntries} 条`)
+    if (lastClean.removedCoverFiles > 0) parts.push(`封面缓存 ${lastClean.removedCoverFiles} 张`)
+    if (lastCleanDedupe > 0) parts.push(`整理重复数据 ${lastCleanDedupe} 项`)
+    return parts.length ? parts.join(' · ') : '没有发现可清理项，数据已很干净'
+  })()
   // 歌词加载/清除会更新 store，用它驱动持久化缓存统计重新读取
   const lyricRuntimeCount = useLyricsStore((s) => Object.keys(s.cache).length)
   const lyricStats = useMemo(() => getLyricsCacheStats(), [lyricRuntimeCount])
@@ -285,6 +314,8 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
     const before = coverStats.bytes
     try {
       await clearAllCoverCache()
+      const next = await getCoverCacheStatsAsync()
+      setCoverStats(next)
       toast.success('封面缓存已清除', before > 0 ? `已释放 ${formatBytes(before)}，手动封面设置保留` : '下次显示封面时会自动重新缓存')
     } catch (err) {
       toast.error('清除封面缓存失败', safeError(err))
@@ -434,13 +465,7 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
             cleaningNow
               ? '正在清理过期缓存与重复歌曲数据…'
               : lastClean
-                ? `上次清洗 ${formatDateTime(lastClean.at)} · 释放 ${formatBytes(lastClean.freedTotalBytes || 0)}${
-                    lastClean.removedApiEntries || lastClean.removedCoverFiles || lastClean.removedLocalTracks + lastClean.removedFavorites + lastClean.mergedHistory > 0
-                      ? ` · 接口 ${lastClean.removedApiEntries} 条 / 封面 ${lastClean.removedCoverFiles} 张 / 去重 ${
-                          lastClean.removedLocalTracks + lastClean.removedFavorites + lastClean.mergedHistory + lastClean.removedPlaylistTracks + lastClean.removedFolders
-                        } 项`
-                      : ' · 数据已很干净'
-                  }`
+                ? `上次清洗 ${formatDateTime(lastClean.at)} · ${lastCleanSummary}`
                 : '启动、回到前台及每 30 分钟自动清理过期接口缓存、超量封面缓存与重复数据'
           }
           right={
@@ -473,7 +498,7 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
           }
         />
         <SetRow
-          title="清除歌词缓存"
+          title="歌词缓存"
           sub={
             lyricStats.count
               ? `已缓存 ${lyricStats.count} 首歌词 · 占用 ${formatBytes(lyricStats.bytes)}`

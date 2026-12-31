@@ -320,6 +320,38 @@ export function getCoverCacheStats(): CoverCacheStats {
   return computeStats()
 }
 
+/**
+ * 以磁盘真实文件为准的封面缓存统计（优先读取原生 coverCacheStats）。
+ * JS 索引可能因历史版本、写入中断或外部清理与磁盘不一致，设置页展示与清理提示统一使用本函数。
+ */
+export async function getCoverCacheStatsAsync(): Promise<CoverCacheStats> {
+  const local = computeStats()
+  const api = bridge()
+  if (api && typeof api.stats === 'function') {
+    try {
+      const real = await api.stats()
+      if (
+        real &&
+        typeof real.count === 'number' &&
+        typeof real.bytes === 'number' &&
+        Number.isFinite(real.count) &&
+        Number.isFinite(real.bytes)
+      ) {
+        const files = Math.max(0, Math.round(real.count))
+        return {
+          ...local,
+          tracks: files > 0 ? local.tracks : 0,
+          files,
+          bytes: Math.max(0, Math.round(real.bytes))
+        }
+      }
+    } catch {
+      // 原生统计不可用时回退索引统计
+    }
+  }
+  return local
+}
+
 /** 立即按 LRU 上限清理封面缓存并移除失效索引，返回释放的文件数与字节数（手动封面保留）。 */
 export function pruneCoverCacheNow(): { removedFiles: number; freedBytes: number } {
   loadIndex()

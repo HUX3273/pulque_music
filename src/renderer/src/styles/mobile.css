@@ -2792,15 +2792,15 @@
   border: none;
   padding: 0;
   color: #7c7c85;
-  font-size: calc(var(--u) * 44);
+  font-size: calc(var(--u) * 42);
   font-weight: 700;
   white-space: nowrap;
   transition: color 0.2s ease, font-size 0.2s ease;
 }
-.qq-pl-tab + .qq-pl-tab { margin-left: calc(var(--u) * 36); }
+.qq-pl-tab + .qq-pl-tab { margin-left: calc(var(--u) * 26); }
 .qq-pl-tab.active {
   color: #f5f5f7;
-  font-size: calc(var(--u) * 50);
+  font-size: calc(var(--u) * 48);
   font-weight: 800;
 }
 .qq-pl-actions {
@@ -6033,7 +6033,7 @@
   to { opacity: 1; transform: translateY(0); }
 }
 .mobile-shell .mobile-page-wrap > * {
-  animation: qqPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: qqPageEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 .qq-search-list .qq-search-row {
   animation: qqFadeUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -14327,7 +14327,6 @@
   background: #09090b;
   color: #fff;
   padding-bottom: calc(var(--u) * 210);
-  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
 }
 .qqa-content { animation: qqa-page-in .42s cubic-bezier(.22, .8, .26, 1) backwards; }
@@ -14542,17 +14541,20 @@
 .qqa-banner-go { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: calc(var(--u) * 2); color: #f3cf94; font-size: calc(var(--u) * 26); font-weight: 500; }
 .qqa-banner-go svg { width: calc(var(--u) * 22); height: calc(var(--u) * 22); }
 .qqa-tabs-wrap {
+  position: -webkit-sticky;
   position: sticky;
   top: 0;
   z-index: 30;
   margin-top: calc(var(--u) * 22);
-  background: linear-gradient(180deg, rgba(9, 9, 11, .97), rgba(9, 9, 11, .88));
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  background: #09090b;
   border-bottom: calc(var(--u) * 1) solid rgba(255, 255, 255, .05);
-  transition: top .22s ease, background .22s ease;
+  transition: background .22s ease;
+  transform: translateZ(0);
 }
-.qqa-page.scrolled .qqa-tabs-wrap { top: calc(env(safe-area-inset-top) + calc(var(--u) * 108)); background: rgba(9, 9, 11, .95); }
+.qqa-page.scrolled .qqa-tabs-wrap {
+  top: calc(env(safe-area-inset-top) + calc(var(--u) * 112));
+  background: #09090b;
+}
 .qqa-tabs {
   position: relative;
   display: flex;
@@ -14741,9 +14743,7 @@
   display: flex;
   align-items: center;
   gap: calc(var(--u) * 14);
-  background: rgba(9, 9, 11, .92);
-  -webkit-backdrop-filter: blur(22px);
-  backdrop-filter: blur(22px);
+  background: #09090b;
   border-bottom: calc(var(--u) * 1) solid rgba(255, 255, 255, .06);
   opacity: 0;
   pointer-events: none;
@@ -20314,7 +20314,7 @@
 
 /* ---------- 全站切页：操作即进入，动画不等待取数 ---------- */
 .mobile-shell .pq-route-enter {
-  animation: pqRouteEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: pqRouteEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 @keyframes pqRouteEnter {
   from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.994); }
@@ -22048,3 +22048,123 @@
 .swipe-pager.swipe-pager-auto {
   transition: height 0.36s cubic-bezier(0.22, 0.8, 0.26, 1);
 }
+
+/* ==========================================================================
+   1.7.25 播放页歌手区（多歌手不撑爆）
+   - 歌手行固定单行高度，字号始终一致；歌手再多也只占一行，可横向滑动查看并点击
+   - 标签胶囊另起一行；右侧渐隐提示可横向滑动
+   ========================================================================== */
+.mobile-full-player .mobile-full-artist-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: 7px 6px;
+  overflow: visible;
+  padding: 0 2px;
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-artist-links.mobile-full-artist-name {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 24px;
+  line-height: 24px;
+  margin-right: 0;
+  padding: 0 26px 0 0;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-artist-links.mobile-full-artist-name::-webkit-scrollbar {
+  display: none;
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-artist-name .mobile-artist-link-item {
+  flex: 0 0 auto;
+  min-width: auto;
+  max-width: none;
+  height: 24px;
+  line-height: 24px;
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-artist-name .mobile-artist-link-btn,
+.mobile-full-player .mobile-full-artist-link-btn {
+  display: inline-block;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+  height: 24px;
+  line-height: 24px;
+  font-size: 17px;
+  font-weight: 700;
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-artist-name .mobile-artist-link-btn {
+  font-size: inherit;
+  font-weight: inherit;
+}
+.mobile-full-player .mobile-full-artist-row .mobile-full-pill-row {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+/* ==========================================================================
+   1.7.25 歌词扫色性能 + 三页横滑落页过渡优化
+   ========================================================================== */
+/* 三页横滑：拖动与落页吸附的 460ms 内保持合成层提升并暂停全部背景动效，动画恢复不与切页过渡抢 GPU */
+.mobile-full-player.settling .mobile-full-page {
+  will-change: transform, opacity;
+}
+.mobile-full-player.settling .pq-bg-fx > span,
+.mobile-full-player.settling .mobile-full-bg-aurora *,
+.mobile-full-player.settling .mobile-full-bg > .mobile-full-bg-cover img {
+  animation-play-state: paused !important;
+}
+
+/* 歌词扫色：只有当前正在扫的那个 token 使用渐变裁切，其余 token 用纯色，
+   避免整行几十个 token 同时维持 background-clip:text 图层并在每次进度变化时全行重绘 */
+.mobile-full-player .mobile-full-lyrics-body .lyric-text {
+  will-change: auto;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text {
+  will-change: transform;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token {
+  color: inherit !important;
+  -webkit-text-fill-color: currentColor !important;
+  background-image: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token.is-sung {
+  color: var(--lyric-accent, #ffffff) !important;
+  -webkit-text-fill-color: var(--lyric-accent, #ffffff) !important;
+  background-image: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-token.is-sweeping {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background-image: linear-gradient(
+    90deg,
+    var(--lyric-accent, #ffffff) 0%,
+    var(--lyric-accent, #ffffff) var(--lyric-char-progress, 0%),
+    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) var(--lyric-char-progress, 0%),
+    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) 100%
+  ) !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  background-repeat: no-repeat !important;
+  background-size: 100% 100% !important;
+}
+

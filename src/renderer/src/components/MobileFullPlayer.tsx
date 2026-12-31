@@ -3,8 +3,6 @@ import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
 import {
-  BellRing,
-  Cast,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -28,7 +26,6 @@ import {
   Settings2,
   Type,
   Share2,
-  ShoppingBag,
   Sparkles,
   Timer,
   Trash2,
@@ -270,16 +267,22 @@ function MobileLyricPreview({
     const end = lyricWindow.index + 1 < lines.length ? lines[lyricWindow.index + 1].time : start + 6000
     const span = Math.max(300, end - start)
     let raf = 0
-    let last = ''
+    let last = -1
+    let hostEl: HTMLElement | null = null
     const tick = () => {
       const el = textRef.current
       if (el) {
+        if (!hostEl) hostEl = el.closest('.mobile-full-player') as HTMLElement | null
+        // 横滑三页手势及落页吸附期间暂停封面歌词预览扫色，避免和切页动画争抢主线程
+        if (hostEl?.classList.contains('dragging') || hostEl?.classList.contains('settling')) {
+          raf = window.requestAnimationFrame(tick)
+          return
+        }
         const nowMs = getSmoothPlaybackTimeMs() + offsetMs
         const pct = Math.max(0, Math.min(100, ((nowMs - start) / span) * 100))
-        const pctText = `${pct.toFixed(2)}%`
-        if (pctText !== last) {
-          el.style.setProperty('--lyric-progress', pctText)
-          last = pctText
+        if (Math.abs(pct - last) >= 0.25) {
+          el.style.setProperty('--lyric-progress', `${pct.toFixed(2)}%`)
+          last = pct
         }
       }
       raf = window.requestAnimationFrame(tick)
@@ -464,6 +467,7 @@ export function MobileFullPlayer() {
   const backdropTouch = useRef<{ x: number; y: number } | null>(null)
   const coverWrapRef = useRef<HTMLDivElement | null>(null)
   const sheetRef = useRef<HTMLDivElement | null>(null)
+  const pagerSettleTimerRef = useRef(0)
 
   useEffect(() => {
     if (!open) return
@@ -573,6 +577,13 @@ export function MobileFullPlayer() {
     let raf = 0
     // 直接切 class，避免横滑刚起手就 setState 触发整页 React 重渲染造成首帧小卡顿
     const setDraggingClass = (on: boolean) => {
+      if (on) {
+        if (pagerSettleTimerRef.current) {
+          window.clearTimeout(pagerSettleTimerRef.current)
+          pagerSettleTimerRef.current = 0
+        }
+        el.classList.remove('settling')
+      }
       el.classList.toggle('dragging', on)
       if (pagerRef.current) pagerRef.current.classList.toggle('dragging', on)
     }
@@ -604,6 +615,14 @@ export function MobileFullPlayer() {
       const visual = getFullPageDragVisual(targetView, 0, window.innerWidth || 400)
       if (pagerRef.current) pagerRef.current.classList.remove('dragging')
       el.classList.remove('dragging')
+      // 吸附过渡 400~420ms：期间继续保持背景动效暂停 + 三页合成层提升，并让歌词滚动/扫色/封面预览扫色让路；
+      // 避免松手瞬间大量动画与扫色同时恢复，和切页过渡抢主线程导致偶发卡顿
+      el.classList.add('settling')
+      if (pagerSettleTimerRef.current) window.clearTimeout(pagerSettleTimerRef.current)
+      pagerSettleTimerRef.current = window.setTimeout(() => {
+        pagerSettleTimerRef.current = 0
+        el.classList.remove('settling')
+      }, 460)
       writeVisual(visual)
       if (next && next !== currentView) setView(next)
     }
@@ -619,7 +638,7 @@ export function MobileFullPlayer() {
       if (!target || !target.closest) return
       if (
         target.closest(
-          '.mobile-sheet, .mobile-more-layer, input, .range-slider, .mobile-full-top, .mobile-full-bottom, .mobile-full-controls, .mobile-full-actions, .mobile-full-lyrics-actions'
+          '.mobile-sheet, .mobile-more-layer, input, .range-slider, .mobile-full-top, .mobile-full-bottom, .mobile-full-controls, .mobile-full-actions, .mobile-full-lyrics-actions, .mobile-full-artist-links'
         )
       ) {
         return
@@ -710,6 +729,12 @@ export function MobileFullPlayer() {
     el.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
       if (raf) window.cancelAnimationFrame(raf)
+      if (pagerSettleTimerRef.current) {
+        window.clearTimeout(pagerSettleTimerRef.current)
+        pagerSettleTimerRef.current = 0
+      }
+      el.classList.remove('dragging', 'settling')
+      if (pagerRef.current) pagerRef.current.classList.remove('dragging')
       if (clickResetTimerRef.current) {
         window.clearTimeout(clickResetTimerRef.current)
         clickResetTimerRef.current = null
@@ -1669,16 +1694,6 @@ export function MobileFullPlayer() {
                     <span className="mm-grid-icon"><MonitorPlay size={25} strokeWidth={1.65} /></span>
                     <span>播放器样式</span>
                   </button>
-                  <button
-                    type="button"
-                    className="mm-grid-item"
-                    onClick={() => {
-                      toast.info('设备投放', '暂未发现同一局域网内可投放的设备', 1800)
-                    }}
-                  >
-                    <span className="mm-grid-icon"><Cast size={24} strokeWidth={1.65} /></span>
-                    <span>设备投放</span>
-                  </button>
                 </div>
 
                 <div className="mm-list">
@@ -1717,26 +1732,6 @@ export function MobileFullPlayer() {
                     <em className="mm-row-value">{qualityLabel || '标准'}</em>
                     <i className="mm-quality-diamond" aria-hidden="true" />
                     <span className="mm-row-hint">开启高品质音质听歌</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => toast.info('设置铃声', '当前版本暂不支持直接设置系统铃声', 1700)}
-                  >
-                    <BellRing size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">设置铃声</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row mm-row-with-hint"
-                    onClick={() => {
-                      if (downloadedInfo) toast.success('已拥有该歌曲', '歌曲已下载到本地，可离线播放', 1600)
-                      else toast.info('单曲购买', '当前版本所有歌曲均可直接播放，无需单独购买', 1800)
-                    }}
-                  >
-                    <ShoppingBag size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">单曲购买</span>
-                    <span className="mm-row-hint">支持送礼卡给好友</span>
                   </button>
                   <button
                     type="button"

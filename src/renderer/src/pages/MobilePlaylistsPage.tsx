@@ -186,7 +186,7 @@ export function MobilePlaylistsPage() {
       <MobileQqHeader
         title={
           <span className="qq-plpage-title">
-            <button type="button" className={tab === 'created' ? 'active' : ''} onClick={() => setTab('created')}>自建歌单</button>
+            <button type="button" className={tab === 'created' ? 'active' : ''} onClick={() => setTab('created')}>我的歌单</button>
             <i />
             <button type="button" className={tab === 'collected' ? 'active' : ''} onClick={() => setTab('collected')}>收藏歌单</button>
           </span>
@@ -201,11 +201,11 @@ export function MobilePlaylistsPage() {
         ignoreSelector="input, textarea"
         className="qq-plpage-pager"
       >
-      <div className="qq-plpage-pane" role="tabpanel" aria-label="自建歌单">
+      <div className="qq-plpage-pane" role="tabpanel" aria-label="我的歌单">
         <>
           <div className="qq-plpage-search">
             <QqSearch size={18} />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索我的自建歌单" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索我的歌单" />
           </div>
 
           <div className="qq-plpage-head">
@@ -305,7 +305,7 @@ export function MobilePlaylistsPage() {
             {visible.length === 0 && (
               <div className="qq-sub-empty">
                 <QqAddPlaylist size={42} />
-                <strong>{playlists.length ? '没有匹配的歌单' : '还没有自建歌单'}</strong>
+                <strong>{playlists.length ? '没有匹配的歌单' : '还没有歌单'}</strong>
                 <span>{playlists.length ? '换个关键词试试' : '点击右上角 + 创建歌单，收藏你喜欢的音乐'}</span>
                 {!playlists.length && <button type="button" className="qq-empty-pill" onClick={() => setCreateOpen(true)}>新建歌单</button>}
               </div>

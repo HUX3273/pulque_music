@@ -58,8 +58,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .mobile-shell .mobile-page-wrap > * {
-    animation: motionPageIn 0.36s var(--ease-motion-out) both;
-    will-change: transform, opacity;
+    animation: motionPageIn 0.36s var(--ease-motion-out) backwards;
   }
   .mobile-shell .mobile-full-player {
     animation: motionFullIn 0.42s var(--ease-motion-out) both;

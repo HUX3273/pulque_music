@@ -37,7 +37,7 @@ import {
   QqSort
 } from '@/components/QqIcons'
 
-type ArtistTab = 'wiki' | 'songs' | 'albums' | 'videos'
+type ArtistTab = 'wiki' | 'songs' | 'albums'
 type SongSort = 'hot' | 'new' | 'name'
 type SongFilter = 'all' | 'free' | 'vip'
 
@@ -101,7 +101,7 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
   const [detail, setDetail] = useState<ArtistDetail | null>(() => peekArtistMemory(id) || null)
   const [loading, setLoading] = useState(() => !peekArtistMemory(id))
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<ArtistTab>('wiki')
+  const [tab, setTab] = useState<ArtistTab>('songs')
   const [imageViewerOpen, setImageViewerOpen] = useState(false)
   const [sort, setSort] = useState<SongSort>('hot')
   const [filter, setFilter] = useState<SongFilter>('all')
@@ -215,7 +215,7 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
     setDetail(cached || null)
     setLoading(!cached)
     setError('')
-    setTab('wiki')
+    setTab('songs')
     setSort('hot')
     setFilter('all')
     setFilterOpen(false)
@@ -316,8 +316,7 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
     return [
       { id: 'wiki' as ArtistTab, label: '百科' },
       { id: 'songs' as ArtistTab, label: '歌曲', count: hotSongs.length },
-      { id: 'albums' as ArtistTab, label: '专辑', count: detail.albumSize || albums.length },
-      { id: 'videos' as ArtistTab, label: '视频' }
+      { id: 'albums' as ArtistTab, label: '专辑', count: detail.albumSize || albums.length }
     ]
   }, [detail, hotSongs.length, albums.length])
 
@@ -780,26 +779,6 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
     )
   }
 
-  const renderVideos = () => (
-    <div className="qqa-tab-panel" key="videos">
-      <div className="qqa-empty">
-        <div className="qqa-empty-icon">
-          <Music2 size={44} />
-        </div>
-        <strong>暂无相关视频</strong>
-        <p>去搜索《{detail?.name || ''}》的 MV 与现场</p>
-        <button
-          type="button"
-          className="qqa-pill-btn"
-          onClick={() => navigate({ name: 'search', query: `${detail?.name || ''} MV` })}
-        >
-          <QqSearch size={24} />
-          搜索视频
-        </button>
-      </div>
-    </div>
-  )
-
   return (
     <div className={`qqa-page${loading ? ' is-loading' : ''}`} ref={rootRef}>
       {detail && (
@@ -1024,7 +1003,6 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
             <div className="qqa-pane" role="tabpanel" aria-label="百科">{renderWiki()}</div>
             <div className="qqa-pane" role="tabpanel" aria-label="歌曲">{renderSongs()}</div>
             <div className="qqa-pane" role="tabpanel" aria-label="专辑">{renderAlbums()}</div>
-            <div className="qqa-pane" role="tabpanel" aria-label="视频">{renderVideos()}</div>
           </SwipePager>
         </div>
       )}

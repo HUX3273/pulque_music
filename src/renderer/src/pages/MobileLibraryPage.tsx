@@ -35,7 +35,7 @@ export function MobileLibraryPage() {
   const recentPlaylists = useRecentPlaylists()
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
-  const [tab, setTab] = useState<'created' | 'collected'>('created')
+  const [tab, setTab] = useState<'created' | 'collected' | 'recent'>('created')
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragTarget, setDragTarget] = useState<number | null>(null)
   const [dragOffset, setDragOffset] = useState(0)
@@ -334,6 +334,82 @@ export function MobileLibraryPage() {
     }
   }
 
+  const playRemoteRecentPlaylist = async (entry: { kind: 'online' | 'chart'; id: string; title: string; cover?: string | null }) => {
+    try {
+      const detail = await window.pulque.api.playlist(entry.id)
+      const tracks = detail?.tracks || []
+      if (!tracks.length) {
+        toast.info('歌单暂无歌曲', entry.title)
+        return
+      }
+      await playAll(tracks, 0)
+      const title = detail?.name || entry.title || '歌单'
+      recordRecentPlaylist({
+        kind: entry.kind,
+        id: entry.id,
+        title,
+        cover: detail?.cover || entry.cover || null,
+        subtitle: `${tracks.length} 首歌曲`
+      })
+      toast.success('开始播放', `${title} · ${tracks.length} 首`)
+    } catch {
+      toast.error('播放歌单失败')
+    }
+  }
+
+  const recentPlaylistRows = useMemo(() => {
+    const rows: {
+      key: string
+      title: string
+      meta: string
+      cover?: string | null
+      seed: string
+      onClick: () => void
+      onPlay: () => void
+    }[] = []
+    for (const entry of recentPlaylists) {
+      if (entry.kind === 'user') {
+        const pl = playlists.find((p) => p.id === entry.id)
+        if (!pl) continue
+        const artistLine = pl.description || pl.tracks.slice(0, 2).map((t) => t.artist[0]).filter(Boolean).join(' · ') || '暂无歌曲'
+        rows.push({
+          key: `user:${pl.id}`,
+          title: pl.name,
+          meta: `${pl.tracks.length}首 · ${artistLine}`,
+          cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || entry.cover || null,
+          seed: pl.name,
+          onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
+          onPlay: () => {
+            playPlaylist(pl.id).catch(() => undefined)
+          }
+        })
+      } else {
+        const title = entry.title || '歌单'
+        const remoteKind: 'online' | 'chart' = entry.kind === 'chart' ? 'chart' : 'online'
+        const remoteEntry = { kind: remoteKind, id: entry.id, title, cover: entry.cover || null }
+        rows.push({
+          key: `${entry.kind}:${entry.id}`,
+          title,
+          meta: entry.subtitle || (remoteKind === 'chart' ? '排行榜' : '歌单'),
+          cover: entry.cover || null,
+          seed: title,
+          onClick: () =>
+            navigate({
+              name: 'playlist',
+              id: entry.id,
+              kind: remoteKind,
+              title,
+              cover: entry.cover || null
+            }),
+          onPlay: () => {
+            playRemoteRecentPlaylist(remoteEntry).catch(() => undefined)
+          }
+        })
+      }
+    }
+    return rows
+  }, [recentPlaylists, playlists, navigate])
+
   const recentCards = useMemo(() => {
     type RecentCard = {
       key: string
@@ -576,10 +652,13 @@ export function MobileLibraryPage() {
       <section className="qq-playlists-section">
         <div className="qq-pl-tabs">
           <button type="button" className={`qq-pl-tab${tab === 'created' ? ' active' : ''}`} onClick={() => setTab('created')}>
-            自建歌单 {playlists.length}
+            我的歌单 {playlists.length}
           </button>
           <button type="button" className={`qq-pl-tab${tab === 'collected' ? ' active' : ''}`} onClick={() => setTab('collected')}>
             收藏歌单 0
+          </button>
+          <button type="button" className={`qq-pl-tab${tab === 'recent' ? ' active' : ''}`} onClick={() => setTab('recent')}>
+            最近播放歌单 {recentPlaylistRows.length}
           </button>
           <div className="qq-pl-actions">
             <button type="button" onClick={() => setCreateOpen(true)} aria-label="新建歌单"><QqPlus size={22} /></button>
@@ -590,13 +669,13 @@ export function MobileLibraryPage() {
 
         <SwipePager
           autoHeight
-          index={tab === 'created' ? 0 : 1}
-          count={2}
-          onIndexChange={(i) => setTab(i === 0 ? 'created' : 'collected')}
+          index={tab === 'created' ? 0 : tab === 'collected' ? 1 : 2}
+          count={3}
+          onIndexChange={(i) => setTab(i === 0 ? 'created' : i === 1 ? 'collected' : 'recent')}
           ignoreSelector="input, textarea"
           className="qq-pl-pager"
         >
-        <div className="qq-pl-pane" role="tabpanel" aria-label="自建歌单">
+        <div className="qq-pl-pane" role="tabpanel" aria-label="我的歌单">
           <div className={`qq-pl-list${settling ? ' settling' : ''}`} ref={listRef}>
             {playlists.map((pl) => {
               const isDragging = dragId === pl.id
@@ -661,6 +740,40 @@ export function MobileLibraryPage() {
             <strong>暂无收藏歌单</strong>
             <em>去歌单广场发现更多好音乐</em>
             <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
+          </div>
+        </div>
+        <div className="qq-pl-pane" role="tabpanel" aria-label="最近播放歌单">
+          <div className="qq-pl-list">
+            {recentPlaylistRows.map((row) => (
+              <div key={row.key} className="qq-pl-row" onClick={row.onClick}>
+                <div className="qq-pl-cover">
+                  <Cover src={row.cover || undefined} seed={row.seed} className="qq-pl-cover-inner" />
+                  <button
+                    type="button"
+                    className="qq-pl-play"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      row.onPlay()
+                    }}
+                    aria-label="播放歌单"
+                  >
+                    <QqPlay size={13} />
+                  </button>
+                </div>
+                <div className="qq-pl-info">
+                  <div className="qq-pl-name">{row.title}</div>
+                  <div className="qq-pl-meta">{row.meta}</div>
+                </div>
+              </div>
+            ))}
+            {recentPlaylistRows.length === 0 && (
+              <div className="qq-pl-empty qq-collected-empty">
+                <span><QqQueue size={22} /></span>
+                <strong>还没有播放过歌单</strong>
+                <em>从我的歌单、歌单广场或排行榜中打开并播放后，会出现在这里</em>
+                <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
+              </div>
+            )}
           </div>
         </div>
         </SwipePager>

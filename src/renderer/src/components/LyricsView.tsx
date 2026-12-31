@@ -183,40 +183,54 @@ export function LyricsView({
     }
     const el = container.querySelector(activeIndex >= 0 ? '.lyric-line.active' : '.lyric-line') as HTMLElement | null
     if (!el) return
-    const top = el.offsetTop - container.clientHeight * scrollRatio + el.clientHeight / 2
-    const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, top))
-    const parsedChanged = lastParsedRef.current !== parsed
-    lastParsedRef.current = parsed
-    cancelAutoScroll()
-    if (parsedChanged) {
-      // 切歌/首次解析时直接定位到当前行，不做长距离滚动动画
-      container.scrollTop = target
-      return
-    }
-    const startTop = container.scrollTop
-    const dist = target - startTop
-    if (Math.abs(dist) <= 1) return
-    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduce) {
-      container.scrollTop = target
-      return
-    }
-    // 自制动效滚动：更长的缓出时长 + 柔和的 quintOut 曲线，让上下句切换像被“托住”一样丝滑，
-    // 避免原先短促的 320ms 突进造成的生硬感；只用 rAF 写 scrollTop，不触发 React 重渲染。
-    const duration = Math.max(520, Math.min(780, 440 + Math.abs(dist) * 0.52))
-    const startAt = performance.now()
-    const step = (now: number) => {
-      const t = Math.min(1, Math.max(0, (now - startAt) / duration))
-      const eased = 1 - Math.pow(1 - t, 4.2)
-      container.scrollTop = startTop + dist * eased
-      if (t < 1) {
-        scrollAnimRef.current = window.requestAnimationFrame(step)
-      } else {
-        scrollAnimRef.current = 0
+    const playerEl = container.closest('.mobile-full-player') as HTMLElement | null
+    const performScroll = () => {
+      if (!container.isConnected) return
+      const top = el.offsetTop - container.clientHeight * scrollRatio + el.clientHeight / 2
+      const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, top))
+      const parsedChanged = lastParsedRef.current !== parsed
+      lastParsedRef.current = parsed
+      cancelAutoScroll()
+      if (parsedChanged) {
+        // 切歌/首次解析时直接定位到当前行，不做长距离滚动动画
         container.scrollTop = target
+        return
       }
+      const startTop = container.scrollTop
+      const dist = target - startTop
+      if (Math.abs(dist) <= 1) return
+      const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (reduce) {
+        container.scrollTop = target
+        return
+      }
+      // 自制动效滚动：更长的缓出时长 + 柔和的 quintOut 曲线，让上下句切换像被“托住”一样丝滑，
+      // 避免原先短促的 320ms 突进造成的生硬感；只用 rAF 写 scrollTop，不触发 React 重渲染。
+      const duration = Math.max(520, Math.min(780, 440 + Math.abs(dist) * 0.52))
+      const startAt = performance.now()
+      const step = (now: number) => {
+        const t = Math.min(1, Math.max(0, (now - startAt) / duration))
+        const eased = 1 - Math.pow(1 - t, 4.2)
+        container.scrollTop = startTop + dist * eased
+        if (t < 1) {
+          scrollAnimRef.current = window.requestAnimationFrame(step)
+        } else {
+          scrollAnimRef.current = 0
+          container.scrollTop = target
+        }
+      }
+      scrollAnimRef.current = window.requestAnimationFrame(step)
     }
-    scrollAnimRef.current = window.requestAnimationFrame(step)
+    // 三页横滑吸附过渡期间不滚动歌词：把主线程布局/绘制完整让给切页动画，落页后再定位当前行
+    let delayTimer = 0
+    if (playerEl && (playerEl.classList.contains('dragging') || playerEl.classList.contains('settling'))) {
+      delayTimer = window.setTimeout(performScroll, 460)
+    } else {
+      performScroll()
+    }
+    return () => {
+      if (delayTimer) window.clearTimeout(delayTimer)
+    }
   }, [activeIndex, parsed, scrollRatio, autoScroll, active, cancelAutoScroll, fontSize])
 
   useEffect(() => {
@@ -227,8 +241,12 @@ export function LyricsView({
     const start = lines[activeIndex]?.time ?? 0
     const end = activeIndex + 1 < lines.length ? lines[activeIndex + 1].time : start + 6000
     const span = Math.max(300, end - start)
+    // 当前行节点在整个生效周期内不变：不要每帧 querySelector 遍历上百行歌词节点
+    const activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
+    const fullPlayerEl = container.closest('.mobile-full-player') as HTMLElement | null
     let raf = 0
     let lastLine: HTMLElement | null = null
+    let sweepingToken: HTMLElement | null = null
     let tokens: HTMLElement[] = []
     let widths: number[] = []
     let totalWidth = 0
@@ -243,9 +261,10 @@ export function LyricsView({
 
     const resetTokens = () => {
       for (const token of tokens) {
-        token.classList.remove('is-sung')
+        token.classList.remove('is-sung', 'is-sweeping')
         token.style.removeProperty('--lyric-char-progress')
       }
+      sweepingToken = null
     }
 
     const measure = (lineEl: HTMLElement) => {
@@ -256,6 +275,28 @@ export function LyricsView({
       lastBoundary = -2
       lastBoundaryPct = -1
       lastLegacyPct = -1
+    }
+
+    /** 只在跨过 token 边界时增量更新相邻 token 状态，避免整行几十个节点同时触发样式重算 */
+    const applyBoundary = (next: number) => {
+      const prev = lastBoundary
+      if (next === prev) return
+      if (prev < 0) {
+        for (let i = 0; i < Math.min(next, tokens.length); i++) tokens[i].classList.add('is-sung')
+      } else if (next > prev) {
+        for (let i = prev; i < Math.min(next, tokens.length); i++) {
+          tokens[i].classList.add('is-sung')
+          tokens[i].classList.remove('is-sweeping')
+          tokens[i].style.removeProperty('--lyric-char-progress')
+        }
+      } else {
+        for (let i = next; i < Math.min(prev, tokens.length); i++) {
+          tokens[i].classList.remove('is-sung', 'is-sweeping')
+          tokens[i].style.removeProperty('--lyric-char-progress')
+        }
+      }
+      lastBoundary = next
+      lastBoundaryPct = -1
     }
 
     const paint = (lineEl: HTMLElement, ratio: number) => {
@@ -290,58 +331,58 @@ export function LyricsView({
         }
         acc += width
       }
-      if (boundary !== lastBoundary) {
-        // 只在扫色跨过 token 边界时更新已唱状态，避免每帧遍历全部文字节点
-        for (let i = 0; i < tokens.length; i++) {
-          if (i < boundary) tokens[i].classList.add('is-sung')
-          else tokens[i].classList.remove('is-sung')
-          tokens[i].style.removeProperty('--lyric-char-progress')
-        }
-        lastBoundary = boundary
-        lastBoundaryPct = -1
+      applyBoundary(boundary)
+      const current = boundary < tokens.length ? tokens[boundary] : null
+      if (sweepingToken && sweepingToken !== current) {
+        sweepingToken.classList.remove('is-sweeping')
+        sweepingToken.style.removeProperty('--lyric-char-progress')
       }
-      if (boundary < tokens.length) {
+      if (current) {
+        if (!current.classList.contains('is-sweeping')) current.classList.add('is-sweeping')
+        sweepingToken = current
         const width = widths[boundary]
         const pct = width > 0 ? Math.max(0, Math.min(100, ((target - acc) / width) * 100)) : 100
         if (Math.abs(pct - lastBoundaryPct) >= 0.35) {
-          tokens[boundary].style.setProperty('--lyric-char-progress', `${pct.toFixed(2)}%`)
+          current.style.setProperty('--lyric-char-progress', `${pct.toFixed(2)}%`)
           lastBoundaryPct = pct
         }
+      } else {
+        sweepingToken = null
       }
     }
 
     const tick = () => {
-      const lineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
-      if (lineEl) {
-        if (lastLine && lastLine !== lineEl) {
-          lastLine.style.removeProperty('--lyric-progress')
-          lastLine.style.removeProperty('--lyric-progress-px')
-        }
-        lastLine = lineEl
-        const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
-        const seekRev = getPlaybackSeekRevision()
-        if (seekRev !== lastSeekRev) {
-          lastSeekRev = seekRev
-          lastRatio = -1
-        }
-        let ratio = Math.max(0, Math.min(1, (nowMs - start) / span))
-        if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
-        lastRatio = ratio
-        paint(lineEl, ratio)
+      if (!activeLineEl) return
+      // 横滑切换三页及落页吸附期间暂停扫色写入，把主线程/合成器让给切页手势
+      if (fullPlayerEl?.classList.contains('dragging') || fullPlayerEl?.classList.contains('settling')) {
+        raf = window.requestAnimationFrame(tick)
+        return
       }
+      if (lastLine && lastLine !== activeLineEl) {
+        lastLine.style.removeProperty('--lyric-progress')
+        lastLine.style.removeProperty('--lyric-progress-px')
+      }
+      lastLine = activeLineEl
+      const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
+      const seekRev = getPlaybackSeekRevision()
+      if (seekRev !== lastSeekRev) {
+        lastSeekRev = seekRev
+        lastRatio = -1
+      }
+      let ratio = Math.max(0, Math.min(1, (nowMs - start) / span))
+      if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
+      lastRatio = ratio
+      paint(activeLineEl, ratio)
       raf = window.requestAnimationFrame(tick)
     }
 
     let resizeObserver: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined') {
-      const activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
-      if (activeLineEl) {
-        resizeObserver = new ResizeObserver(() => {
-          // 视口旋转/字号变化引起折行时重新测量 token 宽度
-          measuredFor = null
-        })
-        resizeObserver.observe(activeLineEl)
-      }
+    if (typeof ResizeObserver !== 'undefined' && activeLineEl) {
+      resizeObserver = new ResizeObserver(() => {
+        // 视口旋转/字号变化引起折行时重新测量 token 宽度
+        measuredFor = null
+      })
+      resizeObserver.observe(activeLineEl)
     }
 
     tick()
