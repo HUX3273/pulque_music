@@ -96,6 +96,22 @@ const LYRIC_COLOR_PRESETS = [
   { value: '#f7a9c4', label: '樱粉', desc: '柔和粉色' },
   { value: '#9bd2ff', label: '天青', desc: '通透浅蓝' }
 ] as const
+const BG_EFFECT_OPTIONS = [
+  { id: 'aurora', label: '流光', desc: '极光与光带缓缓游走' },
+  { id: 'nebula', label: '星云', desc: '封面色彩如星云呼吸' },
+  { id: 'tide', label: '潮汐', desc: '柔光如潮水漫过屏幕' },
+  { id: 'prism', label: '棱镜', desc: '多束折射光缓慢流转' },
+  { id: 'pulse', label: '涟漪', desc: '光环随节拍层层荡开' },
+  { id: 'off', label: '关闭', desc: '仅保留静态模糊封面' }
+] as const
+type BgEffectId = (typeof BG_EFFECT_OPTIONS)[number]['id']
+function normalizeBgEffect(input?: string): BgEffectId {
+  const v = String(input || '').trim()
+  return BG_EFFECT_OPTIONS.some((o) => o.id === v) ? (v as BgEffectId) : 'aurora'
+}
+function bgEffectLabel(id: string): string {
+  return BG_EFFECT_OPTIONS.find((o) => o.id === id)?.label || '流光'
+}
 function normalizeLyricColor(input?: string): string {
   const v = String(input || '').trim()
   return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '#ffffff'
@@ -380,6 +396,7 @@ export function MobileFullPlayer() {
   const lyricsFontSize = useSettingsStore((s) => s.settings.lyricsFontSize || 21)
   const lyricsAutoScroll = useSettingsStore((s) => s.settings.lyricsAutoScroll !== false)
   const lyricColor = normalizeLyricColor(useSettingsStore((s) => s.settings.lyricColor))
+  const bgEffect = normalizeBgEffect(useSettingsStore((s) => s.settings.playerBgEffect))
   const lyricAccentDim = useMemo(() => colorWithAlpha(lyricColor, 0.42), [lyricColor])
   const lyricOffsets = useLibraryStore((s) => s.lyricOffsets)
   const setLyricOffset = useLibraryStore((s) => s.setLyricOffset)
@@ -393,7 +410,7 @@ export function MobileFullPlayer() {
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
 
   const [view, setView] = useState<FullPlayerPage>('cover')
-  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed'>('main')
+  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed' | 'bgEffect'>('main')
   const [artistNavigating, setArtistNavigating] = useState(false)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -1227,7 +1244,8 @@ export function MobileFullPlayer() {
         fullPlayerClosing && 'closing',
         `view-${view}`,
         view === 'lyrics' && 'lyrics-active',
-        view === 'detail' && 'detail-active'
+        view === 'detail' && 'detail-active',
+        `bg-fx-${bgEffect}`
       )}
       style={{ '--lyric-accent': lyricColor, '--lyric-accent-dim': lyricAccentDim } as CSSProperties}
       onClickCapture={(e) => {
@@ -1243,16 +1261,61 @@ export function MobileFullPlayer() {
             <img src={resolvedCoverUrl} alt="" draggable={false} />
           </div>
         )}
-        <div className="mobile-full-bg-aurora" aria-hidden="true">
-          <span className="mobile-full-aura mobile-full-aura-a" />
-          <span className="mobile-full-aura mobile-full-aura-b" />
-          <span className="mobile-full-aura mobile-full-aura-c" />
-          <span className="mobile-full-aura mobile-full-aura-d" />
-          <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-a" />
-          <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-b" />
-          <span className="mobile-full-bg-sheen" />
-          <span className="mobile-full-bg-glow" />
-        </div>
+        {bgEffect !== 'off' && (
+          <div className={`mobile-full-bg-aurora pq-bg-fx pq-bg-fx-${bgEffect}`} aria-hidden="true">
+            {bgEffect === 'aurora' && (
+              <>
+                <span className="mobile-full-aura mobile-full-aura-a" />
+                <span className="mobile-full-aura mobile-full-aura-b" />
+                <span className="mobile-full-aura mobile-full-aura-c" />
+                <span className="mobile-full-aura mobile-full-aura-d" />
+                <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-a" />
+                <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-b" />
+                <span className="mobile-full-bg-sheen" />
+                <span className="mobile-full-bg-glow" />
+              </>
+            )}
+            {bgEffect === 'nebula' && (
+              <>
+                <span className="pq-nebula pq-nebula-1" />
+                <span className="pq-nebula pq-nebula-2" />
+                <span className="pq-nebula pq-nebula-3" />
+                <span className="pq-nebula pq-nebula-4" />
+                <span className="pq-nebula-swirl" />
+                <span className="pq-nebula-core" />
+              </>
+            )}
+            {bgEffect === 'tide' && (
+              <>
+                <span className="pq-tide-band pq-tide-band-a" />
+                <span className="pq-tide-band pq-tide-band-b" />
+                <span className="pq-tide-band pq-tide-band-c" />
+                <span className="pq-tide-foam" />
+                <span className="pq-tide-glow" />
+              </>
+            )}
+            {bgEffect === 'prism' && (
+              <>
+                <span className="pq-prism-halo" />
+                <span className="pq-prism-beam pq-prism-beam-a" />
+                <span className="pq-prism-beam pq-prism-beam-b" />
+                <span className="pq-prism-beam pq-prism-beam-c" />
+                <span className="pq-prism-flare" />
+              </>
+            )}
+            {bgEffect === 'pulse' && (
+              <>
+                <span className="pq-pulse-core" />
+                <span className="pq-pulse-ring pq-pulse-ring-1" />
+                <span className="pq-pulse-ring pq-pulse-ring-2" />
+                <span className="pq-pulse-ring pq-pulse-ring-3" />
+                <span className="pq-pulse-ring pq-pulse-ring-4" />
+                <span className="pq-pulse-wing pq-pulse-wing-a" />
+                <span className="pq-pulse-wing pq-pulse-wing-b" />
+              </>
+            )}
+          </div>
+        )}
         <span className="mobile-full-bg-vignette" aria-hidden="true" />
       </div>
       <div className="mobile-full-shade" />
@@ -1689,6 +1752,16 @@ export function MobileFullPlayer() {
                   <button
                     type="button"
                     className="mm-row"
+                    onClick={() => setMoreSub('bgEffect')}
+                  >
+                    <Sparkles size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">播放背景动效</span>
+                    <span className="mm-row-hint">{bgEffectLabel(bgEffect)}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
                     onClick={() => setMoreSub('speed')}
                   >
                     <Gauge size={21} strokeWidth={1.6} />
@@ -1785,6 +1858,53 @@ export function MobileFullPlayer() {
                     <ChevronRight size={18} className="mm-row-arrow" />
                   </button>
                 </div>
+              </div>
+            ) : moreSub === 'bgEffect' ? (
+              <div className="mm-sub mm-bgfx-sub">
+                <div className="mm-sub-head">
+                  <button
+                    type="button"
+                    className="mm-sub-back"
+                    onClick={() => setMoreSub('main')}
+                    aria-label="返回更多菜单"
+                  >
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>播放背景动效</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-bgfx-grid" role="radiogroup" aria-label="播放背景动效">
+                  {BG_EFFECT_OPTIONS.map((opt) => {
+                    const active = bgEffect === opt.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        aria-pressed={active}
+                        className={cn('mm-bgfx-card', active && 'active')}
+                        onClick={() => {
+                          if (active) return
+                          updateSettings({ playerBgEffect: opt.id })
+                          toast.info(`背景动效：${opt.label}`, undefined, 1200)
+                        }}
+                      >
+                        <span className={`mm-bgfx-thumb is-${opt.id}`} aria-hidden="true">
+                          <i />
+                          <b />
+                          <u />
+                        </span>
+                        <span className="mm-bgfx-meta">
+                          <strong>{opt.label}</strong>
+                          {active && <Check size={16} className="mm-bgfx-check" />}
+                        </span>
+                        <em className="mm-bgfx-desc">{opt.desc}</em>
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="mm-bgfx-note">播放界面、歌词界面与歌曲信息界面同步生效；全部动效采用无缝循环，切换后立即应用并随账号云同步。</p>
               </div>
             ) : moreSub === 'speed' ? (
               <div className="mm-sub">

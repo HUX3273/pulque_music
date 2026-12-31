@@ -57,6 +57,7 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'lyricsFontSize',
   'lyricsAutoScroll',
   'lyricColor',
+  'playerBgEffect',
   'enabledSources',
   'musicFreeUrl',
   'aiLabEnabled',

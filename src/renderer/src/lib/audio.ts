@@ -34,6 +34,9 @@ export class AudioEngine {
   private loading = false
   private hasSrc = false
   private intentionalPauseUntil = 0
+  /** 被系统音频焦点/其他应用打断时的临时压低系数（不改变用户持久化的音量） */
+  private duckFactor = 1
+  private baseVolume = 0.8
 
   onTime?: (seconds: number) => void
   onDuration?: (seconds: number) => void
@@ -308,7 +311,14 @@ export class AudioEngine {
   }
 
   setVolume(v: number): void {
-    this.audio.volume = clamp(v, 0, 1)
+    this.baseVolume = clamp(v, 0, 1)
+    this.audio.volume = clamp(this.baseVolume * this.duckFactor, 0, 1)
+  }
+
+  /** 临时闪避（duck）：0.25 表示压低到 25%，恢复时传 1 */
+  setDuckFactor(factor: number): void {
+    this.duckFactor = clamp(factor, 0, 1)
+    this.audio.volume = clamp(this.baseVolume * this.duckFactor, 0, 1)
   }
 
   setMuted(m: boolean): void {

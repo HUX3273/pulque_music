@@ -275,6 +275,8 @@ public class PulqueNativePlugin extends Plugin {
             if (progress != null) s.progress = Math.max(0f, Math.min(1f, progress.floatValue()));
             Integer lineDuration = call.getInt("lineDurationMs");
             if (lineDuration != null) s.lineDurationMs = Math.max(0, lineDuration);
+            String progressKey = call.getString("progressKey");
+            if (progressKey != null) s.progressKey = progressKey;
         }
         // 高频进度同步不写盘、不刷新通知栏，避免每帧 SharedPreferences 写入和通知重建造成卡顿/闪烁
         if (persist) PlaybackService.persistLyricState(ctx);

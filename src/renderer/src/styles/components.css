@@ -3363,13 +3363,27 @@
 .full-right .lyric-line.active .lyric-text,
 .lyrics-view .lyric-line.active .lyric-text,
 .np-lyrics-wrap .lyrics-view .lyric-line.active .lyric-text {
+  color: var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) !important;
+  -webkit-text-fill-color: currentColor;
+  background-image: none !important;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  text-shadow: none !important;
+  font-weight: 600 !important;
+  transform: scale(1.045);
+  transform-origin: left center;
+}
+/* 逐 token 独立扫色：多行折行后严格沿阅读顺序推进，不会两行同时变色 */
+.lyrics-view .lyric-line.active .lyric-token {
+  display: inline-block;
+  white-space: pre;
   color: transparent !important;
   -webkit-text-fill-color: transparent;
   background-image: linear-gradient(
     90deg,
     var(--lyric-accent, #ffffff) 0%,
-    var(--lyric-accent, #ffffff) var(--lyric-progress, 100%),
-    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) var(--lyric-progress, 100%),
+    var(--lyric-accent, #ffffff) var(--lyric-char-progress, 0%),
+    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) var(--lyric-char-progress, 0%),
     var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) 100%
   );
   -webkit-background-clip: text;
@@ -3377,9 +3391,11 @@
   background-repeat: no-repeat;
   background-size: 100% 100%;
   text-shadow: none !important;
-  font-weight: 600 !important;
-  transform: scale(1.045);
-  transform-origin: left center;
+}
+.lyrics-view .lyric-line.active .lyric-token.is-sung {
+  color: var(--lyric-accent, #ffffff) !important;
+  -webkit-text-fill-color: var(--lyric-accent, #ffffff);
+  background-image: none !important;
 }
 .lyrics-view .lyric-line {
   transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, color 0.28s ease;

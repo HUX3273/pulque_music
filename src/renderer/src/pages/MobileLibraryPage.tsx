@@ -455,23 +455,25 @@ export function MobileLibraryPage() {
           >
             {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
           </button>
-          <button
-            type="button"
-            className="qq-minecard-name"
-            onClick={openProfile}
-            aria-label="查看个人资料"
-          >
-            <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
-          </button>
-          <button
-            type="button"
-            className="qq-minecard-today"
-            onClick={() => navigate({ name: 'history' })}
-            aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}
-          >
-            <em>{todayPlays}</em>
-            <span>今日收听</span>
-          </button>
+          <div className="qq-minecard-head">
+            <button
+              type="button"
+              className="qq-minecard-name"
+              onClick={openProfile}
+              aria-label="查看个人资料"
+            >
+              <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
+            </button>
+            <button
+              type="button"
+              className="qq-minecard-today"
+              onClick={() => navigate({ name: 'history' })}
+              aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}
+            >
+              <em>{todayPlays}</em>
+              <span>今日收听</span>
+            </button>
+          </div>
           <div className="qq-minecard-badges">
             <button
               type="button"

@@ -93,6 +93,7 @@ public class DesktopLyricOverlay {
     private long progressStampMs = 0L;
     private int lineDurationMs = 0;
     private float renderedProgress = -1f;
+    private String progressKey = "";
     private boolean frameLoopActive = false;
 
     /** 当前方向下记住的垂直位置（-1 表示使用默认位置）。 */
@@ -202,17 +203,37 @@ public class DesktopLyricOverlay {
         boolean showTransChanged = showTranslation != s.showTranslation;
         boolean playingChanged = playing != s.playing;
         boolean lockedChanged = locked != s.locked;
-        boolean progressiveChanged = karaoke != (s.hasKaraoke || s.lineDurationMs > 0);
+        boolean newKaraoke = s.hasKaraoke || s.lineDurationMs > 0;
+        boolean progressiveChanged = karaoke != newKaraoke;
+        int newDuration = Math.max(600, s.lineDurationMs);
+        float incomingBase = Math.max(0f, Math.min(1f, s.progress));
+        String incomingKey = s.progressKey == null ? "" : s.progressKey;
+        boolean keyChanged = !TextUtils.equals(progressKey, incomingKey);
+        long nowTick = SystemClock.elapsedRealtime();
+        boolean resetProgressAnchor = firstShow || textChanged || keyChanged || playingChanged
+                || progressiveChanged || newDuration != lineDurationMs || !s.playing || !newKaraoke;
+        if (resetProgressAnchor) {
+            baseProgress = incomingBase;
+            progressStampMs = nowTick;
+        } else {
+            // 同一句、同一播放状态：原生端已按行时长 60fps 连续外推，JS 跨桥节拍偶有落后或抖动时不允许把进度往回拉，
+            // 否则悬浮歌词高亮前沿会反复回跳；只有明确换句/seek（progressKey 变化）才重置基准。
+            float predicted = baseProgress + Math.max(0L, nowTick - progressStampMs) / (float) lineDurationMs;
+            predicted = Math.max(0f, Math.min(1f, predicted));
+            if (incomingBase >= predicted - 0.012f) {
+                baseProgress = incomingBase;
+                progressStampMs = nowTick;
+            }
+        }
         fontSizeSp = newSize;
         highlightColor = newColor;
         opacity = newOpacity;
         showTranslation = s.showTranslation;
         playing = s.playing;
         locked = s.locked;
-        karaoke = s.hasKaraoke || s.lineDurationMs > 0;
-        lineDurationMs = Math.max(600, s.lineDurationMs);
-        baseProgress = Math.max(0f, Math.min(1f, s.progress));
-        progressStampMs = SystemClock.elapsedRealtime();
+        karaoke = newKaraoke;
+        lineDurationMs = newDuration;
+        progressKey = incomingKey;
 
         if (!attached) {
             show();

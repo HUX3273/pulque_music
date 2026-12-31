@@ -996,7 +996,11 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
                 >
                   <span>{t.label}</span>
                   {typeof t.count === 'number' && <em>{t.count}</em>}
-                  {tab === t.id && <ChevronDown size={22} className="qqa-tab-caret" />}
+                  <ChevronDown
+                    size={22}
+                    className={`qqa-tab-caret${tab === t.id ? ' on' : ''}`}
+                    aria-hidden={tab !== t.id}
+                  />
                 </button>
               ))}
               <span

@@ -15,9 +15,16 @@ import android.provider.Settings;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -84,6 +91,10 @@ public class PlaybackService extends Service {
             try {
                 svc.isPlaying = false;
                 svc.foregroundActive = false;
+                svc.focusLostTransient = false;
+                svc.focusLostPermanent = false;
+                svc.focusDucked = false;
+                svc.abandonAudioFocus();
                 svc.coverGeneration++;
                 svc.coverBitmap = null;
                 svc.coverUrl = "";
@@ -185,6 +196,8 @@ public class PlaybackService extends Service {
         public float opacity = 0.92f;
         public float progress = 0f;
         public int lineDurationMs = 0;
+        /** 行/跳转标识：变化时（换句或用户 seek）才允许进度回退 */
+        public String progressKey = "";
     }
 
     private static final String LYRIC_PREFS = "qiyin_desktop_lyric";
@@ -344,6 +357,130 @@ public class PlaybackService extends Service {
     private OkHttpClient httpClient;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    // 音频焦点（被来电/导航/其他应用播放音频打断时的暂停、闪避与恢复）
+    private AudioManager audioManager;
+    private Object audioFocusRequest;
+    private boolean hasAudioFocus = false;
+    private boolean focusLostTransient = false;
+    private boolean focusLostPermanent = false;
+    private boolean focusDucked = false;
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
+        @Override
+        public void onAudioFocusChange(int focusChange) {
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                focusLostPermanent = true;
+                focusLostTransient = false;
+                focusDucked = false;
+                if (isPlaying || playing || lyricState.playing) {
+                    pauseForAudioFocus(false);
+                } else {
+                    abandonAudioFocus();
+                }
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                focusLostTransient = true;
+                focusLostPermanent = false;
+                if (isPlaying || playing || lyricState.playing) {
+                    pauseForAudioFocus(true);
+                }
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                // 导航提示音等允许闪避的场景：不暂停，临时压低音量，结束后恢复原音量
+                if (isPlaying && !focusDucked) {
+                    focusDucked = true;
+                    sendAction("audio_focus_duck");
+                }
+            } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                hasAudioFocus = true;
+                if (focusDucked) {
+                    focusDucked = false;
+                    sendAction("audio_focus_unduck");
+                }
+                if (focusLostTransient) {
+                    focusLostTransient = false;
+                    if (!focusLostPermanent) sendAction("audio_focus_gain");
+                }
+                focusLostPermanent = false;
+            }
+        }
+    };
+
+    private boolean requestAudioFocusIfNeeded() {
+        if (hasAudioFocus) return true;
+        if (audioManager == null) {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        }
+        if (audioManager == null) return true;
+        try {
+            int result;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (audioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            // 被其他应用短时占用时暂停并在结束后恢复，而不是一直压低音量听不清
+                            .setWillPauseWhenDucked(true)
+                            .setAcceptsDelayedFocusGain(false)
+                            .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                            .build();
+                }
+                result = audioManager.requestAudioFocus((AudioFocusRequest) audioFocusRequest);
+            } else {
+                @SuppressWarnings("deprecation")
+                int legacy = audioManager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                result = legacy;
+            }
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                hasAudioFocus = true;
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private void abandonAudioFocus() {
+        if (audioManager != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    if (audioFocusRequest != null) {
+                        audioManager.abandonAudioFocusRequest((AudioFocusRequest) audioFocusRequest);
+                    }
+                } else {
+                    @SuppressWarnings("deprecation")
+                    int ignored = audioManager.abandonAudioFocus(audioFocusListener);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        hasAudioFocus = false;
+        focusDucked = false;
+    }
+
+    /** 因音频焦点丢失而暂停：同步服务/通知/媒体会话状态，并把打断类型交给 JS 管理自动续播资格。 */
+    private void pauseForAudioFocus(boolean transientLoss) {
+        basePositionMs = currentPosition();
+        baseTimeMs = SystemClock.elapsedRealtime();
+        isPlaying = false;
+        playing = false;
+        lyricState.playing = false;
+        if (transientLoss) {
+            // 保存焦点请求以继续接收系统 GAIN 回调，但不再视为“当前持有焦点”：
+            // 若用户在打断期间手动点播放，必须重新向系统申请，不能直接与对方应用同时出声。
+            hasAudioFocus = false;
+        }
+        if (lyricOverlay != null) lyricOverlay.update(lyricState);
+        setSustainedPlayback(false);
+        if (!transientLoss) abandonAudioFocus();
+        updateSession();
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification());
+            foregroundActive = true;
+        } catch (Exception ignored) {
+        }
+        sendAction(transientLoss ? "audio_focus_loss_transient" : "audio_focus_loss");
+    }
 
     /**
      * 锁屏/切到后台时保持 CPU 与 Wi-Fi 不休眠，避免 WebView 的 HTML5 音频被系统挂起
@@ -376,6 +513,11 @@ public class PlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        try {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        } catch (Exception ignored) {
+            audioManager = null;
+        }
         ensureLyricStateLoaded(this);
         lyricOverlay = new DesktopLyricOverlay(this, new DesktopLyricOverlay.Host() {
             @Override
@@ -830,6 +972,49 @@ public class PlaybackService extends Service {
         }).start();
     }
 
+    private Icon lyricActionIconOn;
+    private Icon lyricActionIconOff;
+
+    /**
+     * 通知栏桌面歌词入口图标：按歌词页“译”按钮的圆角方章字形风格绘制“桌”字。
+     * 开启态为实心圆角方章 + 镂空“桌”，关闭态为描边方框 + “桌”字，深浅色通知栏均清晰可辨。
+     */
+    private Icon buildDesktopLyricActionIcon(boolean on) {
+        if (on && lyricActionIconOn != null) return lyricActionIconOn;
+        if (!on && lyricActionIconOff != null) return lyricActionIconOff;
+        int size = 96;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        float cx = size / 2f;
+        RectF rect = new RectF(7f, 7f, size - 7f, size - 7f);
+        float radius = 22f;
+        Paint box = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        text.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        text.setTextSize(60f);
+        text.setTextAlign(Paint.Align.CENTER);
+        Paint.FontMetrics fm = text.getFontMetrics();
+        float baseline = cx - (fm.ascent + fm.descent) / 2f;
+        if (on) {
+            box.setStyle(Paint.Style.FILL);
+            box.setColor(Color.WHITE);
+            canvas.drawRoundRect(rect, radius, radius, box);
+            text.setColor(Color.WHITE);
+            text.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            canvas.drawText("桌", cx, baseline, text);
+            lyricActionIconOn = Icon.createWithBitmap(bmp);
+            return lyricActionIconOn;
+        }
+        box.setStyle(Paint.Style.STROKE);
+        box.setStrokeWidth(6f);
+        box.setColor(Color.WHITE);
+        canvas.drawRoundRect(rect, radius, radius, box);
+        text.setColor(Color.WHITE);
+        canvas.drawText("桌", cx, baseline, text);
+        lyricActionIconOff = Icon.createWithBitmap(bmp);
+        return lyricActionIconOff;
+    }
+
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -849,9 +1034,9 @@ public class PlaybackService extends Service {
                 .setShowWhen(false)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_TRANSPORT)
-                // 桌面歌词开关放在动作列表首位（展开通知栏后位于左下角），图标与应用内 QQ 歌词按钮一致
+                // 桌面歌词开关放在动作列表首位（展开通知栏后位于左下角），图标为圆角方章“桌”字，与歌词页“译”按钮同一视觉语言
                 .addAction(new Notification.Action.Builder(
-                        Icon.createWithResource(this, R.drawable.ic_stat_lyrics),
+                        buildDesktopLyricActionIcon(lyricState.visible),
                         lyricState.visible ? "关闭桌面歌词" : "开启桌面歌词",
                         servicePendingIntent(ACTION_LYRIC, 17)).build())
                 .addAction(new Notification.Action.Builder(
@@ -932,6 +1117,10 @@ public class PlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             playing = false;
             isPlaying = false;
+            focusLostTransient = false;
+            focusLostPermanent = false;
+            focusDucked = false;
+            abandonAudioFocus();
             coverGeneration++;
             coverBitmap = null;
             coverUrl = "";
@@ -974,7 +1163,27 @@ public class PlaybackService extends Service {
             if (!sameLoadedCover && !sameLoadingCover && !sameFailedCover) {
                 loadCover(newCover);
             }
-            isPlaying = intent.getBooleanExtra("isPlaying", false);
+            boolean newPlaying = intent.getBooleanExtra("isPlaying", false);
+            boolean allowPlay = true;
+            if (newPlaying) {
+                focusLostTransient = false;
+                focusLostPermanent = false;
+                focusDucked = false;
+                if (!requestAudioFocusIfNeeded()) {
+                    // 焦点申请被拒（如通话占用中）：保持暂停并通知 JS 停止播放
+                    allowPlay = false;
+                    basePositionMs = currentPosition();
+                    baseTimeMs = SystemClock.elapsedRealtime();
+                    lyricState.playing = false;
+                    if (lyricOverlay != null) lyricOverlay.update(lyricState);
+                    setSustainedPlayback(false);
+                    sendAction("audio_focus_loss");
+                }
+            } else if (!focusLostTransient && !focusLostPermanent) {
+                // 用户在应用内/通知栏主动暂停才释放焦点；因焦点打断而暂停时保留请求，等系统发回 GAIN
+                abandonAudioFocus();
+            }
+            isPlaying = newPlaying && allowPlay;
             isFavorite = intent.getBooleanExtra("isFavorite", false);
             durationMs = Math.max(0, intent.getLongExtra("duration", 0));
             basePositionMs = Math.max(0, intent.getLongExtra("position", 0));
@@ -984,6 +1193,17 @@ public class PlaybackService extends Service {
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(isPlaying);
         } else if (ACTION_PLAY.equals(action)) {
+            focusLostTransient = false;
+            focusLostPermanent = false;
+            focusDucked = false;
+            if (!requestAudioFocusIfNeeded()) {
+                // 无法取得焦点时不进入播放态，避免与其他应用同时出声
+                sendAction("audio_focus_loss");
+                updateSession();
+                startForeground(NOTIFICATION_ID, buildNotification());
+                foregroundActive = true;
+                return START_STICKY;
+            }
             isPlaying = true;
             baseTimeMs = SystemClock.elapsedRealtime();
             playing = true;
@@ -1000,6 +1220,10 @@ public class PlaybackService extends Service {
             isPlaying = false;
             playing = false;
             lyricState.playing = false;
+            focusLostTransient = false;
+            focusLostPermanent = false;
+            focusDucked = false;
+            abandonAudioFocus();
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(false);
             updateSession();
@@ -1044,6 +1268,10 @@ public class PlaybackService extends Service {
         playing = false;
         isPlaying = false;
         foregroundActive = false;
+        focusLostTransient = false;
+        focusLostPermanent = false;
+        focusDucked = false;
+        abandonAudioFocus();
         coverGeneration++;
         coverBitmap = null;
         mainHandler.removeCallbacks(actionRetryRunnable);

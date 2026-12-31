@@ -330,6 +330,8 @@ export interface Settings {
   lyricColor?: string;
   /** 听感音效预设 id（off / vocal / bass / live / rock / classical / electronic / pop） */
   audioEffect?: string;
+  /** 播放页背景动效预设 id（aurora / flow / orbit / prism / off） */
+  playerBgEffect?: string;
   enabledSources?: { netease?: boolean; joox?: boolean; flac?: boolean; musicfree?: boolean };
   musicFreeUrl?: string;
   aiLabEnabled?: boolean;
@@ -409,6 +411,8 @@ export interface DesktopLyricPayload {
   lineDurationMs?: number;
   /** 当前行是否有逐字进度（无歌词/纯音乐/非同步歌词为 false） */
   hasKaraoke?: boolean;
+  /** 行/跳转标识：同一行内仅当该值变化（如用户 seek）才允许进度回退，避免跨桥更新造成扫色抖动 */
+  progressKey?: string;
 }
 
 export interface AppPaths {

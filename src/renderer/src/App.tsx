@@ -3,7 +3,7 @@ import type { DesktopLyricPayload } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore } from '@/store/library'
-import { getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore } from '@/store/player'
+import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
@@ -77,18 +77,27 @@ function pushDesktopLyricState() {
   const lyricsState = useLyricsStore.getState()
   const parsed = track ? lyricsState.cache[lyricKey(track)] || null : null
   const smoothTimeMs = getSmoothPlaybackTimeMs()
-  const win = getLyricWindow(parsed, smoothTimeMs)
+  const lyricOffsets = useLibraryStore.getState().lyricOffsets
+  const lyricOffsetMs = track
+    ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(track)]?.offsetMs) || 0))
+    : 0
+  const lyricTimeMs = smoothTimeMs + lyricOffsetMs
+  const win = getLyricWindow(parsed, lyricTimeMs)
   const lines = parsed?.lines || []
   let lyricProgress = 0
   let lyricLineDurationMs = 0
   let hasKaraoke = false
+  let progressKey = ''
   if (track && parsed?.synced && win.index >= 0 && lines[win.index]) {
+    // 注意：歌词时间戳与 smoothTimeMs 单位都是毫秒，此前按“秒 - 毫秒”混用并把时长再乘 1000，
+    // 导致原生端 progress 永远被钳到 0、lineDurationMs 放大 1000 倍，桌面歌词不会从左到右扫色。
     const start = lines[win.index].time
-    const end = win.index + 1 < lines.length ? lines[win.index + 1].time : start + 8
-    const span = Math.max(0.6, end - start)
-    lyricLineDurationMs = Math.round(span * 1000)
-    lyricProgress = Math.max(0, Math.min(1, (smoothTimeMs / 1000 - start) / span))
+    const end = win.index + 1 < lines.length ? lines[win.index + 1].time : start + 8000
+    const span = Math.max(600, end - start)
+    lyricLineDurationMs = Math.round(span)
+    lyricProgress = Math.max(0, Math.min(1, (lyricTimeMs - start) / span))
     hasKaraoke = true
+    progressKey = `${track.source}:${track.id}|${win.index}|${getPlaybackSeekRevision()}`
   }
   const st = useSettingsStore.getState().settings
   const payload: DesktopLyricPayload = {
@@ -104,7 +113,8 @@ function pushDesktopLyricState() {
     showTranslation: st.desktopLyricShowTranslation,
     progress: lyricProgress,
     lineDurationMs: lyricLineDurationMs,
-    hasKaraoke
+    hasKaraoke,
+    progressKey
   }
   return window.pulque.lyrics.update(payload).catch(() => undefined)
 }
@@ -717,6 +727,18 @@ export default function App() {
         await p.prev(true)
       } else if (action === 'stop') {
         p.stop()
+      } else if (action === 'audio_focus_loss_transient') {
+        // 来电/导航播报/其他应用短暂抢占音频焦点：暂停，但保留焦点恢复后自动续播的资格
+        p.interruptPlayback(true)
+      } else if (action === 'audio_focus_loss') {
+        // 永久失去音频焦点：暂停且不再自动续播，直到用户重新点击播放
+        p.interruptPlayback(false)
+      } else if (action === 'audio_focus_gain') {
+        p.resumeFromInterruption()
+      } else if (action === 'audio_focus_duck') {
+        p.setFocusDucked(true)
+      } else if (action === 'audio_focus_unduck') {
+        p.setFocusDucked(false)
       } else if (action === 'seek') {
         const pos = Number(data?.position)
         if (Number.isFinite(pos) && pos >= 0) p.seek(pos / 1000)

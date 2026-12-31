@@ -17,10 +17,22 @@ const DEFAULT_STATE: DesktopLyricPayload = {
   showTranslation: true
 }
 
+function hexToRgba(color: string, alpha: number): string {
+  const raw = (color || '#ffffff').trim().replace('#', '')
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
+  const num = Number.parseInt(full, 16)
+  if (!Number.isFinite(num) || full.length < 6) return `rgba(255, 255, 255, ${alpha})`
+  const r = (num >> 16) & 255
+  const g = (num >> 8) & 255
+  const b = num & 255
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 function DesktopLyric() {
   const [state, setState] = useState<DesktopLyricPayload>(DEFAULT_STATE)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const anchorRef = useRef({ progress: 0, at: 0, text: '' })
+  const renderedRef = useRef({ key: '', p: 0 })
 
   useEffect(() => {
     window.pulque.lyrics
@@ -37,7 +49,14 @@ function DesktopLyric() {
   // 桌面悬浮歌词逐字扫色：收到 220ms 基准后，在本地 rAF 内按行时长线性外推，
   // 即使跨桥更新有间隔，视觉上仍是连续从左到右推进的卡拉 OK 效果。
   useEffect(() => {
-    const baseProgress = state.hasKaraoke ? Math.max(0, Math.min(1, state.progress ?? 0)) : 0
+    const key = state.progressKey || `${state.current}|${state.lineDurationMs || 0}`
+    let baseProgress = state.hasKaraoke ? Math.max(0, Math.min(1, state.progress ?? 0)) : 0
+    const rendered = renderedRef.current
+    if (rendered.key === key && baseProgress < rendered.p - 0.004) {
+      // 同一句内只允许随播放向前推进；跨桥推送略落后时不回退，避免高亮前沿抖动
+      baseProgress = rendered.p
+    }
+    renderedRef.current = { key, p: baseProgress }
     anchorRef.current = { progress: baseProgress, at: performance.now(), text: state.current }
     const root = rootRef.current
     if (root) root.style.setProperty('--dl-progress', `${(baseProgress * 100).toFixed(2)}%`)
@@ -47,15 +66,17 @@ function DesktopLyric() {
     const tick = (now: number) => {
       const a = anchorRef.current
       const p = Math.max(0, Math.min(1, a.progress + (now - a.at) / duration))
+      renderedRef.current.p = Math.max(renderedRef.current.p, p)
       root?.style.setProperty('--dl-progress', `${(p * 100).toFixed(2)}%`)
       raf = window.requestAnimationFrame(tick)
     }
     raf = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(raf)
-  }, [state.current, state.progress, state.hasKaraoke, state.playing, state.lineDurationMs])
+  }, [state.current, state.progress, state.hasKaraoke, state.playing, state.lineDurationMs, state.progressKey])
 
   const style = {
     '--dl-color': state.color || '#ffffff',
+    '--dl-color-dim': hexToRgba(state.color || '#ffffff', 0.36),
     '--dl-opacity': String(state.opacity ?? 0.92),
     '--dl-size': `${state.fontSize || 34}px`
   } as CSSProperties

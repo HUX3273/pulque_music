@@ -17,6 +17,13 @@ let appExiting = false
 let exitPrepared: Promise<void> | null = null
 // audio 元素的 timeupdate 只有约 4Hz；记录最近一次采样时刻，供桌面歌词做平滑时间外推
 let lastTimeUpdatePerf = 0
+/** 手动拖动/点击歌词跳转后的保护窗口，过滤 seek 过程中排队到达的旧 timeupdate，避免进度与歌词扫色回跳 */
+let pendingSeekGuard: { targetMs: number; at: number; expiresAt: number } | null = null
+/** 跳转修订号：桌面歌词行内仅当该值变化才允许进度回退（用于区分用户 seek 与跨桥节拍抖动） */
+let playbackSeekRevision = 0
+/** 音频焦点打断状态：短暂丢失时记录是否应在焦点恢复后自动续播 */
+let focusInterrupted = false
+let focusAutoResume = false
 
 interface PlayerState {
   hydrated: boolean
@@ -47,6 +54,12 @@ interface PlayerState {
   playAll: (list: Track[], startIndex?: number, mode?: PlayMode) => Promise<void>
   shufflePlay: (list?: Track[]) => Promise<void>
   togglePlay: () => Promise<void>
+  /** 被其他应用/系统音频焦点打断：自动暂停并记录是否短暂打断（结束后可自动恢复） */
+  interruptPlayback: (autoResume: boolean) => void
+  /** 音频焦点恢复：仅当此前是短暂丢失且原处于播放状态时自动续播 */
+  resumeFromInterruption: () => void
+  /** 音频焦点允许闪避（duck）时的临时音量压低/恢复 */
+  setFocusDucked: (ducked: boolean) => void
   next: (auto?: boolean) => Promise<void>
   prev: (force?: boolean) => Promise<void>
   handleEnded: () => void
@@ -358,6 +371,12 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   let track = s.queue[index]
   if (!track) return
   clearAutoNext()
+  // 用户切歌视为一次新的播放意图：清除上一次音频焦点/seek 保护状态
+  focusInterrupted = false
+  focusAutoResume = false
+  pendingSeekGuard = null
+  playbackSeekRevision++
+  audioEngine.setDuckFactor(1)
   audioEngine.pause()
   pendingPosition = Math.max(0, startAt)
   const requestId = ++playRequestId
@@ -642,6 +661,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   togglePlay: async () => {
     if (appExiting) return
+    // 用户手动播放/暂停优先于音频焦点状态
+    focusInterrupted = false
+    focusAutoResume = false
+    audioEngine.setDuckFactor(1)
     const s = get()
     if (!s.currentTrack) {
       if (s.queue.length) {
@@ -673,6 +696,47 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         failPlayback(msg)
       }
     }
+  },
+
+  interruptPlayback: (autoResume) => {
+    if (appExiting) return
+    const s = get()
+    if (!s.currentTrack) return
+    const wasAudible = s.isPlaying || !audioEngine.audio.paused
+    if (!wasAudible) {
+      // 本来就没有在播：不抢占也不改变用户的暂停状态，焦点恢复后不应自动开始播放
+      focusInterrupted = false
+      focusAutoResume = false
+      return
+    }
+    focusInterrupted = true
+    focusAutoResume = Boolean(autoResume)
+    audioEngine.pause()
+    set({ isPlaying: false, isBuffering: false })
+    saveProgressMarker(true)
+    persistPlayer()
+  },
+
+  resumeFromInterruption: () => {
+    if (appExiting || !focusInterrupted || !focusAutoResume) return
+    focusInterrupted = false
+    focusAutoResume = false
+    const s = get()
+    if (!s.currentTrack || s.isPlaying) return
+    if (!audioEngine.hasSource()) return
+    set({ isBuffering: true, error: null })
+    audioEngine
+      .play()
+      .then(() => {
+        set({ isPlaying: true, isBuffering: false, isLoading: false })
+      })
+      .catch(() => {
+        set({ isBuffering: false })
+      })
+  },
+
+  setFocusDucked: (ducked) => {
+    audioEngine.setDuckFactor(ducked ? 0.25 : 1)
   },
 
   next: async (auto = false) => {
@@ -747,6 +811,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const target = clamp(seconds, 0, Math.max(0, dur))
     audioEngine.seek(target)
     lastTimeUpdatePerf = performance.now()
+    playbackSeekRevision++
+    pendingSeekGuard = {
+      targetMs: target * 1000,
+      at: performance.now(),
+      expiresAt: performance.now() + 1600
+    }
     if (!audioEngine.hasSource()) pendingPosition = target
     set({ currentTime: target * 1000 })
     saveProgressMarker(true)
@@ -927,6 +997,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   stop: () => {
     clearAutoNext()
+    focusInterrupted = false
+    focusAutoResume = false
+    pendingSeekGuard = null
+    playbackSeekRevision++
+    audioEngine.setDuckFactor(1)
     if (sleepTimer) {
       clearTimeout(sleepTimer)
       sleepTimer = null
@@ -1065,8 +1140,22 @@ async function handleAudioError(message: string): Promise<void> {
 
 audioEngine.onTime = (seconds) => {
   if (appExiting) return
-  lastTimeUpdatePerf = performance.now()
-  usePlayerStore.setState({ currentTime: seconds * 1000 })
+  const nowPerf = performance.now()
+  const ms = seconds * 1000
+  if (pendingSeekGuard) {
+    const guard = pendingSeekGuard
+    if (nowPerf > guard.expiresAt) {
+      pendingSeekGuard = null
+    } else {
+      // 允许范围：不早于目标 250ms，且不超过“目标 + 经过时间 + 450ms”的合理推进量；
+      // 明显偏离的即 seek 前排队到达的旧 timeupdate，直接丢弃，避免 currentTime 与当前歌词行闪回
+      const maxAhead = guard.targetMs + Math.max(0, nowPerf - guard.at) + 450
+      if (ms < guard.targetMs - 250 || ms > maxAhead) return
+      pendingSeekGuard = null
+    }
+  }
+  lastTimeUpdatePerf = nowPerf
+  usePlayerStore.setState({ currentTime: ms })
   saveProgressMarker()
   if (Date.now() - lastPersistAt > 10_000) {
     lastPersistAt = Date.now()
@@ -1093,6 +1182,11 @@ export function getSmoothPlaybackTimeMs(): number {
     : 0
   const max = s.duration > 0 ? Math.max(0, s.duration - 40) : Number.POSITIVE_INFINITY
   return Math.min(max, s.currentTime + elapsed)
+}
+
+/** 跳转修订号（seek / 切歌 / stop 时递增），供桌面歌词判定同一行内是否发生真实跳转 */
+export function getPlaybackSeekRevision(): number {
+  return playbackSeekRevision
 }
 audioEngine.onProgress = (buffered, duration) => {
   if (appExiting) return

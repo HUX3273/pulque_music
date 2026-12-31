@@ -155,8 +155,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
   const syncAutoHeight = (targetIndex = indexRef.current) => {
     if (!liveRef.current.autoHeight) return
     if (draggingRef.current) return
-    // 吸附过渡进行中不允许改高度，等 transform 动画落地后再测量（避免落页弹闪）
-    if (settleTimerRef.current) return
     const viewport = viewportRef.current
     const track = trackRef.current
     if (!viewport || !track) return
@@ -321,6 +319,9 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       paint(target, 0, true)
       liveRef.current.onProgress?.(target)
       finishDrag(target, target !== idx)
+      // 高度与横滑位移动画在同一拍开始、同时结束：把目标页高度直接设给视口，
+      // 不再等 transform 落定后再二次改高度，彻底消除落页后的纵向回缩/弹闪。
+      if (liveRef.current.autoHeight) syncAutoHeight(target)
     }
 
     const isHorizontallyScrollable = (node: Element, root: Element) => {

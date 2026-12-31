@@ -131,7 +131,8 @@ function defaultSettings(): Settings {
     autoResumeDownloads: true,
     lyricsFontSize: 21,
     lyricsAutoScroll: true,
-    lyricColor: '#ffffff'
+    lyricColor: '#ffffff',
+    playerBgEffect: 'aurora'
   }
 }
 

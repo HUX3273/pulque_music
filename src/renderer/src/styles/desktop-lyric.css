@@ -124,12 +124,12 @@ body {
   }
 }
 
-/* 1.7.22：当前行跟随播放进度从左到右扫色（原生悬浮窗双缓冲文本 + mask 渐变） */
+/* 1.7.23：当前行跟随播放进度从左到右扫色（使用 clip-path 精确裁剪已唱区域，基础色保持用户歌词色低透明） */
 .dl-current {
   position: relative;
 }
 .dl-current.has-karaoke {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--dl-color-dim, rgba(255, 255, 255, 0.36));
 }
 .dl-current.has-karaoke::after {
   content: attr(data-text);
@@ -145,19 +145,6 @@ body {
   line-height: inherit;
   white-space: nowrap;
   pointer-events: none;
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    #000 0%,
-    #000 var(--dl-progress, 0%),
-    transparent var(--dl-progress, 0%),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    90deg,
-    #000 0%,
-    #000 var(--dl-progress, 0%),
-    transparent var(--dl-progress, 0%),
-    transparent 100%
-  );
-  will-change: mask-image;
+  clip-path: inset(0 calc(100% - var(--dl-progress, 0%)) 0 0);
+  will-change: clip-path;
 }

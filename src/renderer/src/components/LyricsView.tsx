@@ -28,28 +28,74 @@ interface LyricsViewProps {
   active?: boolean
 }
 
+/**
+ * 把歌词拆成可独立着色的最小单元：中文逐字、英文/数字连续词整体、空白保留为独立 token。
+ * 每个 token 是 inline-block，可自然换行；字号放大换行后按阅读顺序逐 token 推进扫色，
+ * 不会出现整段两行共用一条水平渐变、两行同时从左到右变色的错误。
+ */
+function tokenizeLyricText(text: string): string[] {
+  const tokens: string[] = []
+  let latin = ''
+  const flush = () => {
+    if (latin) {
+      tokens.push(latin)
+      latin = ''
+    }
+  }
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) {
+      flush()
+      tokens.push(ch)
+    } else if (/[A-Za-z0-9'’\-_&.]/u.test(ch)) {
+      latin += ch
+    } else {
+      flush()
+      tokens.push(ch)
+    }
+  }
+  flush()
+  return tokens.length ? tokens : [text]
+}
+
 const LyricLineButton = memo(function LyricLineButton({
   line,
   active,
   past,
   showTranslation,
-  onSeek
+  onSeek,
+  timeOffsetMs
 }: {
   line: LyricLine
   active: boolean
   past: boolean
   showTranslation: boolean
   onSeek?: (seconds: number) => void
+  timeOffsetMs: number
 }) {
+  const tokens = useMemo(
+    () => (active && line.time >= 0 ? tokenizeLyricText(line.text) : null),
+    [active, line.time, line.text]
+  )
   return (
     <button
       type="button"
       className={cn('lyric-line', active && 'active', past && 'past')}
       onClick={() => {
-        if (onSeek && line.time >= 0) onSeek(line.time / 1000)
+        if (onSeek && line.time >= 0) {
+          // 点击歌词跳转按歌词偏移校准，确保点击的这句会恰好成为当前行与扫色起点
+          onSeek(Math.max(0, (line.time - timeOffsetMs) / 1000))
+        }
       }}
     >
-      <span className="lyric-text">{line.text}</span>
+      <span className="lyric-text">
+        {tokens
+          ? tokens.map((token, index) => (
+              <span key={index} className="lyric-token">
+                {token}
+              </span>
+            ))
+          : line.text}
+      </span>
       {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
     </button>
   )
@@ -120,9 +166,10 @@ export function LyricsView({
         past={activeIndex >= 0 && i < activeIndex}
         showTranslation={showTranslation}
         onSeek={onSeek}
+        timeOffsetMs={timeOffsetMs}
       />
     ))
-  }, [parsed, activeIndex, showTranslation, onSeek])
+  }, [parsed, activeIndex, showTranslation, onSeek, timeOffsetMs])
 
   useEffect(() => {
     if (!autoScroll || !active) {
@@ -170,7 +217,7 @@ export function LyricsView({
       }
     }
     scrollAnimRef.current = window.requestAnimationFrame(step)
-  }, [activeIndex, parsed, scrollRatio, autoScroll, active, cancelAutoScroll])
+  }, [activeIndex, parsed, scrollRatio, autoScroll, active, cancelAutoScroll, fontSize])
 
   useEffect(() => {
     if (!active || !parsed?.synced || activeIndex < 0) return
@@ -181,8 +228,84 @@ export function LyricsView({
     const end = activeIndex + 1 < lines.length ? lines[activeIndex + 1].time : start + 6000
     const span = Math.max(300, end - start)
     let raf = 0
-    let lastPct = -1
     let lastLine: HTMLElement | null = null
+    let tokens: HTMLElement[] = []
+    let widths: number[] = []
+    let totalWidth = 0
+    let measuredFor: HTMLElement | null = null
+    let lastBoundary = -2
+    let lastBoundaryPct = -1
+    let lastLegacyPct = -1
+
+    const resetTokens = () => {
+      for (const token of tokens) {
+        token.classList.remove('is-sung')
+        token.style.removeProperty('--lyric-char-progress')
+      }
+    }
+
+    const measure = (lineEl: HTMLElement) => {
+      tokens = Array.from(lineEl.querySelectorAll('.lyric-token')) as HTMLElement[]
+      widths = tokens.map((token) => token.getBoundingClientRect().width)
+      totalWidth = widths.reduce((sum, width) => sum + width, 0)
+      measuredFor = lineEl
+      lastBoundary = -2
+      lastBoundaryPct = -1
+      lastLegacyPct = -1
+    }
+
+    const paint = (lineEl: HTMLElement, ratio: number) => {
+      if (lineEl !== measuredFor) {
+        resetTokens()
+        measure(lineEl)
+      }
+      if (!tokens.length || totalWidth <= 0) {
+        // 兼容没有分词节点的旧结构：退回整行渐变
+        const pct = Math.max(0, Math.min(100, ratio * 100))
+        if (Math.abs(pct - lastLegacyPct) >= 0.12) {
+          lineEl.style.setProperty('--lyric-progress', `${pct.toFixed(2)}%`)
+          const textEl = lineEl.querySelector('.lyric-text') as HTMLElement | null
+          if (textEl) {
+            lineEl.style.setProperty('--lyric-progress-px', `${((textEl.clientWidth || 300) * pct) / 100}px`)
+          }
+          lastLegacyPct = pct
+        }
+        return
+      }
+      lineEl.style.removeProperty('--lyric-progress')
+      lineEl.style.removeProperty('--lyric-progress-px')
+      const target = Math.max(0, Math.min(1, ratio)) * totalWidth
+      let acc = 0
+      let boundary = widths.length
+      for (let i = 0; i < widths.length; i++) {
+        const width = widths[i]
+        if (width <= 0) continue
+        if (target < acc + width) {
+          boundary = i
+          break
+        }
+        acc += width
+      }
+      if (boundary !== lastBoundary) {
+        // 只在扫色跨过 token 边界时更新已唱状态，避免每帧遍历全部文字节点
+        for (let i = 0; i < tokens.length; i++) {
+          if (i < boundary) tokens[i].classList.add('is-sung')
+          else tokens[i].classList.remove('is-sung')
+          tokens[i].style.removeProperty('--lyric-char-progress')
+        }
+        lastBoundary = boundary
+        lastBoundaryPct = -1
+      }
+      if (boundary < tokens.length) {
+        const width = widths[boundary]
+        const pct = width > 0 ? Math.max(0, Math.min(100, ((target - acc) / width) * 100)) : 100
+        if (Math.abs(pct - lastBoundaryPct) >= 0.35) {
+          tokens[boundary].style.setProperty('--lyric-char-progress', `${pct.toFixed(2)}%`)
+          lastBoundaryPct = pct
+        }
+      }
+    }
+
     const tick = () => {
       const lineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
       if (lineEl) {
@@ -192,28 +315,34 @@ export function LyricsView({
         }
         lastLine = lineEl
         const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
-        const pct = Math.max(0, Math.min(100, ((nowMs - start) / span) * 100))
-        if (Math.abs(pct - lastPct) >= 0.12) {
-          lineEl.style.setProperty('--lyric-progress', `${pct.toFixed(2)}%`)
-          // 同时给文字宽度提供像素值，保证 background-clip 渐变在不同 WebView 上稳定渲染
-          const textEl = lineEl.querySelector('.lyric-text') as HTMLElement | null
-          if (textEl) {
-            lineEl.style.setProperty('--lyric-progress-px', `${((textEl.clientWidth || 300) * pct) / 100}px`)
-          }
-          lastPct = pct
-        }
+        paint(lineEl, (nowMs - start) / span)
       }
       raf = window.requestAnimationFrame(tick)
     }
+
+    let resizeObserver: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      const activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
+      if (activeLineEl) {
+        resizeObserver = new ResizeObserver(() => {
+          // 视口旋转/字号变化引起折行时重新测量 token 宽度
+          measuredFor = null
+        })
+        resizeObserver.observe(activeLineEl)
+      }
+    }
+
     tick()
     return () => {
       window.cancelAnimationFrame(raf)
+      resizeObserver?.disconnect()
+      resetTokens()
       if (lastLine) {
         lastLine.style.removeProperty('--lyric-progress')
         lastLine.style.removeProperty('--lyric-progress-px')
       }
     }
-  }, [active, parsed, activeIndex, timeOffsetMs])
+  }, [active, parsed, activeIndex, timeOffsetMs, fontSize])
 
   useEffect(() => cancelAutoScroll, [cancelAutoScroll])
 
