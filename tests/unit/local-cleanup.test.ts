@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from '@shared/types'
-import { analyzeLocalTracks, localTrackQualityGrade } from '@shared/localCleanup'
+import { analyzeLocalTracks, findDuplicateTrackIndices, localTrackQualityGrade } from '@shared/localCleanup'
 
 function local(partial: Partial<Track> & Pick<Track, 'id' | 'name'>): Track {
   return {
@@ -92,6 +92,26 @@ describe('本地音乐体检', () => {
     expect(corrupt?.reasons.some((r) => r.code === 'corrupt')).toBe(true)
     expect(corrupt?.suggestedDelete).toBe(false)
     expect(report.summary.flagged).toBe(1)
+  })
+
+  it('跨语言别名与歌手假名注音（破滅の純情 / 破灭的纯情、ワルキューレ / Walküre）也能查出重复', () => {
+    const a: Track = {
+      id: '1001',
+      source: 'netease',
+      name: '破滅の純情',
+      artist: ['ワルキューレ'],
+      album: 'Walküre Attack!',
+      duration: 240_000
+    }
+    const b: Track = {
+      id: '1002',
+      source: 'netease',
+      name: '破滅の純情 (破灭的纯情)',
+      artist: ['Walküre (ワルキューレ)'],
+      album: 'Walküre Attack!',
+      duration: 241_000
+    }
+    expect([...findDuplicateTrackIndices([a, b])]).toEqual([1])
   })
 
   it('提供健康度评分与质量等级标签', () => {

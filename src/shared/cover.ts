@@ -1,9 +1,42 @@
-import type { Track } from './types'
+import type { CoverOverride, Track } from './types'
 
 /**
  * 封面画质打分 + 同曲匹配（主进程 / 移动端 API 共用）
  * 目标：同首歌在多个音源里挑出分辨率最高、最可靠的封面，用于显示与下载。
  */
+
+/** 判断是否为本地资源封面（本地内嵌/同目录/已转换的 Capacitor 本地文件等）。 */
+export function isLocalCoverUrl(url: string | null | undefined): boolean {
+  const value = String(url || '').trim()
+  if (!value) return false
+  if (/^(data:image\/|blob:|file:|content:)/i.test(value)) return true
+  if (/^(pulque|qiyin):\/\/cover\//i.test(value)) return true
+  if (/_capacitor_(?:file|content)_\//i.test(value)) return true
+  return false
+}
+
+/**
+ * 解析一条曲目实际生效的封面覆盖：
+ * - 用户手动指定（manual=true）永远最高优先级；
+ * - 自动匹配写入的封面（manual=false）不覆盖本地歌曲自带的本地封面；
+ * - 旧版未区分 manual 的覆盖记录：本地曲目若已有本地自带封面，按旧自动匹配处理，让本地封面优先；
+ *   线上曲目仍保留其覆盖记录，避免升级后线上歌曲的既有封面选择丢失。
+ */
+export function effectiveCoverOverride(
+  track: Pick<Track, 'source' | 'pic'> | null | undefined,
+  overrides: Record<string, CoverOverride> | null | undefined,
+  key: string
+): CoverOverride | undefined {
+  const entry = overrides?.[key]
+  if (!entry || !entry.url) return undefined
+  if (entry.manual === true) return entry
+  if (entry.manual === false) {
+    if (track?.source === 'local' && isLocalCoverUrl(track.pic)) return undefined
+    return entry
+  }
+  if (track?.source === 'local' && isLocalCoverUrl(track.pic)) return undefined
+  return entry
+}
 
 /** 已知封面 URL 的画质/可靠度打分（base 为音源基准分） */
 export function coverQualityScore(url: string | null | undefined, base = 0): number {

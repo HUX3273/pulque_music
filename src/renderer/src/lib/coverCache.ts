@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
-import { songIdentityKey } from '@shared/cover'
+import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
+import { getLocalCoverProbeResult, isLocalCoverProbeDone } from './localResources'
+export { isLocalCoverUrl } from '@shared/cover'
 import type { Track } from '@shared/types'
 import { clearBestCoverCacheMemory } from './coverResolver'
 
@@ -237,16 +239,6 @@ export function coverCacheKey(track: Pick<Track, 'source' | 'id' | 'name' | 'art
   if (identity) return `song:${identity}`
   if (track.id) return `${track.source}:${track.id}`
   return ''
-}
-
-/** 判断是否为本地资源封面（本地内嵌/同目录/已转换的 Capacitor 本地文件等）。 */
-export function isLocalCoverUrl(url: string | null | undefined): boolean {
-  const value = String(url || '').trim()
-  if (!value) return false
-  if (/^(data:image\/|blob:|file:|content:)/i.test(value)) return true
-  if (/^(pulque|qiyin):\/\/cover\//i.test(value)) return true
-  if (/_capacitor_(?:file|content)_\//i.test(value)) return true
-  return false
 }
 
 export function isRemoteCoverUrl(url: string | null | undefined): boolean {
@@ -639,11 +631,24 @@ export function resolveCoverPlan(
   let embedded = ''
   if (track?.source === 'local' && trackPic && isLocalCoverUrl(trackPic)) embedded = trackPic
   if (!embedded && track?.source === 'local' && srcUrl && isLocalCoverUrl(srcUrl)) embedded = srcUrl
+  if (!embedded && track?.source === 'local') {
+    // 已探测到本地封面（结果可能刚写入探测缓存但尚未回写曲目）时优先使用它
+    const probed = getLocalCoverProbeResult(track as any)
+    if (probed && isLocalCoverUrl(probed)) embedded = probed
+  }
   if (embedded) push(embedded, 'embedded', true)
 
+  // 本地歌曲若尚未完成“本地封面探测”，先不把历史线上封面（旧缓存/云端同步来的 pic）暴露给 UI，
+  // 避免播放页/歌词页/列表在本地内嵌封面判断之前先发一次线上图片请求。
+  // 只有确认本地文件确实没有封面（探测缓存记录为空）后，才允许线上封面兜底。
+  const localCoverPending =
+    track?.source === 'local' &&
+    Boolean((track as any).filePath) &&
+    !embedded &&
+    !isLocalCoverProbeDone(track as any)
   // 3) 音源封面（先缓存，后在线；本地内嵌存在时只作为兜底，不主动缓存线上封面）
   const baseUrl = trackPic || srcUrl
-  if (baseUrl && baseUrl !== embedded) {
+  if (baseUrl && baseUrl !== embedded && !localCoverPending) {
     if (isLocalCoverUrl(baseUrl)) {
       push(baseUrl, 'base', true)
     } else if (isRemoteCoverUrl(baseUrl)) {
@@ -658,7 +663,7 @@ export function resolveCoverPlan(
   }
 
   // 4) src 备用地址（与 track.pic 不同时追加）
-  if (srcUrl && srcUrl !== baseUrl && srcUrl !== embedded) {
+  if (srcUrl && srcUrl !== baseUrl && srcUrl !== embedded && !localCoverPending) {
     if (isLocalCoverUrl(srcUrl)) push(srcUrl, 'fallback', true)
     else if (isRemoteCoverUrl(srcUrl)) push(srcUrl, 'fallback', false)
   }

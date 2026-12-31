@@ -12,7 +12,7 @@ import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { openTrackMenu } from '@/lib/menus'
 import { recordRecentPlaylist } from '@/lib/recentPlaylists'
-import { isFavoriteTrack } from '@/lib/localSync'
+import { findLocalTrackForOnline, isFavoriteTrack } from '@/lib/localSync'
 import { trackSelectKey } from '@/lib/selection'
 
 export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kind?: 'online' | 'chart'; title?: string; cover?: string | null }) {
@@ -23,6 +23,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const importPlaylist = useLibraryStore((s) => s.importPlaylist)
   const favorites = useLibraryStore((s) => s.favorites)
+  const localTracks = useLibraryStore((s) => s.localTracks)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const addFavorites = useLibraryStore((s) => s.addFavorites)
   const playAll = usePlayerStore((s) => s.playAll)
@@ -107,22 +108,28 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
       return
     }
     const key = trackSelectKey(currentTrack)
-    const index = tracks.findIndex((t) => trackSelectKey(t) === key)
+    const playingLocal = currentTrack.source === 'local'
+    const index = tracks.findIndex(
+      (t) =>
+        trackSelectKey(t) === key ||
+        (playingLocal && t.source !== 'local' && findLocalTrackForOnline(t, localTracks)?.id === currentTrack.id)
+    )
     if (index < 0) {
       toast.info('当前播放歌曲不在这个歌单中', currentTrack.name)
       return
     }
-    setLocateKey(key)
+    const rowKey = trackSelectKey(tracks[index])
+    setLocateKey(rowKey)
     setVisibleCount((count) => Math.max(count, index + 4))
     const scroll = (attempt: number) => {
       window.requestAnimationFrame(() => {
-        const row = document.querySelector<HTMLElement>(`.qqp-page .qqp-row[data-track-key="${CSS.escape(key)}"]`)
+        const row = document.querySelector<HTMLElement>(`.qqp-page .qqp-row[data-track-key="${CSS.escape(rowKey)}"]`)
         if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
         else if (attempt < 12) scroll(attempt + 1)
       })
     }
     scroll(0)
-    window.setTimeout(() => setLocateKey((cur) => (cur === key ? null : cur)), 1800)
+    window.setTimeout(() => setLocateKey((cur) => (cur === rowKey ? null : cur)), 1800)
   }
 
   const goBack = () => {
@@ -245,7 +252,16 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
             </div>
             <div className="qqp-tracks">
               {visibleTracks.map((track: Track, idx) => {
-                const isCurrent = Boolean(currentTrack && currentTrack.id === track.id && currentTrack.source === track.source)
+                // 先自动匹配本机曲库（索引 O(1)），命中后展示本地封面并走本地资源链路
+                const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
+                const isCurrent = Boolean(
+                  currentTrack &&
+                    ((currentTrack.id === track.id && currentTrack.source === track.source) ||
+                      (localMatch &&
+                        currentTrack.source === 'local' &&
+                        (currentTrack.id === localMatch.id ||
+                          (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
+                )
                 const liked = isFavoriteTrack(favorites, track)
                 const key = trackSelectKey(track)
                 const checked = selected.has(key)
@@ -293,7 +309,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
                         )}
                       </span>
                     )}
-                    <Cover src={track.pic} seed={track.name} track={track} className="qqp-row-cover" radius={10} />
+                    <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
                     <div className="qqp-row-main">
                       <strong>{track.name}</strong>
                       <span>

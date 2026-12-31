@@ -3,10 +3,12 @@ import {
   artistsCompatible,
   durationWithinTolerance,
   getTitleInfo,
+  getTitleLookupKeys,
   localTrackQualityScore,
   titlesCompatible
 } from '@shared/localCleanup'
 import { repairMojibakeText } from '@shared/mojibake'
+import { isLocalCoverUrl } from '@shared/cover'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -183,9 +185,13 @@ function placeholder(track: Track): Track {
 }
 
 function mergeLocalMatch(track: Track, match: Track): Track {
+  // 本地曲库/云同步里可能残留历史线上封面缓存；本地歌曲自身的封面（内嵌或同目录）
+  // 必须优先于收藏/歌单/历史里的旧缓存，只有本地没有封面时才回退到旧缓存与线上封面。
+  const localPic = match.pic && isLocalCoverUrl(match.pic) ? match.pic : ''
+  const cachedPic = track.pic && isLocalCoverUrl(track.pic) ? track.pic : ''
   return {
     ...match,
-    pic: track.pic || match.pic || track.online?.pic || null,
+    pic: localPic || cachedPic || match.pic || track.pic || track.online?.pic || null,
     online: track.online || match.online
   }
 }
@@ -224,32 +230,109 @@ export function resolveHistoryLocal(history: HistoryEntry[], localTracks: Track[
   })
 }
 
-export function findLocalTrackForOnline(track: Track, localTracks: Track[]): Track | null {
-  if (track.source === 'local') return track.filePath ? track : null
-  const name = normalizeText(track.name)
-  if (!name) return null
-  const artists = (track.artist || []).map(normalizeText).filter(Boolean)
-  let best: Track | null = null
-  let bestScore = -1
-  for (const lt of localTracks) {
-    if (lt.source !== 'local' || !lt.filePath) continue
-    if (normalizeText(lt.name) !== name) continue
-    const la = (lt.artist || []).map(normalizeText).filter(Boolean)
-    const artistMatch = artists.length === 0 || artists.some((a) => la.some((b) => b === a || b.includes(a) || a.includes(b)))
-    if (!artistMatch) continue
-    const albumMatch = !track.album || !lt.album || normalizeText(track.album) === normalizeText(lt.album)
-    const durDiff = track.duration && lt.duration ? Math.abs(track.duration - lt.duration) : 0
-    if (track.duration && lt.duration && durDiff > 4000) continue
-    let score = 1
-    if (albumMatch) score += 2
-    if (durDiff <= 1500) score += 2
-    if (lt.lossless) score += 1
-    if (score > bestScore) {
-      best = lt
-      bestScore = score
+interface LocalMatchIndex {
+  find(track: Track): Track | null
+}
+
+const localMatchIndexCache = new WeakMap<Track[], { length: number; index: LocalMatchIndex }>()
+
+function localMatchLookupKeys(name: string): string[] {
+  const keys = new Set<string>()
+  const normalized = normalizeText(name || '')
+  if (normalized) keys.add(`n:${normalized}`)
+  try {
+    for (const key of getTitleLookupKeys(name || '')) keys.add(`t:${key}`)
+  } catch {
+    // ignore malformed title
+  }
+  return [...keys]
+}
+
+/** 线上→本地匹配评分：只对同一歌名桶里的少量候选做完整判断，避免大歌单 O(N×M) 卡顿 */
+function scoreLocalCandidate(track: Track, localTrack: Track): number {
+  if (!titlesCompatible(track.name || '', localTrack.name || '')) return -1
+  if (!artistsCompatible(track.artist, localTrack.artist)) return -1
+  const durDiff = track.duration && localTrack.duration ? Math.abs(track.duration - localTrack.duration) : 0
+  if (track.duration && localTrack.duration && durDiff > 4000) return -1
+  const albumMatch =
+    !track.album || !localTrack.album || normalizeText(track.album) === normalizeText(localTrack.album)
+  let score = 1
+  if (albumMatch) score += 2
+  if (durDiff <= 1500) score += 2
+  if (localTrack.lossless) score += 1
+  return score
+}
+
+function buildLocalMatchIndex(localTracks: Track[]): LocalMatchIndex {
+  const buckets = new Map<string, Track[]>()
+  for (const localTrack of localTracks || []) {
+    if (!localTrack || localTrack.source !== 'local' || !localTrack.filePath) continue
+    for (const key of localMatchLookupKeys(localTrack.name || '')) {
+      const list = buckets.get(key)
+      if (list) {
+        if (!list.includes(localTrack)) list.push(localTrack)
+      } else {
+        buckets.set(key, [localTrack])
+      }
     }
   }
-  return best
+  const memo = new WeakMap<Track, Track | null>()
+  return {
+    find(track: Track): Track | null {
+      if (!track || !track.name) return null
+      if (memo.has(track)) return memo.get(track) ?? null
+      const candidates = new Set<Track>()
+      for (const key of localMatchLookupKeys(track.name)) {
+        const list = buckets.get(key)
+        if (!list) continue
+        for (const candidate of list) candidates.add(candidate)
+      }
+      let best: Track | null = null
+      let bestScore = -1
+      for (const candidate of candidates) {
+        const score = scoreLocalCandidate(track, candidate)
+        if (score > bestScore) {
+          best = candidate
+          bestScore = score
+        }
+      }
+      memo.set(track, best)
+      return best
+    }
+  }
+}
+
+function getLocalMatchIndex(localTracks: Track[]): LocalMatchIndex {
+  const list = localTracks || []
+  const cached = localMatchIndexCache.get(list)
+  if (cached && cached.length === list.length) return cached.index
+  const index = buildLocalMatchIndex(list)
+  localMatchIndexCache.set(list, { length: list.length, index })
+  return index
+}
+
+/**
+ * 在线歌曲优先匹配本地曲库（歌名/别名桶 + 歌手兼容 + 时长/专辑评分）。
+ * 通过按 localTracks 引用缓存的索引查找，大歌单逐行解析也不会卡顿。
+ */
+export function findLocalTrackForOnline(track: Track, localTracks: Track[]): Track | null {
+  if (track.source === 'local') return track.filePath ? track : null
+  if (!track.name) return null
+  return getLocalMatchIndex(localTracks).find(track)
+}
+
+/**
+ * 任意曲目优先匹配本地曲库：
+ * - 已有本地文件的曲目直接返回自身；
+ * - 本地占位曲目（跨端同步的无文件条目）和在线曲目都先按元数据找本地文件，找不到再返回 null 由调用方走线上。
+ */
+export function findLocalLibraryMatch(track: Track, localTracks: Track[]): Track | null {
+  if (!track || !track.name) return null
+  if (track.source === 'local' && track.filePath) return track
+  const matched = getLocalMatchIndex(localTracks).find(track)
+  if (!matched) return null
+  if (track.source === 'local' && matched.id === track.id) return matched
+  return matched
 }
 
 export interface OnlineMatchResult {

@@ -10,6 +10,7 @@ import {
 import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
+import { readLocalLyricResource } from '@/lib/localResources'
 import { useLibraryStore } from './library'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -133,7 +134,8 @@ function schedulePersistLyrics(): void {
   }, 300)
 }
 
-function flushPersistedLyrics(): void {
+/** 立即落盘歌词缓存（切后台/退出前调用，避免匹配结果在进程被回收前丢失导致重启后重新联网）。 */
+export function flushPersistedLyrics(): void {
   if (persistTimer) {
     clearTimeout(persistTimer)
     persistTimer = null
@@ -275,8 +277,30 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
       return
     }
+    // 本地歌曲自身有歌词资源（同目录 .lrc 或音频内嵌歌词）时必须优先使用，
+    // 不能被旧持久化缓存或线上匹配覆盖，也不因元数据“纯音乐”误判而跳过本地歌词。
+    if (track.source === 'local' && track.filePath) {
+      const raw = await readLocalLyricResource(track, force)
+      if (raw) {
+        const localParsed = isInstrumentalLyric(raw) ? instrumentalParsed() : parseLyrics(raw)
+        if (localParsed.lines.length) {
+          savePersistedLyric(pKey, localParsed)
+          const current = get()
+          set({
+            cache: { ...current.cache, [key]: localParsed },
+            loading: { ...current.loading, [key]: false },
+            errors: { ...current.errors, [key]: '' }
+          })
+          return
+        }
+      }
+    }
     // 纯音乐不请求任何歌词接口，直接展示占位文案
     if (isInstrumentalTrack(track)) {
+      if (!force) {
+        const cur = get()
+        if (cur.cache[key] || cur.loading[key]) return
+      }
       const parsed = instrumentalParsed()
       const current = get()
       if (force || !current.cache[key] || current.cache[key].raw !== parsed.raw) {
@@ -289,7 +313,10 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       savePersistedLyric(pKey, parsed)
       return
     }
-    if (!force && (state.cache[key] || state.loading[key])) return
+    // 本地歌词读取是异步的：期间可能已有另一个组件对同一首歌发起了 fetch 并写入了 loading/cache。
+    // 必须用最新状态再检查一次，避免同一切歌瞬间重复触发线上匹配与歌词请求。
+    const fresh = get()
+    if (!force && (fresh.cache[key] || fresh.loading[key])) return
     let persisted = loadPersistedLyric(pKey)
     if (!persisted && pKey !== key) {
       // 兼容旧版按 local:id 存的缓存：迁移到稳定文件键，不重新联网
@@ -324,17 +351,9 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {
-          let raw = await window.pulque.local.getLyric(track.filePath || '')
-          if (!raw && typeof (window.pulque.local as any).readEmbeddedLyric === 'function') {
-            try {
-              raw = await (window.pulque.local as any).readEmbeddedLyric(track.filePath || '')
-            } catch {
-              raw = ''
-            }
-          }
-          if (isInstrumentalLyric(raw)) return instrumentalParsed()
-          let parsed = parseLyrics(raw)
-          if (parsed.lines.length) return parsed
+          // 本地文件自带歌词已在进入 loading 前优先处理并返回；走到这里说明本地没有可用歌词，
+          // 再复用已匹配的线上身份或按需匹配一次线上歌词。
+          let parsed = parseLyrics('')
           const detail = track.online ? null : await matchOnlineTrackDetailed(track)
           if (detail) {
             // 匹配成功后把线上身份/封面写回曲库并持久化，后续重启直接复用，不再重复搜索匹配。

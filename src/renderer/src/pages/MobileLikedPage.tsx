@@ -12,7 +12,7 @@ import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
 import { SwipePager } from '@/components/SwipePager'
-import { favoriteKey, isSameTrack } from '@/lib/localSync'
+import { favoriteKey, findLocalTrackForOnline, isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
   QqBell,
@@ -58,6 +58,7 @@ export function MobileLikedPage() {
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const openContextMenu = useAppStore((s) => s.openContextMenu)
   const favorites = useLibraryStore((s) => s.favorites)
+  const localTracks = useLibraryStore((s) => s.localTracks)
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
   const syncMeta = useLibraryStore((s) => s.syncMeta)
@@ -375,7 +376,15 @@ export function MobileLikedPage() {
             <div className="qq-liked-list qq-ref-list">
               {visibleTracks.map((track, idx) => {
                 const key = trackKey(track)
-                const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
+                const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
+                const playing = Boolean(
+                  currentTrack &&
+                    ((currentTrack.source === track.source && currentTrack.id === track.id) ||
+                      (localMatch &&
+                        currentTrack.source === 'local' &&
+                        (currentTrack.id === localMatch.id ||
+                          (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
+                )
                 const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
                 const plays = playCounts.get(key) || 0
                 const checked = selected.has(key)
@@ -400,7 +409,7 @@ export function MobileLikedPage() {
                       <div className="qq-ref-row-sub">
                         <span className="qq-ref-row-artist">{track.artist.join(' / ') || '未知歌手'}</span>
                         {vip && <em className="qq-mini-badge vip">VIP</em>}
-                        {track.lossless && <em className="qq-mini-badge hq">HQ</em>}
+                        {(track.lossless || localMatch?.lossless) && <em className="qq-mini-badge hq">HQ</em>}
                         {plays > 0 && (
                           <span className="qq-ref-plays">
                             <QqHeadphones size={15} /> {plays}

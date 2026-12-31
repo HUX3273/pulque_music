@@ -88,14 +88,22 @@ export function TrackList({
       )}
       <div className="track-rows">
         {tracks.map((track, index) => {
-          const active = currentTrack?.id === track.id && currentTrack?.source === track.source
-          const fav = isFavoriteTrack(favorites, track)
           const isLocal = track.source === 'local'
           const placeholder = isLocalPlaceholder(track)
           const localMatch = !isLocal ? findLocalTrackForOnline(track, localTracks) : null
+          const active = Boolean(
+            currentTrack &&
+              ((currentTrack.id === track.id && currentTrack.source === track.source) ||
+                (localMatch &&
+                  currentTrack.source === 'local' &&
+                  (currentTrack.id === localMatch.id ||
+                    (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
+          )
+          const fav = isFavoriteTrack(favorites, track)
           const vip = track.fee === 1 || track.fee === 4
           const selectKey = trackSelectKey(track)
           const checked = Boolean(selectionMode && selectedKeys?.has(selectKey))
+          const coverTrack = localMatch || track
           return (
             <div
               key={`${track.source}:${track.id}:${index}`}
@@ -145,7 +153,7 @@ export function TrackList({
                 )}
               </div>
               <div className="col-title">
-                <Cover src={track.pic} seed={track.name} size={40} radius={9} className="row-cover" />
+                <Cover src={coverTrack.pic || track.pic} seed={track.name} size={40} radius={9} className="row-cover" track={coverTrack} />
                 <div className="row-title-text">
                   <div className="row-title-line">
                     <span className="row-title">{track.name}</span>

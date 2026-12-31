@@ -124,6 +124,17 @@ export const mobileLocal = {
     }
   },
 
+  async ensureCover(filePath: string, key: string): Promise<string> {
+    if (!filePath) return ''
+    try {
+      const res = await PulqueNative.readEmbeddedCover({ path: filePath, key: key || '' })
+      const coverPath = res?.coverPath || ''
+      return coverPath ? Capacitor.convertFileSrc(coverPath) : ''
+    } catch {
+      return ''
+    }
+  },
+
   async classifyPaths(_paths: string[]): Promise<{ folders: string[]; files: string[] }> {
     return { folders: [], files: [] }
   },

@@ -29,6 +29,13 @@ describe('本地与线上歌曲匹配', () => {
     expect(isSameTrack(local, online)).toBe(true)
   })
 
+  it('跨语言别名与歌手假名注音视为同一首歌', () => {
+    const a = track({ id: '1', name: '破滅の純情', artist: ['ワルキューレ'], duration: 240000 })
+    const b = track({ id: '2', name: '破滅の純情 (破灭的纯情)', artist: ['Walküre (ワルキューレ)'], duration: 241000 })
+    expect(isSameTrack(a, b)).toBe(true)
+    expect(isSameTrack(b, a)).toBe(true)
+  })
+
   it('不同歌手或不同版本不误判为同一首', () => {
     const local = track({ id: 'local:3', source: 'local', name: '错觉', artist: ['孙燕姿'], duration: 238000 })
     expect(isSameTrack(local, track({ id: '1', name: '错觉', artist: ['其他歌手'], duration: 238000 }))).toBe(false)

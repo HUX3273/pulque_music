@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
-import { songIdentityKey } from '@shared/cover'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import type { Track } from '@shared/types'
 import { useLibraryStore } from '@/store/library'
+import { ensureLocalCoverResource, hasLocalCoverResource, isLocalCoverProbeDone } from './localResources'
 import {
   coverCacheKey,
   getCoverKeyVersion,
@@ -10,7 +11,7 @@ import {
   subscribeCoverKey,
   type CoverPlan
 } from './coverCache'
-type CoverTrack = Pick<Track, 'source' | 'id' | 'name' | 'artist' | 'pic'>
+type CoverTrack = Pick<Track, 'source' | 'id' | 'name' | 'artist' | 'pic'> & { filePath?: string }
 
 /**
  * 解析一首歌封面的完整候选链：
@@ -29,7 +30,7 @@ export function useCoverPlan(
 ): CoverPlan {
   const manualUrl = useLibraryStore((s) => {
     if (!track) return ''
-    return s.coverOverrides?.[songIdentityKey(track as Track)]?.url || ''
+    return effectiveCoverOverride(track as any, s.coverOverrides, songIdentityKey(track as Track))?.url || ''
   })
   const cacheKey = coverCacheKey(track as any)
   const subscribe = useCallback(
@@ -40,10 +41,54 @@ export function useCoverPlan(
   const cacheVersion = useSyncExternalStore(subscribe, getSnapshot, () => 0)
   const artistSig = Array.isArray(track?.artist) ? track.artist.join('\u0001') : ''
   const eagerCache = options?.eagerCache === true
+  const [probeVersion, setProbeVersion] = useState(0)
+  const needsLocalCoverProbe =
+    Boolean(track) &&
+    track!.source === 'local' &&
+    Boolean(track!.filePath) &&
+    !hasLocalCoverResource(track as any) &&
+    !isLocalCoverProbeDone(track as any)
+
+  // 本地歌曲尚未确认本地封面：先做本地文件探测（带并发上限，不联网），完成后再决定是否允许线上兜底。
+  useEffect(() => {
+    if (!needsLocalCoverProbe) return
+    let cancelled = false
+    const run = () => {
+      ensureLocalCoverResource(track as any)
+        .then((cover) => {
+          if (cancelled) return
+          if (cover) {
+            try {
+              useLibraryStore.getState().enrichLocalTrack(track as Track, { pic: cover })
+            } catch {
+              // ignore library update failure
+            }
+          }
+          setProbeVersion((v) => v + 1)
+        })
+        .catch(() => {
+          if (!cancelled) setProbeVersion((v) => v + 1)
+        })
+    }
+    const w = window as any
+    let idleId = 0
+    let timer = 0
+    if (!eagerCache && typeof w.requestIdleCallback === 'function') {
+      idleId = w.requestIdleCallback(run, { timeout: 1200 })
+    } else {
+      timer = window.setTimeout(run, eagerCache ? 0 : 80)
+    }
+    return () => {
+      cancelled = true
+      if (idleId && typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(idleId)
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [needsLocalCoverProbe, eagerCache, track?.source, track?.id, track?.filePath])
+
   const plan = useMemo(
     () => resolveCoverPlan(track, src, manualUrl),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [track?.source, track?.id, track?.name, artistSig, track?.pic, src, manualUrl, cacheKey, cacheVersion]
+    [track?.source, track?.id, track?.name, artistSig, track?.pic, track?.filePath, src, manualUrl, cacheKey, cacheVersion, probeVersion]
   )
   const displayPlan = useMemo(() => {
     if (eagerCache) return plan

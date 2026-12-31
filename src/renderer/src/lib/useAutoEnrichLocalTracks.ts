@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import type { Track } from '@shared/types'
 import { useLibraryStore } from '@/store/library'
-import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from './localSync'
+import { findLocalLibraryMatch, isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack } from './localSync'
 
 const inFlight = new Set<string>()
 // 未匹配到线上结果的 key 在本次会话内记住，避免 localTracks 每次更新都重新对同一批歌发起匹配，
@@ -13,6 +13,8 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null
 export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void {
   const enrichLocalTrack = useLibraryStore((s) => s.enrichLocalTrack)
   const replaceLocalTrack = useLibraryStore((s) => s.replaceLocalTrack)
+  const resolveLocalPlaceholder = useLibraryStore((s) => s.resolveLocalPlaceholder)
+  const localTracks = useLibraryStore((s) => s.localTracks)
 
   useEffect(() => {
     if (!enabled) return
@@ -33,6 +35,13 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
         .slice(0, 6)
       for (const t of targets) {
         if (disposed) return
+        // 先查本地曲库：当前设备已有同一首歌的文件时直接绑定本地曲目，绝不发起线上搜索。
+        const localMatch = findLocalLibraryMatch(t, useLibraryStore.getState().localTracks || localTracks)
+        if (localMatch) {
+          resolveLocalPlaceholder(t, localMatch)
+          unmatchedUntil.delete(`${t.source}:${t.id}:${t.filePath || ''}`)
+          continue
+        }
         const key = `${t.source}:${t.id}:${t.filePath || ''}`
         if (inFlight.has(key)) continue
         if (isOnlineMatchCoolingDown()) {
@@ -79,5 +88,5 @@ export function useAutoEnrichLocalTracks(tracks: Track[], enabled = true): void 
     return () => {
       disposed = true
     }
-  }, [tracks, enabled, enrichLocalTrack, replaceLocalTrack])
+  }, [tracks, enabled, localTracks, enrichLocalTrack, replaceLocalTrack, resolveLocalPlaceholder])
 }

@@ -474,10 +474,11 @@ async function reconcile(): Promise<void> {
 
 async function runTask(task: MobileTask): Promise<void> {
   try {
-    // 单个任务解析必须有上限，避免音源接口卡死时占满并发槽导致整个队列一直“排队中”
+    // 单个任务解析必须有上限，避免音源接口卡死时占满并发槽导致整个队列一直“排队中”。
+    // 多源回退（网易云/无损/MusicFree/Joox）正常链路可能超过 25s，上限放到 75s 避免误判超时。
     const resolved = await withTimeoutReject(
       mobileApi.playUrl(task.track, task.quality, true),
-      25000,
+      75_000,
       '解析下载地址超时，点击重试'
     )
     if (task.status !== 'resolving') return

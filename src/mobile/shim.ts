@@ -414,6 +414,7 @@ export function installMobileShim(): void {
         }
       },
       getLyric: (filePath: string) => mobileLocal.getLyric(filePath),
+      ensureCover: (filePath: string, key: string) => mobileLocal.ensureCover(filePath, key),
       readEmbeddedLyric: async (filePath: string) => {
         try {
           const res = await PulqueNative.readEmbeddedLyric({ path: filePath })

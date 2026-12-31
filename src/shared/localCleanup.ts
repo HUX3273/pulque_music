@@ -1,4 +1,5 @@
 import type { Track } from './types';
+import { toSimplified } from './tradSimp';
 
 export type LocalCleanupReasonCode =
   | 'duplicate'
@@ -46,32 +47,50 @@ const LOSSY_FORMATS = /^(MP3|AAC|M4A|OGG|OPUS|WMA|WEBM|AMR|MID|M4B)$/i;
 const LOSSLESS_FORMATS = /^(FLAC|ALAC|WAV|AIFF|AIF|APE|WV|WAVPACK|DSF|DFF|TAK|TTA)$/i;
 const UNKNOWN_ARTISTS = new Set(['未知歌手', '未知艺术家', 'unknown', '<unknown>', 'va', '群星', '未知']);
 
-/** 归一化文本：全角转半角、小写、去常见标点与空白 */
-function norm(input: string): string {
-  return String(input || '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s\-_·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～&＆+＋]/g, '');
+/** 拉丁字母去重音：Walküre → walkure，避免日文假名/英文转写与变音符号导致同一歌手失配 */
+function foldLatinDiacritics(input: string): string {
+  return String(input || '').replace(/[À-ÖØ-öø-ÿĀ-ž]/g, (ch) =>
+    ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  );
 }
 
-/** 歌手名拆分：支持 / & 、 , ; × × feat. 等合作标记 */
+/** 归一化文本：全角转半角、小写、繁转简、去重音、去常见标点与空白 */
+function norm(input: string): string {
+  return toSimplified(
+    foldLatinDiacritics(String(input || '').normalize('NFKC').toLowerCase())
+  ).replace(/[\s\-_·・.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～〜&＆+＋]/g, '');
+}
+
+/** 歌手名拆分：支持 / & 、 , ; × × feat. 等合作标记；括号内别名（如 Walküre（ワルキューレ））会保留为独立歌手别名。 */
 export function splitArtistNames(artists: string[]): string[] {
   const tokens: string[] = [];
-  for (const raw of artists || []) {
-    const text = String(raw || '')
+  const addPart = (rawPart: string) => {
+    const parts = String(rawPart || '')
       .normalize('NFKC')
-      .replace(/[（(【\[].*?[)）】\]]/g, ' ');
-    const parts = text.split(/\s*(?:\/|&|＆|、|，|,|;|；|×|\+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b|\band\b|与|和)\s*/i);
+      .split(/\s*(?:\/|&|＆|、|，|,|;|；|×|\+|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b|\band\b|与|和)\s*/i);
     for (const part of parts) {
       const cleaned = norm(part);
       if (!cleaned || UNKNOWN_ARTISTS.has(cleaned)) continue;
       if (!tokens.includes(cleaned)) tokens.push(cleaned);
     }
+  };
+  for (const raw of artists || []) {
+    const text = String(raw || '').normalize('NFKC');
+    // 括号外主体
+    addPart(text.replace(/[（(【\[][^()（）[\]【】]*[)）\]】]/g, ' '));
+    // 括号内别名（跳过 feat./ft. 合作说明，避免把客串歌手误当主歌手）
+    const innerRe = /[（(【\[]([^()（）[\]【】]*)[)）\]】]/g;
+    let m: RegExpExecArray | null;
+    while ((m = innerRe.exec(text)) !== null) {
+      const inner = String(m[1] || '').trim();
+      if (!inner || /^(?:feat\.?|ft\.?|featuring)\b/i.test(inner)) continue;
+      addPart(inner);
+    }
   }
   return tokens;
 }
 
-/** 判断两组歌手是否有交集（支持一人包含另一人别名/乐队后缀的情况） */
+/** 判断两组歌手是否有交集（支持一人包含另一人别名/乐队后缀、括号别名、繁简与拉丁重音差异） */
 export function artistsCompatible(a: string[] | undefined, b: string[] | undefined): boolean {
   const la = splitArtistNames(a || []);
   const lb = splitArtistNames(b || []);
@@ -109,9 +128,26 @@ export interface TitleInfo {
   /** 版本/演绎标记，如 live / remix / instrumental；不同版本不会被误合并 */
   edition: string;
   rawBase: string;
+  /** 括号内译名/原名、连字符分隔的别名等候选歌名，用于识别跨语言/译名重复 */
+  aliases: string[];
 }
 
-/** 从歌名/文件名提取核心歌名与版本标记 */
+function cleanTitlePiece(input: string): string {
+  let base = String(input || '').normalize('NFKC');
+  base = base.replace(/\s*(?:\bfeat\.?|\bft\.?|\bfeaturing\b)\s+[^()（）[\]【】]*/gi, ' ');
+  base = base
+    .replace(
+      /\b(?:live|remix|acoustic|instrumental|karaoke|demo|cover|sped\s*up|slowed|remaster(?:ed)?|version)\b/gi,
+      ' '
+    )
+    .replace(
+      /(?:现场版?|演唱会版?|伴奏版?|伴唱版?|纯音乐版?|消音版?|混音版?|dj版?|翻唱版?|吉他版?|钢琴版?|不插电版?|加速版?|降速版?|慢速版?|慢放版?|重制版?|重录版?|试听版?|片段版?|铃声版?|高潮版?)/g,
+      ' '
+    );
+  return norm(base);
+}
+
+/** 从歌名/文件名提取核心歌名、别名与版本标记 */
 export function getTitleInfo(rawName: string): TitleInfo {
   let text = String(rawName || '').normalize('NFKC').trim();
   // 去音频扩展名
@@ -131,32 +167,49 @@ export function getTitleInfo(rawName: string): TitleInfo {
   // 去合作艺人标记（feat. / ft. / featuring ...），直到括号/结尾
   text = text.replace(/\s*(?:\bfeat\.?|\bft\.?|\bfeaturing\b)\s+[^()（）[\]【】]*/gi, ' ');
 
-  // 去版本括号与其余括号内容（版本标记已在上面识别，不会丢失“不同版本”的判断）
-  let base = text.replace(/[（(\[【{][^()（）[\]【】{}]*[)）\]】}]/g, ' ');
-  // 去无括号的尾部版本词
-  base = base
-    .replace(
-      /\b(?:live|remix|acoustic|instrumental|karaoke|demo|cover|sped\s*up|slowed|remaster(?:ed)?|version)\b/gi,
-      ' '
-    )
-    .replace(
-      /(?:现场版?|演唱会版?|伴奏版?|伴唱版?|纯音乐版?|消音版?|混音版?|dj版?|翻唱版?|吉他版?|钢琴版?|不插电版?|加速版?|降速版?|慢速版?|慢放版?|重制版?|重录版?|试听版?|片段版?|铃声版?|高潮版?)/g,
-      ' '
-    );
-  base = base.replace(/[\s\-_—–·.,，。!！?？'"“”‘’()（）[\]【】《》<>/\\|:：;；~～&＆+＋]/g, '');
+  // 括号里可能是译名/原名（如「破滅の純情 (破灭的纯情)」），先提取为别名再从主歌名中移除
+  const aliases: string[] = [];
+  const outsideText = text.replace(
+    /[（(\[【{]([^()（）[\]【】{}]*)[)）\]】}]/g,
+    (_match, inner: string) => {
+      const alias = cleanTitlePiece(inner);
+      if (alias && alias.length >= 2) aliases.push(alias);
+      return ' ';
+    }
+  );
+
+  // 连字符/斜杠分隔的译名或副标题也作为候选别名（如「破滅の純情 - 破灭的纯情」）
+  const base = cleanTitlePiece(outsideText);
+  for (const segment of outsideText.split(/\s+[-–—]\s+|\s*[\/|｜]\s*/)) {
+    const alias = cleanTitlePiece(segment);
+    if (alias && alias.length >= 2) aliases.push(alias);
+  }
 
   const rawBase = base || norm(text);
-  return { base: rawBase, edition: [...editions].sort().join('+'), rawBase };
+  const uniqueAliases = [...new Set(aliases)].filter((a) => a && a !== rawBase);
+  return { base: rawBase, edition: [...editions].sort().join('+'), rawBase, aliases: uniqueAliases };
 }
 
-/** 两个歌名是否属于同一首歌（同版本、同核心歌名） */
+/** 歌名查重桶键：主歌名 + 别名（跨语言译名/括号原名），带版本标记避免原版/Live/伴奏误合并 */
+export function getTitleLookupKeys(rawName: string): string[] {
+  const info = getTitleInfo(rawName);
+  if (!info.base) return [];
+  const keys = new Set<string>();
+  for (const variant of [info.base, ...info.aliases]) {
+    if (variant) keys.add(`${variant}|${info.edition}`);
+  }
+  return [...keys];
+}
+
+/** 两个歌名是否属于同一首歌（同版本、同核心歌名或互为括号译名/别名） */
 export function titlesCompatible(a: string, b: string): boolean {
   const ia = getTitleInfo(a);
   const ib = getTitleInfo(b);
   if (!ia.base || !ib.base) return false;
-  if (ia.base !== ib.base) return false;
   // 版本标记必须一致：现场版/伴奏/Remix 等不会被误当原版
-  return ia.edition === ib.edition;
+  if (ia.edition !== ib.edition) return false;
+  const aKeys = new Set([ia.base, ...ia.aliases]);
+  return [ib.base, ...ib.aliases].some((key) => aKeys.has(key));
 }
 
 export function shouldUseLossless(track: Track): boolean {
@@ -312,10 +365,9 @@ export function findDuplicateTrackIndices(tracks: Track[]): number[] {
     let clusterIndex = -1;
     const exactId = track.id != null ? `${track.source || ''}:${String(track.id)}` : '';
     if (exactId && clusterByExactId.has(exactId)) clusterIndex = clusterByExactId.get(exactId) as number;
+    const lookupKeys = getTitleLookupKeys(track.name || '');
     if (clusterIndex < 0) {
-      const info = getTitleInfo(track.name || '');
-      const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
-      if (bucketKey) {
+      for (const bucketKey of lookupKeys) {
         const candidates = titleBuckets.get(bucketKey) || [];
         for (const ci of candidates) {
           if (clusters[ci].some((member) => areLocalTracksDuplicate(member, track))) {
@@ -323,20 +375,22 @@ export function findDuplicateTrackIndices(tracks: Track[]): number[] {
             break;
           }
         }
+        if (clusterIndex >= 0) break;
       }
     }
     if (clusterIndex < 0) {
       clusterIndex = clusters.length;
       clusters.push([track]);
-      const info = getTitleInfo(track.name || '');
-      const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
-      if (bucketKey) {
-        const bucket = titleBuckets.get(bucketKey);
-        if (bucket) bucket.push(clusterIndex);
-        else titleBuckets.set(bucketKey, [clusterIndex]);
-      }
     } else {
       duplicateIndices.push(index);
+    }
+    for (const bucketKey of lookupKeys) {
+      const bucket = titleBuckets.get(bucketKey);
+      if (bucket) {
+        if (!bucket.includes(clusterIndex)) bucket.push(clusterIndex);
+      } else {
+        titleBuckets.set(bucketKey, [clusterIndex]);
+      }
     }
     if (exactId) clusterByExactId.set(exactId, clusterIndex);
   }
@@ -387,30 +441,35 @@ export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
   const pathToCluster = new Map<string, number>();
 
   for (const track of locals) {
-    const info = getTitleInfo(track.name);
-    const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
+    const lookupKeys = getTitleLookupKeys(track.name);
     let clusterIndex = -1;
     const pKey = pathKey(track);
     if (pKey && pathToCluster.has(pKey)) clusterIndex = pathToCluster.get(pKey) as number;
-    if (clusterIndex < 0 && bucketKey) {
-      const candidates = buckets.get(bucketKey) || [];
-      for (const ci of candidates) {
-        if (clusters[ci].members.some((member) => areLocalTracksDuplicate(member, track))) {
-          clusterIndex = ci;
-          break;
+    if (clusterIndex < 0) {
+      for (const bucketKey of lookupKeys) {
+        const candidates = buckets.get(bucketKey) || [];
+        for (const ci of candidates) {
+          if (clusters[ci].members.some((member) => areLocalTracksDuplicate(member, track))) {
+            clusterIndex = ci;
+            break;
+          }
         }
+        if (clusterIndex >= 0) break;
       }
     }
     if (clusterIndex < 0) {
       clusters.push({ members: [track] });
       clusterIndex = clusters.length - 1;
-      if (bucketKey) {
-        const list = buckets.get(bucketKey);
-        if (list) list.push(clusterIndex);
-        else buckets.set(bucketKey, [clusterIndex]);
-      }
     } else {
       clusters[clusterIndex].members.push(track);
+    }
+    for (const bucketKey of lookupKeys) {
+      const list = buckets.get(bucketKey);
+      if (list) {
+        if (!list.includes(clusterIndex)) list.push(clusterIndex);
+      } else {
+        buckets.set(bucketKey, [clusterIndex]);
+      }
     }
     if (pKey) pathToCluster.set(pKey, clusterIndex);
   }

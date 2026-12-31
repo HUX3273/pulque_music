@@ -45,6 +45,18 @@ describe('曲库收藏与歌单查重', () => {
     expect(store.getState().playlists[0].tracks).toHaveLength(1)
   })
 
+  it('同一首歌跨语言条目并存时，取消其中一条不会连带移除另一条', () => {
+    const a = track({ id: '2001', source: 'netease', name: '破滅の純情', artist: ['ワルキューレ'], duration: 240000 })
+    const b = track({ id: '2002', source: 'netease', name: '破滅の純情 (破灭的纯情)', artist: ['Walküre (ワルキューレ)'], duration: 241000 })
+    store.setState({ favorites: [a, b] })
+    expect(store.getState().dedupeFavorites()).toBe(1)
+    expect(store.getState().favorites.map((t) => t.id)).toEqual(['2001'])
+    store.setState({ favorites: [a, b] })
+    const removed = store.getState().toggleFavorite(b)
+    expect(removed).toBe(false)
+    expect(store.getState().favorites.map((t) => t.id)).toEqual(['2001'])
+  })
+
   it('同一首歌的网易云与无损源收藏会去重，取消时跨源一起移除', () => {
     const ne = track({ id: '1001', source: 'netease', name: '晴天', artist: ['周杰伦'], duration: 269000, album: '叶惠美' })
     const flac = track({ id: 'flac-1001', source: 'flac', name: '晴天', artist: ['周杰伦'], duration: 270000, album: '叶惠美' })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SyncPayload, Track } from '@shared/types'
-import { describeCoverResolution, songIdentityKey, upgradeMusicSourceCover } from '@shared/cover'
+import { describeCoverResolution, effectiveCoverOverride, songIdentityKey, upgradeMusicSourceCover } from '@shared/cover'
 import { mergePayloads } from '@/store/sync'
 
 function online(id: string, source: Track['source'], partial: Partial<Track> = {}): Track {
@@ -55,6 +55,27 @@ describe('歌曲手动改动跨端同步', () => {
     )
     expect(upgradeMusicSourceCover('https://p1.music.126.net/x.jpg?param=500y500', 1000)).toBe(
       'https://p1.music.126.net/x.jpg?param=1000y1000'
+    )
+  })
+
+  it('本地歌曲自带封面优先于旧版自动匹配/缓存的封面覆盖，用户手动更换的封面仍最高优先', () => {
+    const localCover = online('local:1', 'local', {
+      pic: 'https://localhost/_capacitor_file_/data/user/0/com.qiyin.music/files/local-covers/1.jpg'
+    })
+    const key = songIdentityKey(localCover)
+    const legacy = { [key]: { url: 'https://img.example/old-auto.jpg', sourceLabel: '网易云音乐', updatedAt: 1000 } }
+    expect(effectiveCoverOverride(localCover, legacy, key)).toBeUndefined()
+    const auto = {
+      [key]: { url: 'https://img.example/auto.jpg', sourceLabel: '网易云音乐', updatedAt: 2000, manual: false }
+    }
+    expect(effectiveCoverOverride(localCover, auto, key)).toBeUndefined()
+    const manual = {
+      [key]: { url: 'https://img.example/manual.jpg', sourceLabel: '网易云音乐', updatedAt: 3000, manual: true }
+    }
+    expect(effectiveCoverOverride(localCover, manual, key)?.url).toBe('https://img.example/manual.jpg')
+    const onlineTrack = online('1', 'netease')
+    expect(effectiveCoverOverride(onlineTrack, { [songIdentityKey(onlineTrack)]: legacy[key] }, songIdentityKey(onlineTrack))?.url).toBe(
+      'https://img.example/old-auto.jpg'
     )
   })
 

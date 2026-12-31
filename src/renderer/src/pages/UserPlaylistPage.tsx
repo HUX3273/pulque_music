@@ -24,7 +24,7 @@ import { toast } from '@/store/toast'
 import { formatDate } from '@/lib/utils'
 import { recordRecentPlaylist } from '@/lib/recentPlaylists'
 import { isMobileApp } from '@/lib/platform'
-import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack, isFavoriteTrack } from '@/lib/localSync'
+import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack, isFavoriteTrack, findLocalLibraryMatch, findLocalTrackForOnline } from '@/lib/localSync'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
@@ -46,7 +46,9 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const removeFromPlaylistMany = useLibraryStore((s) => s.removeFromPlaylistMany)
   const dedupePlaylist = useLibraryStore((s) => s.dedupePlaylist)
   const replaceLocalTrack = useLibraryStore((s) => s.replaceLocalTrack)
+  const resolveLocalPlaceholder = useLibraryStore((s) => s.resolveLocalPlaceholder)
   const enrichLocalTrack = useLibraryStore((s) => s.enrichLocalTrack)
+  const localTracks = useLibraryStore((s) => s.localTracks)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const addFavorites = useLibraryStore((s) => s.addFavorites)
@@ -188,24 +190,31 @@ export function UserPlaylistPage({ id }: { id: string }) {
       return
     }
     const key = trackSelectKey(currentTrack)
-    const inTracks = tracks.findIndex((t) => trackSelectKey(t) === key)
+    const playingLocal = currentTrack.source === 'local'
+    const inTracks = tracks.findIndex(
+      (t) =>
+        trackSelectKey(t) === key ||
+        (playingLocal && t.source !== 'local' && findLocalTrackForOnline(t, localTracks)?.id === currentTrack.id)
+    )
     if (inTracks < 0) {
       toast.info('当前播放歌曲不在这个歌单中', currentTrack.name)
       return
     }
-    const inFiltered = filtered.findIndex((t) => trackSelectKey(t) === key)
+    const rowTrack = tracks[inTracks]
+    const rowKey = trackSelectKey(rowTrack)
+    const inFiltered = filtered.findIndex((t) => trackSelectKey(t) === rowKey)
     if (filter && inFiltered < 0) setFilter('')
-    setLocateKey(key)
+    setLocateKey(rowKey)
     setVisibleCount((count) => Math.max(count, inTracks + 4))
     const scroll = (attempt: number) => {
       window.requestAnimationFrame(() => {
-        const row = document.querySelector<HTMLElement>(`.qqp-user-page .qqp-row[data-track-key="${CSS.escape(key)}"]`)
+        const row = document.querySelector<HTMLElement>(`.qqp-user-page .qqp-row[data-track-key="${CSS.escape(rowKey)}"]`)
         if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
         else if (attempt < 12) scroll(attempt + 1)
       })
     }
     scroll(0)
-    window.setTimeout(() => setLocateKey((cur) => (cur === key ? null : cur)), 1800)
+    window.setTimeout(() => setLocateKey((cur) => (cur === rowKey ? null : cur)), 1800)
   }
 
   const matchAllLocal = async () => {
@@ -218,6 +227,14 @@ export function UserPlaylistPage({ id }: { id: string }) {
     let placeholdersLeft = 0
     try {
       for (const t of targets) {
+        // 先匹配本机曲库：当前设备已经有同一首歌的文件时直接绑定本地曲目，绝不发起线上搜索。
+        if (isLocalPlaceholder(t)) {
+          const localMatch = findLocalLibraryMatch(t, useLibraryStore.getState().localTracks || localTracks)
+          if (localMatch) {
+            if (resolveLocalPlaceholder(t, localMatch)) matched++
+            continue
+          }
+        }
         if (isOnlineMatchCoolingDown()) break
         const result = await matchOnlineTrackDetailed(t)
         if (!result) {
@@ -328,7 +345,16 @@ export function UserPlaylistPage({ id }: { id: string }) {
     })
   }
 
-  const cover = playlist.cover || tracks.find((t) => t.pic)?.pic || null
+  const cover =
+    playlist.cover ||
+    (() => {
+      for (const t of tracks) {
+        const m = t.source === 'local' ? t : findLocalTrackForOnline(t, localTracks)
+        const pic = m?.pic || t.pic
+        if (pic) return pic
+      }
+      return null
+    })()
 
   if (mobile) {
     const goBack = () => {
@@ -476,7 +502,16 @@ export function UserPlaylistPage({ id }: { id: string }) {
                 <div className="qqp-tracks">
                   {filtered.slice(0, visibleCount).map((track, idx) => {
                     const key = trackSelectKey(track)
-                    const isCurrent = Boolean(currentTrack && currentTrack.id === track.id && currentTrack.source === track.source)
+                    // 歌单条目先自动匹配本地曲库（索引 O(1)，一次构建复用），命中则直接展示本地封面/资源。
+                    const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
+                    const isCurrent = Boolean(
+                      currentTrack &&
+                        ((currentTrack.id === track.id && currentTrack.source === track.source) ||
+                          (localMatch &&
+                            currentTrack.source === 'local' &&
+                            (currentTrack.id === localMatch.id ||
+                              (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
+                    )
                     const liked = isFavoriteTrack(favorites, track)
                     const checked = selected.has(key)
                     return (
@@ -510,7 +545,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
                             )}
                           </span>
                         )}
-                        <Cover src={track.pic} seed={track.name} track={track} className="qqp-row-cover" radius={10} />
+                        <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
                         <div className="qqp-row-main">
                           <strong>{track.name}</strong>
                           <span>

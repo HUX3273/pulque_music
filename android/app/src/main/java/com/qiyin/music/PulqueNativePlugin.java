@@ -56,8 +56,10 @@ import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -1087,6 +1089,102 @@ public class PulqueNativePlugin extends Plugin {
             call.reject("扫描本地音乐失败：" + e.getMessage());
         } finally {
             if (cursor != null) cursor.close();
+        }
+    }
+
+    /**
+     * 懒提取本地歌曲自身封面（仅读本地文件：缓存 → 同目录 cover/folder/album/front/同名图 → 音频内嵌封面）。
+     * 不发起任何网络请求；找不到时返回空对象，由前端再决定是否允许线上匹配兜底。
+     */
+    @PluginMethod
+    public void readEmbeddedCover(PluginCall call) {
+        JSObject ret = new JSObject();
+        try {
+            String path = call.getString("path");
+            String key = call.getString("key", "");
+            if (path == null || path.isEmpty()) {
+                call.resolve(ret);
+                return;
+            }
+            File coverDir = new File(getContext().getFilesDir(), "local-covers");
+            if (!coverDir.exists()) coverDir.mkdirs();
+            String safeKey = key == null ? "" : key.replaceAll("[^a-zA-Z0-9_-]", "_");
+            if (safeKey.isEmpty()) safeKey = Integer.toHexString(path.hashCode());
+            if (safeKey.length() > 80) safeKey = safeKey.substring(0, 80);
+            File coverFile = new File(coverDir, safeKey + ".jpg");
+            if (coverFile.exists() && coverFile.length() > 0) {
+                ret.put("coverPath", coverFile.getAbsolutePath());
+                call.resolve(ret);
+                return;
+            }
+            File audioFile = new File(path);
+            File parent = audioFile.getParentFile();
+            if (parent != null && parent.isDirectory()) {
+                File[] siblings = parent.listFiles();
+                if (siblings != null) {
+                    Map<String, File> byName = new HashMap<>();
+                    for (File f : siblings) {
+                        if (f != null && f.isFile() && f.length() > 0) {
+                            byName.put(f.getName().toLowerCase(), f);
+                        }
+                    }
+                    String audioName = audioFile.getName().toLowerCase();
+                    int dot = audioName.lastIndexOf('.');
+                    String stem = dot > 0 ? audioName.substring(0, dot) : audioName;
+                    String[] baseCandidates = new String[]{"cover", "folder", "album", "front", "albumart", stem};
+                    String[] exts = new String[]{".jpg", ".jpeg", ".png", ".webp"};
+                    for (String base : baseCandidates) {
+                        if (base == null || base.isEmpty()) continue;
+                        for (String ext : exts) {
+                            File sidecar = byName.get(base + ext);
+                            if (sidecar == null) continue;
+                            FileInputStream in = null;
+                            FileOutputStream out = null;
+                            try {
+                                in = new FileInputStream(sidecar);
+                                out = new FileOutputStream(coverFile);
+                                byte[] buf = new byte[8192];
+                                int n;
+                                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                                out.flush();
+                            } catch (Exception ignored) {
+                            } finally {
+                                try { if (in != null) in.close(); } catch (Exception ignored) {}
+                                try { if (out != null) out.close(); } catch (Exception ignored) {}
+                            }
+                            if (coverFile.exists() && coverFile.length() > 0) {
+                                ret.put("coverPath", coverFile.getAbsolutePath());
+                                call.resolve(ret);
+                                return;
+                            }
+                            if (coverFile.exists()) coverFile.delete();
+                        }
+                    }
+                }
+            }
+            MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+            try {
+                mmr.setDataSource(path);
+                byte[] pic = mmr.getEmbeddedPicture();
+                if (pic != null && pic.length > 0) {
+                    FileOutputStream fos = new FileOutputStream(coverFile);
+                    try {
+                        fos.write(pic);
+                        fos.flush();
+                    } finally {
+                        try { fos.close(); } catch (Exception ignored) {}
+                    }
+                    if (coverFile.exists() && coverFile.length() > 0) {
+                        ret.put("coverPath", coverFile.getAbsolutePath());
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                try { mmr.release(); } catch (Exception ignored) {}
+            }
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.resolve(new JSObject());
         }
     }
 

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
-import { songIdentityKey } from '@shared/cover'
+import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
 import { findDuplicateTrackIndices } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
@@ -46,7 +46,7 @@ interface LibraryState extends LibraryData {
   removeFavorites: (tracks: Track[]) => number
   dedupeFavorites: () => number
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
-  setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string } | null) => void
+  setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string; manual?: boolean } | null) => void
   setSourceOverride: (oldTrack: Track, newTrack: Track) => void
   setLyricOffset: (track: Track, offsetMs: number) => void
   isFavorite: (trackId: string) => boolean
@@ -59,6 +59,7 @@ interface LibraryState extends LibraryData {
   removeFromPlaylistMany: (playlistId: string, trackIds: string[]) => void
   dedupePlaylist: (playlistId: string) => number
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
+  resolveLocalPlaceholder: (oldTrack: Track, localTrack: Track) => boolean
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
   enrichLocalTrack: (oldTrack: Track, patch: Partial<Track>) => void
   importPlaylist: (online: OnlinePlaylist) => string
@@ -210,23 +211,34 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   toggleFavorite: (track) => {
     const current = get().favorites
-    const matchedList = current.filter((t) => isSameTrack(t, track))
-    const exists = matchedList.length > 0
-    const favorites = exists ? current.filter((t) => !isSameTrack(t, track)) : [track, ...current]
+    const key = favoriteKey(track)
+    // 收藏态仍按“同一首歌”判断（跨来源/繁简/别名也能正确识别红心），
+    // 但取消喜欢只移除被点击的那一条收藏，避免同一首歌在收藏里存在多个来源条目时被连带删除。
+    const fuzzyMatches = current.filter((t) => isSameTrack(t, track))
+    const exists = fuzzyMatches.length > 0
+    const exactMatches = current.filter((t) => favoriteKey(t) === key)
+    const toRemove = exists
+      ? current.includes(track)
+        ? [track]
+        : exactMatches.length
+          ? exactMatches
+          : [fuzzyMatches[0]]
+      : []
+    const removeRefs = new Set(toRemove)
+    const favorites = exists ? current.filter((t) => !removeRefs.has(t)) : [track, ...current]
     const now = Date.now()
     const meta = get().syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     if (exists) {
-      for (const matched of matchedList) {
-        const key = favoriteKey(matched)
-        favoriteMeta[key] = {
-          addedAt: favoriteMeta[key]?.addedAt || 0,
+      for (const matched of toRemove) {
+        const matchedKey = favoriteKey(matched)
+        favoriteMeta[matchedKey] = {
+          addedAt: favoriteMeta[matchedKey]?.addedAt || 0,
           removedAt: now,
           track: favoriteTrackSnapshot(matched)
         }
       }
     } else {
-      const key = favoriteKey(track)
       favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
       // 旧文件/旧来源留下的取消墓碑不能删掉这次新的收藏
       supersedeFavoriteTombstones(favoriteMeta, track, now, key)
@@ -268,10 +280,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   removeFavorites: (tracks) => {
     if (!tracks.length) return 0
     const current = get().favorites
-    const removeIndex = createTrackMatchIndex(tracks)
+    // 批量取消喜欢同样只按精确的收藏条目身份移除，不能按模糊“同曲”匹配把同曲的其他条目一起删掉。
+    const removeKeys = new Set(tracks.map((t) => favoriteKey(t)))
+    const removeRefs = new Set(tracks)
     const removedSet = new Set<Track>()
     for (const fav of current) {
-      if (removeIndex.has(fav)) removedSet.add(fav)
+      if (removeRefs.has(fav) || removeKeys.has(favoriteKey(fav))) removedSet.add(fav)
     }
     if (!removedSet.size) return 0
     const removed = current.filter((fav) => removedSet.has(fav))
@@ -322,7 +336,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     current[key] = {
       url: override?.url || '',
       sourceLabel: override?.url ? override.sourceLabel || '' : '',
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      manual: override?.url ? override.manual !== false : false
     }
     set({ coverOverrides: current })
     persistNow()
@@ -553,10 +568,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const old = (t.filePath && prevByFile.get(t.filePath)) || prevByMeta.get(localSyncId(t))
       if (!old) return t
       // 重新扫描本地库时保留已验证的线上匹配身份/补全后的元数据，避免每次扫描都丢掉匹配结果再重新搜索。
+      // 封面优先级：本次扫描到的本地内嵌/同目录封面 > 上次本地封面 > 历史缓存封面 > 线上封面。
+      const oldLocalPic = old.pic && isLocalCoverUrl(old.pic) ? old.pic : ''
       return {
         ...t,
         ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
-        pic: t.pic || old.pic || old.online?.pic || null,
+        pic: t.pic || oldLocalPic || old.pic || old.online?.pic || null,
         online: t.online || old.online,
         metaVerified: t.metaVerified || old.metaVerified
       }
@@ -811,6 +828,58 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     schedulePersist()
   },
+  resolveLocalPlaceholder: (oldTrack, localTrack) => {
+    if (oldTrack.source !== 'local' || localTrack.source !== 'local' || !localTrack.filePath) return false
+    const oldKey = localSyncId(oldTrack)
+    const same = (t: Track) =>
+      t.source === 'local' && !t.filePath && localSyncId(t) === oldKey
+    const state = get()
+    const now = Date.now()
+    let changed = false
+    const favorites = state.favorites.map((t) => {
+      if (!same(t)) return t
+      changed = true
+      return localTrack
+    })
+    const playlists = state.playlists.map((p) => {
+      let pChanged = false
+      const tracks = p.tracks.map((t) => {
+        if (!same(t)) return t
+        pChanged = true
+        changed = true
+        return localTrack
+      })
+      return pChanged ? { ...p, tracks, updatedAt: now } : p
+    })
+    const history = state.history.map((entry) => {
+      if (!same(entry.track)) return entry
+      changed = true
+      return { ...entry, track: localTrack }
+    })
+    if (!changed) return false
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const oldFavKey = favoriteKey(oldTrack)
+    const newFavKey = favoriteKey(localTrack)
+    if (oldFavKey !== newFavKey && favoriteMeta[oldFavKey]) {
+      favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+      delete favoriteMeta[oldFavKey]
+    }
+    const lyricOverrides = { ...(state.lyricOverrides || {}) }
+    if (oldFavKey !== newFavKey && lyricOverrides[oldFavKey]) {
+      lyricOverrides[newFavKey] = lyricOverrides[oldFavKey]
+      delete lyricOverrides[oldFavKey]
+    }
+    set({
+      favorites,
+      playlists,
+      history,
+      syncMeta: { ...meta, favoriteMeta },
+      lyricOverrides
+    })
+    schedulePersist()
+    return true
+  },
   replaceLocalTrack: (oldTrack, newTrack) => {
     if (oldTrack.source !== 'local' || newTrack.source === 'local') return
     const oldKey = localSyncId(oldTrack)
@@ -932,14 +1001,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   }
 }))
 
+/** 立即落盘曲库（切后台/退出前调用，避免本地歌曲匹配的封面/线上身份在进程回收前丢失）。 */
+export function flushLibraryPersistence(): void {
+  if (typeof window !== 'undefined' && useLibraryStore.getState().hydrated) persistNow()
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
-    if (useLibraryStore.getState().hydrated) persistNow()
+    flushLibraryPersistence()
   })
   // 安卓 WebView 切后台/被回收前不一定触发 beforeunload，页面隐藏时主动落盘一次。
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && useLibraryStore.getState().hydrated) persistNow()
+      if (document.visibilityState === 'hidden') flushLibraryPersistence()
     })
   }
 }

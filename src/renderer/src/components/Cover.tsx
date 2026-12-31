@@ -1,7 +1,7 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { Music2 } from 'lucide-react'
 import type { Track } from '@shared/types'
-import { songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import { cn, gradientFor } from '@/lib/utils'
 import { useLibraryStore } from '@/store/library'
 import { useCoverPlan } from '@/lib/useCoverPlan'
@@ -44,7 +44,7 @@ export function Cover({
   style
 }: CoverProps) {
   const manualUrl = useLibraryStore((s) =>
-    track ? s.coverOverrides?.[songIdentityKey(track)]?.url || '' : ''
+    track ? effectiveCoverOverride(track, s.coverOverrides, songIdentityKey(track))?.url || '' : ''
   )
   const plan = useCoverPlan(track, src)
   const trackKey = track ? `${track.source}:${track.id}:${track.name}:${(track.artist || []).join('/')}` : ''

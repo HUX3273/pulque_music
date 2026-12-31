@@ -2,19 +2,28 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { DesktopLyricPayload } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
-import { useLibraryStore } from '@/store/library'
-import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore } from '@/store/player'
+import { useLibraryStore, flushLibraryPersistence } from '@/store/library'
+import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover } from '@/store/player'
+import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResources'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
-import { lyricKey, useLyricsStore } from '@/store/lyrics'
+import { lyricKey, flushPersistedLyrics, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
 import { getLyricWindow } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
 import { runAutoCleanupIfNeeded } from '@/lib/autoClean'
 import { applyAudioEffect } from '@/lib/audioEffects'
+
+function fallbackCoverUrl(track: { source?: string; filePath?: string; pic?: string | null } | null | undefined): string {
+  if (!track) return ''
+  if (track.source === 'local' && track.filePath && !hasLocalCoverResource(track as any) && !isLocalCoverProbeDone(track as any)) {
+    return ''
+  }
+  return track.pic || ''
+}
 const TitleBar = lazy(() => import('@/components/TitleBar').then((m) => ({ default: m.TitleBar })))
 const Sidebar = lazy(() => import('@/components/Sidebar').then((m) => ({ default: m.Sidebar })))
 const PlayerBar = lazy(() => import('@/components/PlayerBar').then((m) => ({ default: m.PlayerBar })))
@@ -136,6 +145,14 @@ function DesktopLyricRuntime() {
     () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   )
 
+  // 冷启动/从后台恢复的本地当前曲目若还没有本地封面（如超过扫描时内嵌封面提取上限），
+  // 走本地懒提取补齐；不发起任何线上请求。
+  useEffect(() => {
+    if (currentTrack?.source === 'local' && currentTrack.filePath && !hasLocalCoverResource(currentTrack)) {
+      ensureLocalTrackCover(currentTrack).catch(() => undefined)
+    }
+  }, [currentTrack?.source, currentTrack?.id, currentTrack?.filePath, currentTrack?.pic])
+
   // 只有桌面歌词实际开启时才加载歌词；冷启动恢复上次歌曲但桌面歌词关闭时不发任何歌词请求。
   useEffect(() => {
     if (!desktopLyricVisible || !currentTrack) return
@@ -210,6 +227,10 @@ function DesktopLyricRuntime() {
       } catch {
         // ignore
       }
+      // 安卓原生 onPause 可能不触发 visibilitychange：切后台前主动把曲库/歌词缓存落盘，
+      // 避免本地歌曲刚匹配好的封面/歌词在应用升级/被回收后丢失，重启又发起重复线上请求。
+      flushLibraryPersistence()
+      flushPersistedLyrics()
       setPageHidden(true)
       pushDesktopLyricState()
     }
@@ -597,10 +618,10 @@ export default function App() {
     const applyMediaSession = () => {
       if (!('mediaSession' in navigator)) return
       const overrideCover = currentTrack
-        ? useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
+        ? effectiveCoverOverride(currentTrack, useLibraryStore.getState().coverOverrides, songIdentityKey(currentTrack))?.url || ''
         : ''
       const effectiveCover = currentTrack
-        ? resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || currentTrack.pic || ''
+        ? resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || fallbackCoverUrl(currentTrack)
         : ''
       try {
         if (currentTrack) {
@@ -653,9 +674,9 @@ export default function App() {
     if (!playbackEngagedRef.current) return
     const isFavorite = isFavoriteTrack(favorites, currentTrack)
     const applyPlaybackState = () => {
-      const overrideCover = useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
+      const overrideCover = currentTrack ? effectiveCoverOverride(currentTrack, useLibraryStore.getState().coverOverrides, songIdentityKey(currentTrack))?.url || '' : ''
       const effectiveCover =
-        resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || currentTrack.pic || ''
+        resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || fallbackCoverUrl(currentTrack)
       playback.updateState?.({
         title: currentTrack.name,
         artist: currentTrack.artist.join(' / ') || '未知歌手',

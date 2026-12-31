@@ -161,6 +161,8 @@ export interface CoverOverride {
   url: string;
   sourceLabel?: string;
   updatedAt: number;
+  /** true=用户在封面选择器中手动指定；false/缺省=旧版自动匹配封面（本地自带封面优先于它） */
+  manual?: boolean;
 }
 
 /** 用户手动为某首歌指定的播放音源；跨端同步后其他设备也优先使用该音源 */

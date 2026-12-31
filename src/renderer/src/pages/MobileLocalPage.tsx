@@ -370,7 +370,8 @@ export function MobileLocalPage() {
             } else {
               useLibraryStore.getState().setCoverOverride(track, {
                 url: best.url,
-                sourceLabel: best.sourceLabel || best.source
+                sourceLabel: best.sourceLabel || best.source,
+                manual: false
               })
               matched += 1
             }

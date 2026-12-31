@@ -6,6 +6,8 @@ import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smar
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
 import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
+import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
+import { isLocalCoverUrl } from '@shared/cover'
 import { toast } from './toast'
 
 export type RightTab = 'lyrics' | 'queue' | 'info'
@@ -368,6 +370,89 @@ function nextIndexFor(auto: boolean): number {
   return (s.currentIndex + 1) % len
 }
 
+function normalizeLocalFilePath(path?: string): string {
+  return String(path || '').replace(/\\/g, '/').trim().toLowerCase()
+}
+
+function isSameLocalTrack(a: Track | null | undefined, b: Track | null | undefined): boolean {
+  if (!a || !b || a.source !== 'local' || b.source !== 'local') return false
+  if (a.id && b.id && a.id === b.id) return true
+  const af = normalizeLocalFilePath(a.filePath)
+  const bf = normalizeLocalFilePath(b.filePath)
+  if (af && bf && af === bf) return true
+  return false
+}
+
+function localCoverOf(track: Track | null | undefined): string {
+  return track && track.source === 'local' && track.pic && isLocalCoverUrl(track.pic) ? track.pic : ''
+}
+
+/** 用曲库里的最新本地曲目刷新播放队列/持久化队列中的本地条目（保留本地封面优先级）。 */
+function refreshLocalTrackFromLibrary(track: Track): Track {
+  if (track.source !== 'local' || !track.filePath) return track
+  const locals = useLibraryStore.getState().localTracks || []
+  const match = locals.find(
+    (t) =>
+      t.source === 'local' &&
+      (t.id === track.id || (Boolean(t.filePath) && normalizeLocalFilePath(t.filePath) === normalizeLocalFilePath(track.filePath)))
+  )
+  if (!match) return track
+  const pic = localCoverOf(match) || localCoverOf(track) || match.pic || track.pic || null
+  const merged: Track = {
+    ...track,
+    ...match,
+    filePath: match.filePath || track.filePath,
+    fileName: match.fileName || track.fileName,
+    pic
+  }
+  const same =
+    merged.name === track.name &&
+    (merged.artist || []).join('/') === (track.artist || []).join('/') &&
+    (merged.album || '') === (track.album || '') &&
+    merged.duration === track.duration &&
+    merged.pic === track.pic &&
+    merged.filePath === track.filePath &&
+    merged.fileName === track.fileName &&
+    merged.metaVerified === track.metaVerified &&
+    JSON.stringify(merged.online || null) === JSON.stringify(track.online || null)
+  return same ? track : merged
+}
+
+/**
+ * 本地歌曲的封面懒加载：只读取本地内嵌/同目录封面（不发网络请求），
+ * 拿到后同步更新曲库与播放队列，避免旧线上封面缓存压过本地自带封面。
+ */
+export async function ensureLocalTrackCover(track: Track | null | undefined): Promise<string> {
+  if (!track || track.source !== 'local' || !track.filePath) return ''
+  const libraryTrack = refreshLocalTrackFromLibrary(track)
+  if (hasLocalCoverResource(libraryTrack)) return String(libraryTrack.pic || '')
+  const cover = await ensureLocalCoverResource(libraryTrack)
+  if (!cover) return ''
+  try {
+    useLibraryStore.getState().enrichLocalTrack(libraryTrack, { pic: cover })
+  } catch {
+    // ignore library update failure
+  }
+  const cur = usePlayerStore.getState()
+  let changed = false
+  const matches = (t: Track) => isSameLocalTrack(t, libraryTrack)
+  const queue = cur.queue.map((t) => {
+    if (!matches(t) || t.pic === cover) return t
+    changed = true
+    return { ...t, pic: cover }
+  })
+  let currentTrack = cur.currentTrack
+  if (currentTrack && matches(currentTrack) && currentTrack.pic !== cover) {
+    currentTrack = { ...currentTrack, pic: cover }
+    changed = true
+  }
+  if (changed) {
+    usePlayerStore.setState({ queue, currentTrack })
+    persistPlayer()
+  }
+  return cover
+}
+
 async function startTrack(index: number, startAt = 0, forceRefresh = false, skipLocal = false): Promise<void> {
   if (appExiting) return
   const s = usePlayerStore.getState()
@@ -414,49 +499,88 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     persistPlayer()
   }
 
-  if (track.source === 'local' && track.filePath && (!track.pic || !track.online || !track.metaVerified)) {
-    const target = track
-    matchOnlineTrackDetailed(target)
-      .then((result) => {
-        if (!result) return
-        const matched = result.match
-        const patch: Partial<Track> = {
-          pic: target.pic || matched.pic || null,
-          online: onlineRefFromTrack(matched),
-          metaVerified: true
-        }
-        if (result.corrected) {
-          patch.name = result.corrected.name
-          patch.artist = result.corrected.artist
-          if (result.corrected.album) patch.album = result.corrected.album
-        }
-        useLibraryStore.getState().enrichLocalTrack(target, patch)
-        const cur = usePlayerStore.getState()
-        const queue = cur.queue.map((t) => (t.source === 'local' && t.id === target.id ? { ...t, ...patch } : t))
-        const currentTrack =
-          cur.currentTrack && cur.currentTrack.source === 'local' && cur.currentTrack.id === target.id
-            ? { ...cur.currentTrack, ...patch }
-            : cur.currentTrack
-        usePlayerStore.setState({ queue, currentTrack })
-        persistPlayer()
+  // 播放前先完成本地匹配：在线歌曲若曲库里有同一首歌的本地文件，直接切换到本地曲目播放，
+  // 这是后续歌词/封面优先使用本地资源的唯一可靠路径；找不到本地文件才继续走线上资源。
+  if (track.source !== 'local') {
+    const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
+    const localMatch =
+      preferLocal && !forceRefresh && !skipLocal
+        ? findLocalTrackForOnline(track, useLibraryStore.getState().localTracks)
+        : null
+    if (localMatch) {
+      track = refreshLocalTrackFromLibrary(localMatch)
+      const cur = usePlayerStore.getState()
+      const queue = [...cur.queue]
+      queue[index] = track
+      usePlayerStore.setState({
+        queue,
+        currentTrack: track,
+        duration: track.duration || cur.duration,
+        playSource: null
       })
-      .catch(() => undefined)
+      persistPlayer()
+    }
+  }
+
+  if (track.source === 'local' && track.filePath) {
+    const refreshed = refreshLocalTrackFromLibrary(track)
+    if (refreshed !== track) {
+      track = refreshed
+      const cur = usePlayerStore.getState()
+      const queue = [...cur.queue]
+      queue[index] = track
+      usePlayerStore.setState({ queue, currentTrack: track, duration: track.duration || cur.duration })
+      persistPlayer()
+    }
+    const target = track
+    if (!hasLocalCoverResource(target)) {
+      ensureLocalTrackCover(target)
+        .then((cover) => {
+          // 本地内嵌/同目录封面存在时已由 ensureLocalTrackCover 更新并结束，绝不发起线上匹配请求；
+          // 只有本地确实没有任何封面时，才保留线上匹配兜底。
+          if (cover) return undefined
+          if (target.pic && target.online && target.metaVerified) return undefined
+          return matchOnlineTrackDetailed(target)
+            .then((result) => {
+              if (!result) return undefined
+              const matched = result.match
+              const patch: Partial<Track> = {
+                pic: target.pic || matched.pic || null,
+                online: onlineRefFromTrack(matched),
+                metaVerified: true
+              }
+              if (result.corrected) {
+                patch.name = result.corrected.name
+                patch.artist = result.corrected.artist
+                if (result.corrected.album) patch.album = result.corrected.album
+              }
+              useLibraryStore.getState().enrichLocalTrack(target, patch)
+              const cur = usePlayerStore.getState()
+              const sameTrack = (t: Track) => isSameLocalTrack(t, target)
+              const queue = cur.queue.map((t) => (sameTrack(t) ? { ...t, ...patch } : t))
+              const currentTrack =
+                cur.currentTrack && sameTrack(cur.currentTrack)
+                  ? { ...cur.currentTrack, ...patch }
+                  : cur.currentTrack
+              usePlayerStore.setState({ queue, currentTrack })
+              persistPlayer()
+              return undefined
+            })
+            .catch(() => undefined)
+        })
+        .catch(() => undefined)
+    }
   }
 
   const quality = useSettingsStore.getState().settings.playQuality || 320
-  const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
-  const localMatch =
-    preferLocal && !forceRefresh && !skipLocal && track.source !== 'local'
-      ? findLocalTrackForOnline(track, useLibraryStore.getState().localTracks)
-      : null
-  const sourceTrack = localMatch || track
+  const sourceTrack = track
   let res: PlayUrlResult
   try {
     res = await window.pulque.api.playUrl(sourceTrack, quality, forceRefresh)
   } catch (err) {
     if (requestId !== playRequestId) return
     try {
-      res = await window.pulque.api.playUrl(track, quality, true)
+      res = await window.pulque.api.playUrl(sourceTrack, quality, true)
     } catch (err2) {
       if (requestId !== playRequestId) return
       failPlayback(safeError(err2))
@@ -520,7 +644,9 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   if (nextIdx >= 0 && nextIdx !== index) {
     const nextTrack = usePlayerStore.getState().queue[nextIdx]
     if (nextTrack && nextTrack.source !== 'local') {
-      Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
+      // 下一首若本机已有本地文件，播放时会直接走本地资源，不提前联网解析/预取，避免无效流量。
+      const localNext = findLocalTrackForOnline(nextTrack, useLibraryStore.getState().localTracks)
+      if (!localNext) Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
     }
   }
   persistPlayer()
@@ -555,10 +681,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   hydrate: (data, settings) => {
     const d = data || {}
-    let queue = Array.isArray(d.queue) ? d.queue : []
+    // 曲库先于播放器完成 hydrate：把持久化队列里的本地曲目按曲库最新本地封面/元数据重绑，
+    // 避免启动恢复的当前曲目仍拿着旧线上封面缓存。
+    let queue = (Array.isArray(d.queue) ? d.queue : []).map((t) => refreshLocalTrackFromLibrary(t))
     let index = typeof d.index === 'number' ? d.index : -1
     if (index < 0 || index >= queue.length) index = queue.length ? 0 : -1
-    let currentTrack = queue[index] || d.currentTrack || null
+    let currentTrack = queue[index] || (d.currentTrack ? refreshLocalTrackFromLibrary(d.currentTrack) : null)
     if (!queue.length && currentTrack) {
       queue = [currentTrack]
       index = 0

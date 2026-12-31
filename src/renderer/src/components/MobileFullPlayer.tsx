@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
-import { describeCoverResolution, songIdentityKey } from '@shared/cover'
+import { describeCoverResolution, effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import {
   Check,
   ChevronLeft,
@@ -426,7 +426,9 @@ export function MobileFullPlayer() {
   const moreLayerRef = useRef<HTMLDivElement | null>(null)
   const moreCloseTimer = useRef(0)
   const coverQueryRef = useRef(0)
-  const coverOverride = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)] : undefined
+  const coverOverride = currentTrack
+    ? effectiveCoverOverride(currentTrack, coverOverrides, songIdentityKey(currentTrack))
+    : undefined
   const lyricOffsetMs = currentTrack ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(currentTrack)]?.offsetMs) || 0)) : 0
   const resolvedCoverUrl = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const bgTint = useCoverTint(resolvedCoverUrl, currentTrack?.name || 'pulque')
@@ -1014,7 +1016,11 @@ export function MobileFullPlayer() {
 
   const saveCover = async () => {
     if (!currentTrack) return
-    const overrideUrl = useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url
+    const overrideUrl = effectiveCoverOverride(
+      currentTrack,
+      useLibraryStore.getState().coverOverrides,
+      songIdentityKey(currentTrack)
+    )?.url
     const pic = resolvedCoverUrl || overrideUrl || currentTrack.pic
     if (!pic) {
       toast.error('暂无封面', '当前歌曲没有可保存的封面图片')
@@ -1102,7 +1108,8 @@ export function MobileFullPlayer() {
     } else {
       useLibraryStore.getState().setCoverOverride(track, {
         url: candidate.url,
-        sourceLabel: candidate.sourceLabel
+        sourceLabel: candidate.sourceLabel,
+        manual: true
       })
       toast.success('封面已更换', `${candidate.sourceLabel} · ${track.name}`)
     }

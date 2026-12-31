@@ -34,7 +34,7 @@ import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { Visualizer } from './Visualizer'
 import { isFavoriteTrack } from '@/lib/localSync'
-import { songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 
 const RATES = [0.75, 1, 1.25, 1.5]
@@ -70,7 +70,7 @@ export function FullPlayer() {
 
   const favorites = useLibraryStore((s) => s.favorites)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
-  const manualCover = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)]?.url || '' : ''
+  const manualCover = currentTrack ? effectiveCoverOverride(currentTrack, coverOverrides, songIdentityKey(currentTrack))?.url || '' : ''
   const resolvedCover = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const effectiveCover = resolvedCover || manualCover || currentTrack?.pic || ''
   const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)

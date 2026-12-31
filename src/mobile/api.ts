@@ -2276,7 +2276,6 @@ export class MobileMusicApi {
         result = await this.resolveNeteaseUrl(track, br, forceRefresh)
       }
       if (!result && this.isSourceEnabled('joox')) result = await this.fallbackSearch(track, 'joox', br, forceRefresh)
-      if (!result && this.isSourceEnabled('musicfree')) result = await this.fallbackSearch(track, 'musicfree', br, forceRefresh)
     } else if (track.source === 'joox') {
       result = await this.resolveJooxUrl(track, br, forceRefresh)
       if (!result && this.isSourceEnabled('flac')) result = await this.fallbackSearch(track, 'flac', br, forceRefresh)
