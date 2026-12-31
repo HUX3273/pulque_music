@@ -128,7 +128,10 @@ function defaultSettings(): Settings {
     apiBase: 'https://otter-music.pages.dev',
     showRightPanel: true,
     reduceMotion: false,
-    autoResumeDownloads: true
+    autoResumeDownloads: true,
+    lyricsFontSize: 21,
+    lyricsAutoScroll: true,
+    lyricColor: '#ffffff'
   }
 }
 

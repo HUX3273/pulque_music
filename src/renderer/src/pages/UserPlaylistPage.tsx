@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Check,
+  ChevronLeft,
   Download,
   FolderPlus,
   Heart,
@@ -46,10 +48,15 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const navigate = useAppStore((s) => s.navigate)
+  const back = useAppStore((s) => s.back)
+  const historyIndex = useAppStore((s) => s.historyIndex)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openContextMenu = useAppStore((s) => s.openContextMenu)
   const playAll = usePlayerStore((s) => s.playAll)
+  const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const isPlaying = usePlayerStore((s) => s.isPlaying)
 
   const mobile = isMobileApp()
   useEffect(() => {
@@ -64,6 +71,10 @@ export function UserPlaylistPage({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mobile, playlist?.id, playlist?.name, playlist?.cover, playlist?.tracks.length])
   const [filter, setFilter] = useState('')
+  // 切页零等待：首帧只绘制 hero/操作区，列表在下一帧后分页挂载，避免大歌单一次提交阻塞切页动画
+  const [listReady, setListReady] = useState(false)
+  const [visibleCount, setVisibleCount] = useState(24)
+  const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const [editOpen, setEditOpen] = useState(false)
   const [editName, setEditName] = useState('')
   const [editDesc, setEditDesc] = useState('')
@@ -100,6 +111,46 @@ export function UserPlaylistPage({ id }: { id: string }) {
   useAutoEnrichLocalTracks(tracks)
   const allSelected = filtered.length > 0 && filtered.every((t) => selected.has(trackSelectKey(t)))
   const someSelected = filtered.some((t) => selected.has(trackSelectKey(t)))
+
+  useEffect(() => {
+    setListReady(false)
+    setVisibleCount(24)
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setListReady(true))
+    })
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
+  }, [playlist?.id])
+
+  useEffect(() => {
+    setVisibleCount(24)
+  }, [filter])
+
+  useEffect(() => {
+    if (!mobile || !listReady) return
+    const node = loadMoreRef.current
+    if (!node || visibleCount >= filtered.length) return
+    if (typeof IntersectionObserver === 'undefined') return
+    let raf = 0
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(() => {
+          setVisibleCount((count) => Math.min(filtered.length, count + 30))
+        })
+      },
+      { rootMargin: '520px 0px' }
+    )
+    observer.observe(node)
+    return () => {
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
+  }, [mobile, listReady, visibleCount, filtered.length])
 
   const exitSelection = () => {
     setSelectionMode(false)
@@ -242,6 +293,342 @@ export function UserPlaylistPage({ id }: { id: string }) {
   }
 
   const cover = playlist.cover || tracks.find((t) => t.pic)?.pic || null
+
+  if (mobile) {
+    const goBack = () => {
+      if (historyIndex > 0) back()
+      else navigate({ name: 'playlists' })
+    }
+    const toggleRowSelect = (key: string) => {
+      setSelected((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+    }
+    return (
+      <div className="qq-subpage qqp-page qqp-user-page">
+        <div className="qqp-hero">
+          {cover ? (
+            <div className="qqp-hero-bg" style={{ backgroundImage: `url("${String(cover).replace(/"/g, '%22')}")` }} aria-hidden="true" />
+          ) : (
+            <div className="qqp-hero-bg qqp-hero-bg-empty" aria-hidden="true" />
+          )}
+          <div className="qqp-hero-scrim" aria-hidden="true" />
+          <div className="qqp-hero-grain" aria-hidden="true" />
+          <div className="qqp-nav">
+            <button type="button" className="qqp-nav-btn" onClick={goBack} aria-label="返回">
+              <ChevronLeft size={25} strokeWidth={2.1} />
+            </button>
+            <span className="qqp-nav-title">{playlist.name}</span>
+            <button type="button" className="qqp-nav-btn" onClick={openHeaderMenu} aria-label="歌单更多操作">
+              <QqMore size={24} />
+            </button>
+          </div>
+          <div className="qqp-hero-content">
+            <div className="qqp-cover-wrap">
+              <Cover src={cover} seed={playlist.name} className="qqp-cover" radius={18} />
+              <span className="qqp-cover-badge">我的歌单</span>
+            </div>
+            <h1 className="qqp-title">{playlist.name}</h1>
+            <div className="qqp-meta">
+              <span className="qqp-creator"><i aria-hidden="true" />{tracks.length} 首歌曲</span>
+              <span>更新于 {formatDate(playlist.updatedAt)}</span>
+              <span>创建于 {formatDate(playlist.createdAt)}</span>
+            </div>
+            {playlist.description ? <p className="qqp-desc expanded">{playlist.description}</p> : null}
+          </div>
+        </div>
+
+        <div className="qqp-body">
+          <div className="qqp-actions">
+            <button type="button" className="qqp-play" disabled={!tracks.length} onClick={() => playAll(tracks, 0).catch(() => undefined)}>
+              <Play size={18} fill="currentColor" strokeWidth={0} />
+              <span>播放全部</span>
+            </button>
+            <button type="button" className="qqp-act" disabled={!tracks.length} onClick={() => shufflePlay(tracks).catch(() => undefined)} aria-label="随机播放">
+              <Shuffle size={18} />
+              <span>随机</span>
+            </button>
+            <button type="button" className="qqp-act" disabled={!downloadableAll.length} onClick={() => openDownloadDialog(downloadableAll, playlist.name)} aria-label="下载全部">
+              <Download size={18} />
+              <span>下载</span>
+            </button>
+            <button type="button" className="qqp-act" onClick={openEdit} aria-label="编辑歌单信息">
+              <Pencil size={18} />
+              <span>编辑</span>
+            </button>
+          </div>
+
+          {localNeedsEnrich.length > 0 && (
+            <div className="qqp-tip">
+              <div className="qqp-tip-main">
+                {localPlaceholders.length > 0 ? (
+                  <>
+                    <strong>有 {localPlaceholders.length} 首本地歌曲仅原设备可用</strong>
+                    <span>{matching ? '正在自动匹配在线音源…' : '播放时自动匹配在线音源，也可一键匹配'}</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>有 {localNeedsEnrich.length} 首本地歌曲缺少封面或歌词</strong>
+                    <span>{matching ? '正在从线上自动补全…' : '播放时自动补全，也可一键补全'}</span>
+                  </>
+                )}
+              </div>
+              <button type="button" className="qqp-tip-btn" disabled={matching} onClick={() => matchAllLocal().catch(() => undefined)}>
+                {matching ? <Loader2 size={14} className="spin" /> : null}
+                {matching ? '匹配中' : '一键匹配'}
+              </button>
+            </div>
+          )}
+
+          {tracks.length === 0 ? (
+            <div className="qqp-state">
+              <strong>这个歌单还是空的</strong>
+              <span>在搜索页或歌单页点击歌曲右侧「⋮」，选择「添加到歌单」即可收藏歌曲</span>
+              <div className="qqp-state-actions">
+                <button type="button" className="qqp-state-btn primary" onClick={() => navigate({ name: 'search' })}>去搜索音乐</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="qqp-list-head">
+                <strong>歌曲列表</strong>
+                <span>{filter.trim() ? `筛选出 ${filtered.length} 首` : `共 ${tracks.length} 首`}</span>
+              </div>
+              <div className="qqp-tools">
+                <label className="qqp-search">
+                  <Search size={16} />
+                  <input
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder="在歌单中搜索歌曲"
+                    aria-label="筛选歌曲"
+                  />
+                  {filter ? (
+                    <button type="button" className="qqp-search-clear" onClick={() => setFilter('')} aria-label="清空筛选">×</button>
+                  ) : null}
+                </label>
+                <button
+                  type="button"
+                  className={`qqp-batch-btn${selectionMode ? ' active' : ''}`}
+                  onClick={() => {
+                    if (selectionMode) exitSelection()
+                    else setSelectionMode(true)
+                  }}
+                >
+                  {selectionMode ? '完成' : '批量'}
+                </button>
+              </div>
+
+              {filtered.length === 0 ? (
+                <div className="qqp-state">
+                  <strong>没有匹配的歌曲</strong>
+                  <span>换个关键词试试</span>
+                </div>
+              ) : !listReady ? (
+                <div className="qqp-tracks" aria-hidden="true">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i} className="qqp-skeleton-row">
+                      <i />
+                      <div><i /><i /></div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="qqp-tracks">
+                  {filtered.slice(0, visibleCount).map((track, idx) => {
+                    const key = trackSelectKey(track)
+                    const isCurrent = Boolean(currentTrack && currentTrack.id === track.id && currentTrack.source === track.source)
+                    const liked = isFavoriteTrack(favorites, track)
+                    const checked = selected.has(key)
+                    return (
+                      <div
+                        key={`${track.source}:${track.id}:${idx}`}
+                        className={`qqp-row${isCurrent ? ' playing' : ''}${checked ? ' selected' : ''}`}
+                        onClick={() => {
+                          if (selectionMode) toggleRowSelect(key)
+                          else playTrack(track, tracks).catch(() => undefined)
+                        }}
+                      >
+                        {selectionMode ? (
+                          <button
+                            type="button"
+                            className={`qqp-check${checked ? ' checked' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleRowSelect(key)
+                            }}
+                            aria-label={checked ? '取消选择' : '选择歌曲'}
+                          >
+                            {checked ? <Check size={14} strokeWidth={3} /> : null}
+                          </button>
+                        ) : (
+                          <span className="qqp-index">
+                            {isCurrent && isPlaying ? (
+                              <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
+                            ) : (
+                              String(idx + 1).padStart(2, '0')
+                            )}
+                          </span>
+                        )}
+                        <Cover src={track.pic} seed={track.name} track={track} className="qqp-row-cover" radius={10} />
+                        <div className="qqp-row-main">
+                          <strong>{track.name}</strong>
+                          <span>
+                            {(track.artist || []).join(' / ') || '未知歌手'}
+                            {track.album ? ` · ${track.album}` : ''}
+                          </span>
+                        </div>
+                        {!selectionMode && (
+                          <>
+                            <button
+                              type="button"
+                              className={`qqp-row-like${liked ? ' active' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                const added = toggleFavorite(track)
+                                toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
+                              }}
+                              aria-label={liked ? '取消喜欢' : '喜欢'}
+                            >
+                              <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
+                            </button>
+                            <button
+                              type="button"
+                              className="qqp-row-more"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                                openContextMenu({
+                                  x: Math.max(12, rect.right - 210),
+                                  y: Math.max(12, rect.bottom + 6),
+                                  items: [
+                                    {
+                                      id: 'play',
+                                      label: '播放',
+                                      icon: <Play size={16} />,
+                                      onClick: () => playTrack(track, tracks).catch(() => undefined)
+                                    },
+                                    {
+                                      id: 'like',
+                                      label: liked ? '取消喜欢' : '添加到我喜欢',
+                                      icon: <Heart size={16} />,
+                                      onClick: () => {
+                                        const added = toggleFavorite(track)
+                                        toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
+                                      }
+                                    },
+                                    {
+                                      id: 'download',
+                                      label: '下载',
+                                      icon: <Download size={16} />,
+                                      disabled: track.source === 'local',
+                                      onClick: () => openDownloadDialog([track], track.name)
+                                    },
+                                    {
+                                      id: 'remove',
+                                      label: '从歌单移除',
+                                      icon: <ListX size={16} />,
+                                      danger: true,
+                                      onClick: () => {
+                                        removeFromPlaylist(playlist.id, track.id)
+                                        toast.success('已从歌单移除', track.name)
+                                      }
+                                    }
+                                  ]
+                                })
+                              }}
+                              aria-label="更多操作"
+                            >
+                              <QqMore size={19} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {visibleCount < filtered.length ? (
+                    <div ref={loadMoreRef} className="qqp-load-more" aria-hidden="true" />
+                  ) : null}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {selectionMode && (
+          <BatchBar
+            count={selectedTracks.length}
+            total={filtered.length}
+            allSelected={allSelected}
+            someSelected={someSelected}
+            onToggleAll={toggleAll}
+            onExit={exitSelection}
+            actions={[
+              {
+                key: 'playlist',
+                label: '添加到歌单',
+                icon: <FolderPlus size={15} />,
+                onClick: () => openAddToPlaylist(selectedTracks)
+              },
+              {
+                key: 'download',
+                label: '下载',
+                icon: <Download size={15} />,
+                disabled: downloadable.length === 0,
+                onClick: () => openDownloadDialog(downloadable, `${playlist.name} · 选中歌曲`)
+              },
+              {
+                key: 'like',
+                label: '喜欢',
+                icon: <Heart size={15} />,
+                onClick: batchLike
+              },
+              {
+                key: 'remove',
+                label: '从歌单移除',
+                icon: <ListX size={15} />,
+                danger: true,
+                onClick: batchRemove
+              }
+            ]}
+          />
+        )}
+
+        <PlaylistPlatformShareModal playlist={playlist} open={shareOpen} onClose={() => setShareOpen(false)} />
+
+        <Modal
+          open={editOpen}
+          onClose={() => setEditOpen(false)}
+          title="编辑歌单信息"
+          className="pq-acc-modal qqp-edit-modal"
+          width={460}
+          footer={
+            <>
+              <button type="button" className="btn btn-ghost" onClick={() => setEditOpen(false)}>取消</button>
+              <button type="button" className="btn btn-primary" onClick={saveEdit} disabled={!editName.trim()}>保存修改</button>
+            </>
+          }
+        >
+          <div className="form-field">
+            <label>歌单封面</label>
+            <PlaylistCoverPicker cover={editCover} tracks={tracks} onChange={setEditCover} />
+          </div>
+          <div className="form-field">
+            <label>歌单名称</label>
+            <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={40} autoFocus />
+          </div>
+          <div className="form-field">
+            <label>歌单描述</label>
+            <textarea value={editDesc} onChange={(e) => setEditDesc(e.target.value)} rows={3} maxLength={200} />
+          </div>
+        </Modal>
+      </div>
+    )
+  }
+
   return (
     <div className="page user-playlist-page">
       {mobile && (

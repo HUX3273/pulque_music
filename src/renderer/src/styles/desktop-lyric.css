@@ -123,3 +123,41 @@ body {
     transform: scale(1.012);
   }
 }
+
+/* 1.7.22：当前行跟随播放进度从左到右扫色（原生悬浮窗双缓冲文本 + mask 渐变） */
+.dl-current {
+  position: relative;
+}
+.dl-current.has-karaoke {
+  color: rgba(255, 255, 255, 0.4);
+}
+.dl-current.has-karaoke::after {
+  content: attr(data-text);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--dl-color);
+  text-shadow: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 var(--dl-progress, 0%),
+    transparent var(--dl-progress, 0%),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 var(--dl-progress, 0%),
+    transparent var(--dl-progress, 0%),
+    transparent 100%
+  );
+  will-change: mask-image;
+}

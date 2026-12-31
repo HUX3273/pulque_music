@@ -49,6 +49,11 @@ type PersistedLyricEntry = { parsed: ParsedLyrics; savedAt: number }
 let persistedLyrics: Record<string, PersistedLyricEntry> = {}
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let listenersBound = false
+let lyricsHydrated = false
+let markLyricsHydrated: () => void = () => undefined
+const lyricsHydratedPromise = new Promise<void>((resolve) => {
+  markLyricsHydrated = resolve
+})
 
 function boundLyricFlushListeners(): void {
   if (listenersBound || typeof document === 'undefined') return
@@ -97,6 +102,10 @@ export async function hydrateLyricsCache(): Promise<void> {
     }
   } catch {
     // ignore broken legacy cache
+  } finally {
+    // 通知等待中的歌词请求：缓存已就绪（修复冷启动时 fetch 先于缓存恢复导致的重启后歌词丢失）
+    lyricsHydrated = true
+    markLyricsHydrated()
   }
 }
 
@@ -225,6 +234,13 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   loading: {},
   errors: {},
   fetch: async (track, force = false) => {
+    // 冷启动时 fetch 可能早于首帧后的歌词缓存恢复：先等缓存就绪，避免离线/弱网重启后误报歌词加载失败
+    if (!lyricsHydrated) {
+      await Promise.race([
+        lyricsHydratedPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 800))
+      ])
+    }
     const key = lyricKey(track)
     const state = get()
     const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]

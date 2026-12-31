@@ -270,7 +270,7 @@ export function HomePage() {
                 }
               >
                 <div className="recent-cover-wrap">
-                  <Cover src={entry.track.pic} seed={entry.track.name} className="recent-cover" />
+                  <Cover src={entry.track.pic} track={entry.track} seed={entry.track.name} className="recent-cover" />
                   <span className="recent-play">
                     <Play size={16} fill="currentColor" />
                   </span>

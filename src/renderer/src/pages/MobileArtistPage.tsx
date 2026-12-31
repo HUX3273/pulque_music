@@ -12,7 +12,7 @@ import {
   Star,
   Zap
 } from 'lucide-react'
-import type { ArtistDetail, Track } from '@shared/types'
+import type { ArtistDetail, SearchArtist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
@@ -81,7 +81,7 @@ function popularityLabel(track: Track, index: number, total: number): string {
   return `${Math.max(1, Math.round((total - index) * 7.3))}w+`
 }
 
-export function MobileArtistPage({ id }: { id: string }) {
+export function MobileArtistPage({ id, artistName: artistNameProp }: { id: string; artistName?: string }) {
   const navigate = useAppStore((s) => s.navigate)
   const back = useAppStore((s) => s.back)
   const historyIndex = useAppStore((s) => s.historyIndex)
@@ -125,7 +125,49 @@ export function MobileArtistPage({ id }: { id: string }) {
   const loadSeqRef = useRef(0)
   const likeTimerRef = useRef<number | null>(null)
 
+  // 从播放页点击歌手名时先以歌手名即时进入本页（不等待搜索接口），页面先出骨架/英雄区，
+  // 这里再异步解析歌手 ID、预取详情并用 replace 无感切到正式歌手页（命中内存缓存，零等待）。
+  useEffect(() => {
+    if (id) return
+    let cancelled = false
+    const artistName = String(artistNameProp || '').trim()
+    const run = async () => {
+      if (!artistName || typeof window.pulque.api.searchArtists !== 'function') {
+        setLoading(false)
+        setError('未能识别该歌手')
+        return
+      }
+      setLoading(true)
+      setError('')
+      try {
+        const res = await window.pulque.api.searchArtists(artistName, 1, 5)
+        const items = (Array.isArray(res?.items) ? res.items : []) as SearchArtist[]
+        const norm = (s: string) => String(s || '').toLowerCase().replace(/\s+/g, '')
+        const target = norm(artistName)
+        const exact = items.find((a: SearchArtist) => norm(a.name) === target)
+        const fuzzy = items.find((a: SearchArtist) => {
+          const n = norm(a.name)
+          return n && (n.includes(target) || target.includes(n))
+        })
+        const picked = exact || fuzzy || items[0]
+        if (!picked?.id) throw new Error('未找到该歌手的歌手主页')
+        await fetchArtistCached(String(picked.id)).catch(() => undefined)
+        if (cancelled) return
+        navigate({ name: 'artist', id: String(picked.id), title: artistName, artistName }, { replace: true })
+      } catch (err) {
+        if (cancelled) return
+        setLoading(false)
+        setError(err instanceof Error ? err.message : '歌手信息加载失败')
+      }
+    }
+    run().catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [id, artistNameProp, navigate])
+
   const load = async (opts?: { force?: boolean; silent?: boolean }) => {
+    if (!id) return
     const seq = ++loadSeqRef.current
     const cached = peekArtistMemory(id)
     if (cached) {
@@ -161,6 +203,14 @@ export function MobileArtistPage({ id }: { id: string }) {
   }
 
   useEffect(() => {
+    if (!id) {
+      setDetail(null)
+      setLoading(true)
+      setError('')
+      return () => {
+        loadSeqRef.current += 1
+      }
+    }
     const cached = peekArtistMemory(id)
     setDetail(cached || null)
     setLoading(!cached)
@@ -318,8 +368,9 @@ export function MobileArtistPage({ id }: { id: string }) {
     toast[nowLiked ? 'success' : 'info'](nowLiked ? '已喜欢' : '已取消喜欢', track.name)
   }
 
-  const changeTab = (next: ArtistTab) => {
+  const changeTab = (next: ArtistTab, opts?: { fromSwipe?: boolean }) => {
     if (next === tab) {
+      if (opts?.fromSwipe) return
       const scroller = rootRef.current?.closest('.mobile-main') as HTMLElement | null
       if (scroller && scroller.scrollTop > 300) {
         const top = tabsWrapRef.current
@@ -331,6 +382,8 @@ export function MobileArtistPage({ id }: { id: string }) {
     }
     setTab(next)
     setSortOpen(false)
+    // 横滑落页不参与纵向滚动修正：手势落定瞬间只做内容切换，避免任何额外滚动/布局变化引起视觉弹闪
+    if (opts?.fromSwipe) return
     const scroller = rootRef.current?.closest('.mobile-main') as HTMLElement | null
     const wrap = tabsWrapRef.current
     if (scroller && wrap) {
@@ -957,9 +1010,9 @@ export function MobileArtistPage({ id }: { id: string }) {
             autoHeight
             index={Math.max(0, tabs.findIndex((t) => t.id === tab))}
             count={tabs.length}
-            onIndexChange={(i) => {
+            onIndexChange={(i, meta) => {
               const next = tabs[i]
-              if (next && next.id !== tab) changeTab(next.id)
+              if (next && next.id !== tab) changeTab(next.id, { fromSwipe: meta?.fromSwipe })
             }}
             ignoreSelector="input, textarea, .qqa-albums-track, .qqa-weights"
             className="qqa-pager"
@@ -1058,7 +1111,7 @@ export function MobileArtistPage({ id }: { id: string }) {
             <div className="qqa-sheet-grip" />
             <div className="qqa-sheet-head">
               <span className="qqa-sheet-avatar square">
-                <Cover src={actionTrack.pic} seed={actionTrack.name} className="qqa-sheet-cover" />
+                <Cover src={actionTrack.pic} track={actionTrack} seed={actionTrack.name} className="qqa-sheet-cover" />
               </span>
               <div>
                 <strong>{actionTrack.name}</strong>

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { CoverOverride, HistoryEntry, LibraryData, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import type { CoverOverride, HistoryEntry, LibraryData, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
@@ -16,6 +16,7 @@ interface LibraryState extends LibraryData {
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
   setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string } | null) => void
   setSourceOverride: (oldTrack: Track, newTrack: Track) => void
+  setLyricOffset: (track: Track, offsetMs: number) => void
   isFavorite: (trackId: string) => boolean
   createPlaylist: (name: string, description?: string) => UserPlaylist
   renamePlaylist: (id: string, name: string, description?: string, cover?: string | null) => void
@@ -50,6 +51,7 @@ interface LibraryState extends LibraryData {
     lyricOverrides?: Record<string, LyricOverride>
     coverOverrides?: Record<string, CoverOverride>
     sourceOverrides?: Record<string, SourceOverride>
+    lyricOffsets?: Record<string, LyricOffsetOverride>
   }) => void
 }
 
@@ -64,7 +66,8 @@ const EMPTY: LibraryData = {
   syncMeta: {},
   lyricOverrides: {},
   coverOverrides: {},
-  sourceOverrides: {}
+  sourceOverrides: {},
+  lyricOffsets: {}
 }
 
 function snapshot(state: LibraryState): LibraryData {
@@ -80,7 +83,8 @@ function snapshot(state: LibraryState): LibraryData {
     syncMeta: state.syncMeta || {},
     lyricOverrides: state.lyricOverrides || {},
     coverOverrides: state.coverOverrides || {},
-    sourceOverrides: state.sourceOverrides || {}
+    sourceOverrides: state.sourceOverrides || {},
+    lyricOffsets: state.lyricOffsets || {}
   }
 }
 
@@ -163,6 +167,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
       coverOverrides,
       sourceOverrides,
+      lyricOffsets: d.lyricOffsets && typeof d.lyricOffsets === 'object' ? d.lyricOffsets : {},
       hydrated: true
     })
   },
@@ -272,6 +277,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const current = { ...(get().sourceOverrides || {}) }
     current[key] = { track: newTrack, updatedAt: Date.now() }
     set({ sourceOverrides: current })
+    persistNow()
+  },
+  setLyricOffset: (track, offsetMs) => {
+    const key = songIdentityKey(track)
+    if (!key) return
+    const clamped = Math.max(-5000, Math.min(5000, Math.round(Number(offsetMs) || 0)))
+    const current = { ...(get().lyricOffsets || {}) }
+    // offsetMs 为 0 时同样写入记录，让“复位”也能跨端覆盖旧设备上的旧偏移
+    current[key] = { offsetMs: clamped, updatedAt: Date.now() }
+    set({ lyricOffsets: current })
     persistNow()
   },
   isFavorite: (trackId) => get().favorites.some((t) => t.id === trackId),
@@ -811,7 +826,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lyricOverrides: data.lyricOverrides || get().lyricOverrides || {},
       coverOverrides: data.coverOverrides || get().coverOverrides || {},
-      sourceOverrides
+      sourceOverrides,
+      lyricOffsets: data.lyricOffsets || get().lyricOffsets || {}
     })
     persistNow()
   }

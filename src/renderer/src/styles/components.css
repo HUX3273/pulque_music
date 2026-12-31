@@ -3347,3 +3347,383 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+
+/* ============================================================
+   1.7.22：桌面歌词扫色 / 账号管理弹窗（pq 设计语言）
+   ============================================================ */
+
+/* ---------- 歌词行内扫色（桌面 FullPlayer / NowPlayingPanel 共用 LyricsView） ---------- */
+.lyrics-view .lyric-text {
+  font-weight: 600;
+  transition: font-size 0.24s cubic-bezier(0.22, 1, 0.36, 1), transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.34s ease, color 0.28s ease;
+}
+.full-right .lyric-text {
+  font-weight: 600;
+}
+.full-right .lyric-line.active .lyric-text,
+.lyrics-view .lyric-line.active .lyric-text,
+.np-lyrics-wrap .lyrics-view .lyric-line.active .lyric-text {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--lyric-accent, #ffffff) 0%,
+    var(--lyric-accent, #ffffff) var(--lyric-progress, 100%),
+    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) var(--lyric-progress, 100%),
+    var(--lyric-accent-dim, rgba(226, 255, 240, 0.42)) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  text-shadow: none !important;
+  font-weight: 600 !important;
+  transform: scale(1.045);
+  transform-origin: left center;
+}
+.lyrics-view .lyric-line {
+  transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, color 0.28s ease;
+}
+.lyrics-view .lyric-line.past .lyric-text {
+  opacity: 0.58;
+}
+
+/* ---------- 账号管理 / 登录弹窗 ---------- */
+.modal-backdrop .pq-acc-modal {
+  width: 100%;
+  max-width: 460px !important;
+  padding: 0;
+  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: linear-gradient(165deg, #181c1f 0%, #101315 46%, #0a0c0e 100%);
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: #f5f5f7;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', sans-serif;
+}
+.pq-acc-modal * { box-sizing: border-box; }
+.pq-acc-modal .modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 22px 6px;
+  border: 0;
+  background: transparent;
+}
+.pq-acc-modal .modal-heading { min-width: 0; }
+.pq-acc-modal .modal-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #fff;
+  line-height: 1.25;
+}
+.pq-acc-modal .modal-subtitle { color: rgba(255, 255, 255, 0.5); }
+.pq-acc-modal .modal-header .icon-btn {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: background 0.18s ease, transform 0.16s ease;
+}
+.pq-acc-modal .modal-header .icon-btn:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
+.pq-acc-modal .modal-header .icon-btn:active { transform: scale(0.92); }
+.pq-acc-modal .modal-body {
+  padding: 0 22px 22px;
+  max-height: min(78vh, 700px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.pq-acc-modal .modal-body::-webkit-scrollbar { display: none; }
+.pq-acc-modal .pq-acc { display: flex; flex-direction: column; }
+.pq-acc-modal .pq-acc-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 0 18px;
+}
+.pq-acc-modal .pq-acc-avatar {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: linear-gradient(145deg, #3ad279, #1c8b52);
+  color: #04150c;
+  font-size: 28px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4), 0 0 0 3px rgba(255, 255, 255, 0.08);
+  -webkit-tap-highlight-color: transparent;
+}
+.pq-acc-modal .pq-acc-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pq-acc-modal .pq-acc-avatar-cam {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #1b2022;
+  color: #fff;
+  border: 2px solid #101315;
+  font-style: normal;
+}
+.pq-acc-modal .pq-acc-avatar-input { display: none; }
+.pq-acc-modal .pq-acc-identity h2 {
+  margin: 13px 0 0;
+  font-size: 21px;
+  font-weight: 800;
+  color: #fff;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+}
+.pq-acc-modal .pq-acc-phone {
+  margin: 5px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  letter-spacing: 0.02em;
+}
+.pq-acc-modal .pq-acc-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(62, 207, 114, 0.11);
+  border: 1px solid rgba(62, 207, 114, 0.2);
+  color: #8be6ab;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.pq-acc-modal .pq-acc-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #45d67c;
+  box-shadow: 0 0 8px rgba(69, 214, 124, 0.85);
+}
+.pq-acc-modal .pq-acc-group {
+  border-radius: 17px;
+  background: rgba(255, 255, 255, 0.038);
+  border: 1px solid rgba(255, 255, 255, 0.058);
+  overflow: hidden;
+}
+.pq-acc-modal .pq-acc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 46px;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.pq-acc-modal .pq-acc-row + .pq-acc-row { border-top: 1px solid rgba(255, 255, 255, 0.055); }
+.pq-acc-modal .pq-acc-row-label { flex: none; color: rgba(255, 255, 255, 0.52); font-weight: 500; }
+.pq-acc-modal .pq-acc-row-value {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.88);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pq-acc-modal .pq-acc-row-edit { cursor: text; }
+.pq-acc-modal .pq-acc-row-edit input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.pq-acc-modal .pq-acc-row-edit input:hover { background: rgba(255, 255, 255, 0.05); }
+.pq-acc-modal .pq-acc-row-edit input:focus {
+  background: rgba(62, 207, 114, 0.08);
+  border-color: rgba(62, 207, 114, 0.42);
+}
+.pq-acc-modal .pq-acc-row-edit input::placeholder { color: rgba(255, 255, 255, 0.28); }
+.pq-acc-modal .pq-acc-error {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 86, 86, 0.1);
+  border: 1px solid rgba(255, 86, 86, 0.2);
+  color: #ff9f9f;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pq-acc-modal .pq-acc-actions { display: flex; flex-direction: column; gap: 4px; margin-top: 16px; }
+.pq-acc-modal .pq-acc-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 48px;
+  border: 0;
+  border-radius: 15px;
+  background: linear-gradient(135deg, #48df83, #27b75e);
+  color: #04150c;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(40, 190, 96, 0.24);
+  transition: transform 0.16s ease, filter 0.18s ease, opacity 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.pq-acc-modal .pq-acc-primary:hover { filter: brightness(1.05); }
+.pq-acc-modal .pq-acc-primary:active { transform: scale(0.985); }
+.pq-acc-modal .pq-acc-primary:disabled { opacity: 0.55; cursor: default; }
+.pq-acc-modal .pq-acc-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 10px 0 2px;
+}
+.pq-acc-modal .pq-acc-links i { width: 1px; height: 12px; background: rgba(255, 255, 255, 0.14); }
+.pq-acc-modal .pq-acc-link {
+  padding: 5px 2px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+.pq-acc-modal .pq-acc-link:hover { color: rgba(255, 255, 255, 0.9); }
+.pq-acc-modal .pq-acc-link.danger { color: rgba(255, 118, 118, 0.8); }
+.pq-acc-modal .pq-acc-link.danger:hover { color: #ff8a8a; }
+.pq-acc-modal .pq-acc-link.danger.armed { color: #ff5c5c; font-weight: 750; }
+.pq-acc-modal .pq-acc-link:disabled { opacity: 0.45; cursor: default; }
+.pq-acc-modal .pq-acc-footnote {
+  margin: 12px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: rgba(255, 255, 255, 0.34);
+  text-align: left;
+}
+.pq-acc-modal .pq-acc-login .pq-acc-welcome {
+  padding: 6px 2px 18px;
+  text-align: center;
+}
+.pq-acc-modal .pq-acc-welcome h2 {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #fff;
+  line-height: 1.25;
+}
+.pq-acc-modal .pq-acc-welcome p {
+  margin: 7px 0 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.5);
+  line-height: 1.4;
+}
+.pq-acc-modal .pq-acc-form {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 14px 16px;
+  border-radius: 19px;
+  background: rgba(255, 255, 255, 0.038);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.pq-acc-modal .pq-acc-input {
+  position: relative;
+  display: block;
+  padding-top: 13px;
+}
+.pq-acc-modal .pq-acc-input + .pq-acc-input { border-top: 1px solid rgba(255, 255, 255, 0.055); margin-top: 12px; }
+.pq-acc-modal .pq-acc-input > span {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.46);
+}
+.pq-acc-modal .pq-acc-input input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.055);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 550;
+  outline: none;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.pq-acc-modal .pq-acc-input.password input { padding-right: 44px; }
+.pq-acc-modal .pq-acc-input input:focus {
+  border-color: rgba(62, 207, 114, 0.55);
+  background: rgba(62, 207, 114, 0.07);
+}
+.pq-acc-modal .pq-acc-input input::placeholder { color: rgba(255, 255, 255, 0.26); }
+.pq-acc-modal .pq-acc-eye {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  width: 36px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.44);
+  cursor: pointer;
+}
+.pq-acc-modal .pq-acc-eye:hover { color: rgba(255, 255, 255, 0.8); }
+.pq-acc-modal .pq-acc-skip {
+  height: 38px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.pq-acc-modal .pq-acc-skip:hover { color: rgba(255, 255, 255, 0.8); }
+.modal-backdrop.mobile-modal .pq-acc-modal {
+  margin: auto 12px;
+  max-width: 100% !important;
+  border-radius: 26px;
+}
+.modal-backdrop.mobile-modal .pq-acc-modal .modal-body { padding: 0 18px 20px; }
+.modal-backdrop.mobile-modal .pq-acc-modal .modal-header { padding: 18px 18px 4px; }
+@keyframes pqAccEnter {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.pq-acc-modal .login-view-enter { animation: pqAccEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
+

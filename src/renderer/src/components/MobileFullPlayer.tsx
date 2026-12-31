@@ -18,9 +18,15 @@ import {
   Loader2,
   Mic2,
   MicVocal,
+  Minus,
   MonitorPlay,
+  Palette,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
   Settings2,
+  Type,
   Share2,
   ShoppingBag,
   Sparkles,
@@ -28,7 +34,7 @@ import {
   Trash2,
   Volume2
 } from 'lucide-react'
-import { MODE_LABELS, usePlayerStore } from '@/store/player'
+import { MODE_LABELS, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSettingsStore } from '@/store/settings'
@@ -77,6 +83,41 @@ import {
 } from './QqIcons'
 
 const RATES = [0.75, 1, 1.25, 1.5]
+const LYRIC_FONT_OPTIONS = [
+  { value: 16, label: '小', desc: '显示更多歌词行' },
+  { value: 21, label: '标准', desc: '默认字号，清晰易读' },
+  { value: 25, label: '大', desc: '更醒目的歌词显示' },
+  { value: 30, label: '特大', desc: '适合大屏或视力辅助' }
+] as const
+const LYRIC_COLOR_PRESETS = [
+  { value: '#ffffff', label: '月白', desc: '经典纯白' },
+  { value: '#9af2c8', label: '薄荷', desc: '清透浅绿' },
+  { value: '#f5d58c', label: '蜜金', desc: '温暖金色' },
+  { value: '#f7a9c4', label: '樱粉', desc: '柔和粉色' },
+  { value: '#9bd2ff', label: '天青', desc: '通透浅蓝' }
+] as const
+function normalizeLyricColor(input?: string): string {
+  const v = String(input || '').trim()
+  return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '#ffffff'
+}
+function lyricFontLabel(size: number): string {
+  return LYRIC_FONT_OPTIONS.find((o) => o.value === size)?.label || '标准'
+}
+function lyricColorLabel(color: string): string {
+  return LYRIC_COLOR_PRESETS.find((c) => c.value === color)?.label || '自定义'
+}
+/** 把 #rrggbb 歌词颜色转成带透明度的 rgba（WebView 83 不支持 color-mix，必须由 JS 计算副色）。 */
+function colorWithAlpha(hex: string, alpha: number): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex)
+  if (!m) return `rgba(255, 255, 255, ${alpha})`
+  const n = parseInt(m[1], 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+function formatLyricOffset(ms: number): string {
+  if (!ms) return '同步正常'
+  const sec = Math.abs(ms / 1000).toFixed(1)
+  return ms > 0 ? `提前 ${sec}s` : `延后 ${sec}s`
+}
 const SLEEP_OPTIONS = [
   { minutes: 15, label: '15 分钟' },
   { minutes: 30, label: '30 分钟' },
@@ -180,17 +221,22 @@ function MobileLyricPreview({
   parsed,
   loading,
   showTranslation,
+  offsetMs = 0,
+  active = true,
   onClick
 }: {
   parsed: ParsedLyrics | null
   loading: boolean
   showTranslation: boolean
+  offsetMs?: number
+  active?: boolean
   onClick: () => void
 }) {
-  const [lyricWindow, setLyricWindow] = useState(() => getLyricWindow(parsed, usePlayerStore.getState().currentTime))
+  const [lyricWindow, setLyricWindow] = useState(() => getLyricWindow(parsed, usePlayerStore.getState().currentTime + offsetMs))
+  const textRef = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
     const update = (time: number) => {
-      const next = getLyricWindow(parsed, time)
+      const next = getLyricWindow(parsed, time + offsetMs)
       setLyricWindow((prev) =>
         prev.index === next.index && prev.current === next.current && prev.translation === next.translation ? prev : next
       )
@@ -199,10 +245,38 @@ function MobileLyricPreview({
     return usePlayerStore.subscribe((state, prev) => {
       if (state.currentTime !== prev.currentTime) update(state.currentTime)
     })
-  }, [parsed])
+  }, [parsed, offsetMs])
+  // 封面页当前歌词预览同样按行内时间从左到右扫色（仅封面页可见时运行）
+  useEffect(() => {
+    if (!active || !parsed?.synced || lyricWindow.index < 0) return
+    const lines = parsed.lines
+    const start = lines[lyricWindow.index]?.time ?? 0
+    const end = lyricWindow.index + 1 < lines.length ? lines[lyricWindow.index + 1].time : start + 6000
+    const span = Math.max(300, end - start)
+    let raf = 0
+    let last = ''
+    const tick = () => {
+      const el = textRef.current
+      if (el) {
+        const nowMs = getSmoothPlaybackTimeMs() + offsetMs
+        const pct = Math.max(0, Math.min(100, ((nowMs - start) / span) * 100))
+        const pctText = `${pct.toFixed(2)}%`
+        if (pctText !== last) {
+          el.style.setProperty('--lyric-progress', pctText)
+          last = pctText
+        }
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
+    tick()
+    return () => {
+      window.cancelAnimationFrame(raf)
+      textRef.current?.style.removeProperty('--lyric-progress')
+    }
+  }, [active, parsed, lyricWindow.index, offsetMs])
   return (
     <button type="button" className="mobile-full-lyric-preview" onClick={onClick}>
-      <span>{lyricWindow.current || (loading ? '歌词加载中…' : '暂无歌词')}</span>
+      <span ref={textRef}>{lyricWindow.current || (loading ? '歌词加载中…' : '暂无歌词')}</span>
       {showTranslation && lyricWindow.translation && (
         <em className="mobile-full-lyric-preview-trans">{lyricWindow.translation}</em>
       )}
@@ -219,6 +293,8 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
   showTranslation,
   fontSize,
   autoScroll,
+  timeOffsetMs = 0,
+  active = true,
   header,
   onRematch
 }: {
@@ -229,6 +305,8 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
   showTranslation: boolean
   fontSize: number
   autoScroll: boolean
+  timeOffsetMs?: number
+  active?: boolean
   header?: ReactNode
   onRematch: (track: Track) => void
 }) {
@@ -259,6 +337,8 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
         showTranslation={showTranslation}
         fontSize={fontSize}
         autoScroll={autoScroll}
+        timeOffsetMs={timeOffsetMs}
+        active={active}
       />
     </div>
   )
@@ -299,6 +379,10 @@ export function MobileFullPlayer() {
   const updateSettings = useSettingsStore((s) => s.update)
   const lyricsFontSize = useSettingsStore((s) => s.settings.lyricsFontSize || 21)
   const lyricsAutoScroll = useSettingsStore((s) => s.settings.lyricsAutoScroll !== false)
+  const lyricColor = normalizeLyricColor(useSettingsStore((s) => s.settings.lyricColor))
+  const lyricAccentDim = useMemo(() => colorWithAlpha(lyricColor, 0.42), [lyricColor])
+  const lyricOffsets = useLibraryStore((s) => s.lyricOffsets)
+  const setLyricOffset = useLibraryStore((s) => s.setLyricOffset)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
@@ -309,7 +393,7 @@ export function MobileFullPlayer() {
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
 
   const [view, setView] = useState<FullPlayerPage>('cover')
-  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume'>('main')
+  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed'>('main')
   const [artistNavigating, setArtistNavigating] = useState(false)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -328,6 +412,7 @@ export function MobileFullPlayer() {
   const moreCloseTimer = useRef(0)
   const coverQueryRef = useRef(0)
   const coverOverride = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)] : undefined
+  const lyricOffsetMs = currentTrack ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(currentTrack)]?.offsetMs) || 0)) : 0
   const resolvedCoverUrl = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const bgTint = useCoverTint(resolvedCoverUrl, currentTrack?.name || 'pulque')
   const dragXRef = useRef(0)
@@ -474,8 +559,7 @@ export function MobileFullPlayer() {
       el.classList.toggle('dragging', on)
       if (pagerRef.current) pagerRef.current.classList.toggle('dragging', on)
     }
-    const applyDrag = (x: number) => {
-      const visual = getFullPageDragVisual(viewRef.current, x, window.innerWidth || 400)
+    const writeVisual = (visual: ReturnType<typeof getFullPageDragVisual>) => {
       if (pagerRef.current) pagerRef.current.style.transform = visual.pager
       if (detailPageRef.current) {
         detailPageRef.current.style.opacity = String(visual.detail.opacity)
@@ -489,6 +573,22 @@ export function MobileFullPlayer() {
         lyricsPageRef.current.style.opacity = String(visual.lyrics.opacity)
         lyricsPageRef.current.style.transform = String(visual.lyrics.transform)
       }
+    }
+    const applyDrag = (x: number) => {
+      writeVisual(getFullPageDragVisual(viewRef.current, x, window.innerWidth || 400))
+    }
+    /**
+     * 松手后在同一帧内先恢复过渡、写入目标页的终态样式，再同步 React 视图状态。
+     * 这样浏览器只会从当前拖拽位置平滑过渡到目标页一次，不会先弹回旧页再切新页造成频闪。
+     */
+    const settleTo = (next: FullPlayerPage | null) => {
+      const currentView = viewRef.current
+      const targetView = next || currentView
+      const visual = getFullPageDragVisual(targetView, 0, window.innerWidth || 400)
+      if (pagerRef.current) pagerRef.current.classList.remove('dragging')
+      el.classList.remove('dragging')
+      writeVisual(visual)
+      if (next && next !== currentView) setView(next)
     }
     const scheduleDrag = () => {
       if (raf) return
@@ -546,8 +646,10 @@ export function MobileFullPlayer() {
       const dy = t ? t.clientY - st.y : 0
       const dt = Date.now() - st.t
       dragXRef.current = 0
-      setDraggingClass(false)
-      if (st.locked !== 'h') return
+      if (st.locked !== 'h') {
+        setDraggingClass(false)
+        return
+      }
       // 松手后的 click 不应穿透到歌词行（避免横滑后误触发歌词跳转/按钮点击）
       releaseClickAfterSwipe()
       const width = window.innerWidth || 400
@@ -559,18 +661,21 @@ export function MobileFullPlayer() {
       const currentView = viewRef.current
       // 封面页左边缘右滑：收起全屏播放器（保留原有快捷返回手势）
       if (currentView === 'cover' && st.x <= 48 && dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && direction !== 1) {
+        setDraggingClass(false)
         closeFullPlayer()
         return
       }
+      let nextView: FullPlayerPage | null = null
       if (direction === 1) {
         // 手指向左：下一页（detail → cover → lyrics）
-        if (currentView === 'detail') setView('cover')
-        else if (currentView === 'cover') setView('lyrics')
+        if (currentView === 'detail') nextView = 'cover'
+        else if (currentView === 'cover') nextView = 'lyrics'
       } else if (direction === -1) {
         // 手指向右：上一页（lyrics → cover → detail）
-        if (currentView === 'lyrics') setView('cover')
-        else if (currentView === 'cover') setView('detail')
+        if (currentView === 'lyrics') nextView = 'cover'
+        else if (currentView === 'cover') nextView = 'detail'
       }
+      settleTo(nextView)
     }
     const onCancel = () => {
       start = null
@@ -579,7 +684,7 @@ export function MobileFullPlayer() {
         raf = 0
       }
       dragXRef.current = 0
-      setDraggingClass(false)
+      settleTo(null)
       releaseClickAfterSwipe()
     }
     el.addEventListener('touchstart', onStart, { passive: true })
@@ -632,6 +737,12 @@ export function MobileFullPlayer() {
     surfaceRef: moreLayerRef,
     ignoreSelector: 'input, textarea, select, .range-slider',
     onNext: () => {
+      if (moreSub === 'lyric' || moreSub === 'lyricFont' || moreSub === 'lyricColor' || moreSub === 'lyricSpeed') {
+        setMoreClosing(false)
+        setMoreOpen(false)
+        setMoreSub('main')
+        return
+      }
       if (moreSub !== 'main') {
         setMoreSub('main')
         return
@@ -640,6 +751,12 @@ export function MobileFullPlayer() {
       setMoreOpen(false)
     },
     onPrev: () => {
+      if (moreSub === 'lyric' || moreSub === 'lyricFont' || moreSub === 'lyricColor' || moreSub === 'lyricSpeed') {
+        setMoreClosing(false)
+        setMoreOpen(false)
+        setMoreSub('main')
+        return
+      }
       if (moreSub !== 'main') {
         setMoreSub('main')
         return
@@ -666,6 +783,20 @@ export function MobileFullPlayer() {
     const next = !showLyricTranslation
     useSettingsStore.getState().update({ desktopLyricShowTranslation: next })
     toast.info(next ? '已显示歌词翻译' : '已隐藏歌词翻译', hasTranslation ? undefined : '当前歌词暂无翻译', 1500)
+  }
+
+  // 歌词页「词」按钮：直接打开歌词相关操作子窗口（复用更多菜单的面板与动画）
+  const openLyricOps = () => {
+    if (!currentTrack) return
+    setSheet(null)
+    setMoreClosing(false)
+    setMoreSub('lyric')
+    setMoreOpen(true)
+  }
+
+  const applyLyricOffset = (next: number) => {
+    if (!currentTrack) return
+    setLyricOffset(currentTrack, next)
   }
 
   const onMore = (e?: React.MouseEvent) => {
@@ -758,39 +889,16 @@ export function MobileFullPlayer() {
       toast.info('暂无歌手信息')
       return
     }
-    setArtistNavigating(true)
-    try {
-      // 多歌手时按点击位置取对应歌手；只有 artistIds 与歌手列表一一对应时才复用，避免错位
-      let artistId = ''
-      if (track.artistIds && track.artistIds.length === (track.artist || []).length) {
-        const candidate = track.artistIds[artistIndex]
-        if (candidate && /^\d+$/.test(String(candidate))) artistId = String(candidate)
-      }
-      if (!artistId && typeof window.pulque.api.searchArtists === 'function') {
-        const res = await window.pulque.api.searchArtists(artistName, 1, 5)
-        const items = (Array.isArray(res?.items) ? res.items : []) as SearchArtist[]
-        const norm = (s: string) => String(s || '').toLowerCase().replace(/\s+/g, '')
-        const target = norm(artistName)
-        const exact = items.find((a: SearchArtist) => norm(a.name) === target)
-        const fuzzy = items.find((a: SearchArtist) => {
-          const n = norm(a.name)
-          return n && (n.includes(target) || target.includes(n))
-        })
-        artistId = exact?.id || fuzzy?.id || items[0]?.id || ''
-      }
-      if (!artistId) {
-        toast.info('未找到该歌手的歌手主页', artistName)
-        return
-      }
-      const latest = usePlayerStore.getState().currentTrack
-      if (latest && latest.id !== track.id) return
-      closeFullPlayer()
-      navigate({ name: 'artist', id: String(artistId), title: artistName })
-    } catch (err) {
-      toast.error('打开歌手主页失败', safeError(err))
-    } finally {
-      setArtistNavigating(false)
+    // 多歌手时按点击位置取对应歌手；只有 artistIds 与歌手列表一一对应时才复用，避免错位
+    let artistId = ''
+    if (track.artistIds && track.artistIds.length === (track.artist || []).length) {
+      const candidate = track.artistIds[artistIndex]
+      if (candidate && /^\d+$/.test(String(candidate))) artistId = String(candidate)
     }
+    // 页面切换不等待任何网络请求：缺少歌手 ID 时直接带歌手名进入歌手页，
+    // 由歌手页先渲染骨架/英雄区，再异步解析 ID 与拉取详情
+    closeFullPlayer()
+    navigate({ name: 'artist', id: artistId, title: artistName, artistName })
   }
 
   const artistNames = (currentTrack?.artist || []).map((name) => String(name || '').trim()).filter(Boolean)
@@ -1058,24 +1166,38 @@ export function MobileFullPlayer() {
   }
 
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 400 : 400
-  const visual = getFullPageDragVisual(view, dragXRef.current, viewportWidth)
-  const bgTintStyle = {
-    '--bg-tint-a': bgTint.a,
-    '--bg-tint-b': bgTint.b,
-    '--bg-tint-c': bgTint.c,
-    '--bg-cover-a': bgTint.a,
-    '--bg-cover-b': bgTint.b,
-    '--bg-cover-c': bgTint.c,
-    '--bg-lyric-a': bgTint.lyricA,
-    '--bg-lyric-b': bgTint.lyricB,
-    '--bg-lyric-c': bgTint.lyricC,
-    '--player-fg': bgTint.fg,
-    '--player-fg-rgb': bgTint.fgRgb,
-    '--player-bg-deep': bgTint.deep
-  } as CSSProperties
-  const detailPageStyle: CSSProperties = visual.detail
-  const coverPageStyle: CSSProperties = visual.cover
-  const lyricsPageStyle: CSSProperties = visual.lyrics
+  // 仅在 view 切换时重新生成三页内联样式；纯拖动期间走 rAF 直接写 DOM，避免触发 React 重渲染
+  const visual = useMemo(() => getFullPageDragVisual(view, 0, viewportWidth), [view, viewportWidth])
+  const bgTintStyle = useMemo(
+    () =>
+      ({
+        '--bg-tint-a': bgTint.a,
+        '--bg-tint-b': bgTint.b,
+        '--bg-tint-c': bgTint.c,
+        '--bg-flow-a': bgTint.flowA,
+        '--bg-flow-b': bgTint.flowB,
+        '--bg-flow-c': bgTint.flowC,
+        '--bg-cover-a': bgTint.a,
+        '--bg-cover-b': bgTint.b,
+        '--bg-cover-c': bgTint.c,
+        '--bg-lyric-a': bgTint.lyricA,
+        '--bg-lyric-b': bgTint.lyricB,
+        '--bg-lyric-c': bgTint.lyricC,
+        '--player-fg': bgTint.fg,
+        '--player-fg-rgb': bgTint.fgRgb,
+        '--player-bg-deep': bgTint.deep
+      }) as CSSProperties,
+    [bgTint]
+  )
+  const detailPageStyle = visual.detail
+  const coverPageStyle = visual.cover
+  const lyricsPageStyle = visual.lyrics
+  const openArtistRef = useRef(openArtistHome)
+  openArtistRef.current = openArtistHome
+  // 稳定回调：避免切换页面时让已 memo 的歌曲信息页因新函数引用而整页重渲染
+  const handleOpenArtist = useMemo(() => () => {
+    openArtistRef.current(0).catch(() => undefined)
+  }, [])
 
   const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
   const sourceText = currentTrack ? sourceLabel(currentTrack.source) : ''
@@ -1107,6 +1229,7 @@ export function MobileFullPlayer() {
         view === 'lyrics' && 'lyrics-active',
         view === 'detail' && 'detail-active'
       )}
+      style={{ '--lyric-accent': lyricColor, '--lyric-accent-dim': lyricAccentDim } as CSSProperties}
       onClickCapture={(e) => {
         if (!suppressClickRef.current) return
         e.preventDefault()
@@ -1116,19 +1239,17 @@ export function MobileFullPlayer() {
     >
       <div className="mobile-full-bg" style={bgTintStyle}>
         {resolvedCoverUrl && (
-          <>
-            <div className="mobile-full-bg-cover" aria-hidden="true">
-              <img src={resolvedCoverUrl} alt="" draggable={false} />
-            </div>
-            <div className="mobile-full-bg-blur" aria-hidden="true">
-              <img src={resolvedCoverUrl} alt="" draggable={false} />
-            </div>
-          </>
+          <div className="mobile-full-bg-cover" aria-hidden="true">
+            <img src={resolvedCoverUrl} alt="" draggable={false} />
+          </div>
         )}
         <div className="mobile-full-bg-aurora" aria-hidden="true">
           <span className="mobile-full-aura mobile-full-aura-a" />
           <span className="mobile-full-aura mobile-full-aura-b" />
           <span className="mobile-full-aura mobile-full-aura-c" />
+          <span className="mobile-full-aura mobile-full-aura-d" />
+          <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-a" />
+          <span className="mobile-full-bg-ribbon mobile-full-bg-ribbon-b" />
           <span className="mobile-full-bg-sheen" />
           <span className="mobile-full-bg-glow" />
         </div>
@@ -1189,8 +1310,8 @@ export function MobileFullPlayer() {
               genreTag={genreTag}
               listenCount={listenCount}
               favoriteCount={favoriteCount}
-              shouldLoad={open && (view === 'cover' || view === 'detail')}
-              onOpenArtist={() => openArtistHome(0).catch(() => undefined)}
+              shouldLoad={open}
+              onOpenArtist={handleOpenArtist}
             />
           </div>
           <div ref={coverPageRef} className="mobile-full-page mobile-full-page-cover" style={coverPageStyle}>
@@ -1245,6 +1366,8 @@ export function MobileFullPlayer() {
                 parsed={parsed}
                 loading={lyricLoading}
                 showTranslation={showLyricTranslation}
+                offsetMs={lyricOffsetMs}
+                active={view === 'cover'}
                 onClick={() => setView('lyrics')}
               />
             </div>
@@ -1351,7 +1474,9 @@ export function MobileFullPlayer() {
                 error={lyricError}
                 showTranslation={showLyricTranslation}
                 fontSize={lyricsFontSize}
-                autoScroll={lyricsAutoScroll}
+                autoScroll={lyricsAutoScroll && view === 'lyrics'}
+                timeOffsetMs={lyricOffsetMs}
+                active={view === 'lyrics'}
                 onRematch={openLyricMatch}
               />
             </div>
@@ -1381,13 +1506,25 @@ export function MobileFullPlayer() {
                 </button>
                 <button
                   type="button"
-                  className={cn('qq-dock-btn qq-dock-square', showLyricTranslation && 'active')}
+                  className="qq-dock-btn qq-dock-square qq-dock-lyric-ops"
+                  onClick={openLyricOps}
+                  aria-label="歌词设置"
+                  title="歌词设置"
+                >
+                  <span className="qq-dock-glyph">词</span>
+                </button>
+                <button
+                  type="button"
+                  className={cn('qq-dock-btn qq-dock-square qq-dock-translate', showLyricTranslation && 'active')}
                   onClick={toggleLyricTranslation}
                   aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
                   aria-pressed={showLyricTranslation}
                   title={showLyricTranslation ? '歌词翻译：开' : '歌词翻译：关'}
                 >
-                  <span className="qq-dock-glyph">词</span>
+                  <span className="qq-dock-glyph">译</span>
+                  <em className={cn('qq-dock-onoff', showLyricTranslation && 'on')} aria-hidden="true">
+                    {showLyricTranslation ? 'on' : 'off'}
+                  </em>
                 </button>
                 <button type="button" className="qq-dock-btn qq-dock-queue" onClick={() => setSheet('queue')} aria-label="播放列表" title="播放列表">
                   <QqQueue size={31} />
@@ -1679,6 +1816,174 @@ export function MobileFullPlayer() {
                       {rate === r && <Check size={19} className="mm-choice-check" />}
                     </button>
                   ))}
+                </div>
+              </div>
+            ) : moreSub === 'lyric' ? (
+              <div className="mm-sub mm-lyric-ops">
+                <div className="mm-sub-head">
+                  <button type="button" className="mm-sub-back" onClick={closeMoreNow} aria-label="关闭歌词设置">
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>歌词</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-lyric-preview" style={{ '--preview-accent': lyricColor } as CSSProperties} aria-hidden="true">
+                  <span className="mm-lyric-preview-line" style={{ fontSize: `${Math.min(26, Math.max(17, lyricsFontSize))}px` }}>风吹过山丘 把故事慢慢唱</span>
+                  {showLyricTranslation ? <em>Wind blows over the hills, singing slow</em> : null}
+                </div>
+                <div className="mm-list mm-sub-list">
+                  <button type="button" className="mm-row" onClick={() => setMoreSub('lyricFont')}>
+                    <Type size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">歌词字号</span>
+                    <span className="mm-row-hint">{lyricFontLabel(lyricsFontSize)}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button type="button" className="mm-row" onClick={() => setMoreSub('lyricColor')}>
+                    <Palette size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">歌词颜色</span>
+                    <span className="mm-row-color-dot" style={{ background: lyricColor }} aria-hidden="true" />
+                    <span className="mm-row-hint mm-row-color-name">{lyricColorLabel(lyricColor)}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button type="button" className="mm-row mm-setting-row" onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}>
+                    <MonitorPlay size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">桌面歌词</span>
+                    <span className="mm-row-hint">{desktopLyricVisible ? '已开启' : '已关闭'}</span>
+                    <span className={cn('mm-switch', desktopLyricVisible && 'on')}><i /></span>
+                  </button>
+                  <button type="button" className="mm-row" onClick={() => setMoreSub('lyricSpeed')}>
+                    <Gauge size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">调整快慢</span>
+                    <span className="mm-row-hint">{formatLyricOffset(lyricOffsetMs)}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openLyricMatch(currentTrack)
+                    }}
+                  >
+                    <Search size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">重新搜词</span>
+                    <span className="mm-row-hint">匹配更准确的歌词</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                </div>
+              </div>
+            ) : moreSub === 'lyricFont' ? (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button type="button" className="mm-sub-back" onClick={() => setMoreSub('lyric')} aria-label="返回歌词设置">
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>歌词字号</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-font-preview" style={{ '--preview-accent': lyricColor } as CSSProperties} aria-hidden="true">
+                  <span style={{ fontSize: `${Math.max(16, Math.min(34, lyricsFontSize))}px` }}>风吹过山丘 把故事慢慢唱</span>
+                </div>
+                <div className="mm-list mm-sub-list">
+                  {LYRIC_FONT_OPTIONS.map((opt) => {
+                    const active = lyricsFontSize === opt.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={cn('mm-row mm-choice-row mm-font-row', active && 'active')}
+                        onClick={() => updateSettings({ lyricsFontSize: opt.value })}
+                      >
+                        <Type size={21} strokeWidth={1.6} />
+                        <span className="mm-row-label">{opt.label}</span>
+                        <span className="mm-choice-desc">{opt.desc}</span>
+                        {active && <Check size={19} className="mm-choice-check" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : moreSub === 'lyricColor' ? (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button type="button" className="mm-sub-back" onClick={() => setMoreSub('lyric')} aria-label="返回歌词设置">
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>歌词颜色</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-color-preview" style={{ '--preview-accent': lyricColor } as CSSProperties} aria-hidden="true">
+                  <span className="mm-color-preview-sung">风吹过山丘</span>
+                  <span className="mm-color-preview-unsung"> 把故事慢慢唱</span>
+                </div>
+                <div className="mm-list mm-sub-list">
+                  {LYRIC_COLOR_PRESETS.map((c) => {
+                    const active = lyricColor === c.value
+                    return (
+                      <button
+                        key={c.value}
+                        type="button"
+                        className={cn('mm-row mm-choice-row mm-color-row', active && 'active')}
+                        onClick={() => updateSettings({ lyricColor: c.value })}
+                      >
+                        <span className="mm-color-dot" style={{ background: c.value }} aria-hidden="true" />
+                        <span className="mm-row-label">{c.label}</span>
+                        <span className="mm-choice-desc">{c.desc}</span>
+                        {active && <Check size={19} className="mm-choice-check" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : moreSub === 'lyricSpeed' ? (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button type="button" className="mm-sub-back" onClick={() => setMoreSub('lyric')} aria-label="返回歌词设置">
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>调整快慢</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-speed-panel">
+                  <div className="mm-speed-readout">
+                    <strong>
+                      {lyricOffsetMs > 0 ? '+' : ''}
+                      {(lyricOffsetMs / 1000).toFixed(1)}
+                      <small>s</small>
+                    </strong>
+                    <span>{formatLyricOffset(lyricOffsetMs)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="range-slider mm-speed-slider"
+                    min={-5000}
+                    max={5000}
+                    step={100}
+                    value={lyricOffsetMs}
+                    onChange={(e) => applyLyricOffset(Number(e.target.value))}
+                    aria-label="歌词快慢"
+                    style={{ '--progress': `${((lyricOffsetMs + 5000) / 10000) * 100}%` } as CSSProperties}
+                  />
+                  <div className="mm-speed-scale">
+                    <span>延后 5s</span>
+                    <span>同步</span>
+                    <span>提前 5s</span>
+                  </div>
+                  <div className="mm-speed-controls">
+                    <button type="button" className="mm-speed-step" onClick={() => applyLyricOffset(lyricOffsetMs - 500)}>
+                      <Minus size={17} />
+                      <span>延后 0.5s</span>
+                    </button>
+                    <button type="button" className="mm-speed-reset" onClick={() => applyLyricOffset(0)} disabled={lyricOffsetMs === 0}>
+                      <RotateCcw size={16} />
+                      <span>复位</span>
+                    </button>
+                    <button type="button" className="mm-speed-step mm-speed-plus" onClick={() => applyLyricOffset(lyricOffsetMs + 500)}>
+                      <Plus size={17} />
+                      <span>提前 0.5s</span>
+                    </button>
+                  </div>
+                  <p className="mm-speed-note">歌词比音乐快时选择「提前」，比音乐慢时选择「延后」。调整仅作用于当前歌曲，并随账号云端同步到其他设备。</p>
                 </div>
               </div>
             ) : (

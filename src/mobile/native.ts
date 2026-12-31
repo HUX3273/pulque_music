@@ -29,6 +29,7 @@ export interface NativeAudioItem {
 }
 
 export interface PulqueNativePlugin {
+  notifyForegroundReady(): Promise<void>
   enqueueDownload(options: {
     url: string
     fileName: string

@@ -18,6 +18,12 @@ export interface CoverTintPalette {
   fgRgb: string
   /** 歌词页实心播放按钮内的深青绿 */
   deep: string
+  /** 正在播放页的流光主色（由封面主色相派生，带透明度，叠在深色底上形成 QQ 音乐式流光） */
+  flowA: string
+  /** 流光辅色（邻近色相，制造流动层次） */
+  flowB: string
+  /** 流光点缀色（对比色相，只在边缘与光带小面积出现） */
+  flowC: string
 }
 
 interface Hsl {
@@ -86,7 +92,11 @@ function buildPalette(hue: number): CoverTintPalette {
     lyricC: hslString({ h: h + 2, s: 25, l: 22 }),
     fg: hslString(fgHsl),
     fgRgb: `${fr}, ${fg}, ${fb}`,
-    deep: hslString({ h: h + 14, s: 45, l: 14 })
+    deep: hslString({ h: h + 14, s: 45, l: 14 }),
+    // 流光色：保留封面主色相的辨识度，同时提高饱和与明度，保证在深色底上“看得出在动”
+    flowA: hslString({ h, s: 74, l: 52 }, 0.88),
+    flowB: hslString({ h: h + 38, s: 68, l: 48 }, 0.8),
+    flowC: hslString({ h: h - 46, s: 62, l: 48 }, 0.68)
   }
 }
 

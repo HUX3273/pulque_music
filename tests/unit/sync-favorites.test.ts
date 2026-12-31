@@ -459,3 +459,64 @@ describe('本地文件歌名/歌手写反导致的一键取消收藏复活', () 
     expect(repaired.find((t) => t.fileName === '周杰伦 - 七里香.mp3')?.name).toBe('七里香')
   })
 })
+
+describe('歌曲元信息云同步（歌词快慢）', () => {
+  it('两端歌词偏移按 updatedAt 最新者生效，旧设备复位不会覆盖新调整', () => {
+    const key = 'netease:123:晴天'
+    const localPayload = payload({
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOffsets: { [key]: { offsetMs: 1500, updatedAt: 5000 } }
+      }
+    })
+    const remotePayload = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOffsets: { [key]: { offsetMs: -500, updatedAt: 3000 } }
+      }
+    })
+    const merged = mergePayloads(localPayload, remotePayload)
+    expect(merged.payload.data.lyricOffsets?.[key]).toEqual({ offsetMs: 1500, updatedAt: 5000 })
+
+    // 另一端更新的复位（0ms）应当胜出，跨端清除旧的偏移
+    const newerReset = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOffsets: { [key]: { offsetMs: 0, updatedAt: 9000 } }
+      }
+    })
+    const mergedReset = mergePayloads(localPayload, newerReset)
+    expect(mergedReset.payload.data.lyricOffsets?.[key]).toEqual({ offsetMs: 0, updatedAt: 9000 })
+  })
+
+  it('旧版云端载荷没有 lyricOffsets 字段时保留本地数据', () => {
+    const key = 'netease:123:晴天'
+    const localPayload = payload({
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOffsets: { [key]: { offsetMs: 500, updatedAt: 2000 } }
+      }
+    })
+    const legacyRemote = payload({ deviceId: 'device-b' })
+    const merged = mergePayloads(localPayload, legacyRemote)
+    expect(merged.payload.data.lyricOffsets?.[key]).toEqual({ offsetMs: 500, updatedAt: 2000 })
+  })
+})

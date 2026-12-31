@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { MicVocal, Music2 } from 'lucide-react'
 import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
-import { usePlayerStore } from '@/store/player'
+import { getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
 
 interface LyricsViewProps {
@@ -22,6 +22,10 @@ interface LyricsViewProps {
   showTranslation?: boolean
   fontSize?: number
   autoScroll?: boolean
+  /** 歌词时间偏移（毫秒）：正值歌词提前，负值歌词延后 */
+  timeOffsetMs?: number
+  /** 当前歌词视图是否可见（全屏播放器切到其他页时为 false，暂停扫色 rAF 与滚动，避免无谓合成开销） */
+  active?: boolean
 }
 
 const LyricLineButton = memo(function LyricLineButton({
@@ -65,7 +69,9 @@ export function LyricsView({
   scrollRatio = 0.5,
   showTranslation = true,
   fontSize,
-  autoScroll = true
+  autoScroll = true,
+  timeOffsetMs = 0,
+  active = true
 }: LyricsViewProps) {
   const rootStyle: CSSProperties | undefined = fontSize ? ({ ['--lyric-font-size' as any]: `${fontSize}px` } as CSSProperties) : undefined
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -82,8 +88,8 @@ export function LyricsView({
 
   const propActiveIndex = useMemo(() => {
     if (!parsed || !parsed.synced) return -1
-    return findActiveLine(parsed.lines, currentTime)
-  }, [parsed, currentTime])
+    return findActiveLine(parsed.lines, currentTime + timeOffsetMs)
+  }, [parsed, currentTime, timeOffsetMs])
 
   useEffect(() => {
     if (!followStoreTime) return
@@ -92,14 +98,14 @@ export function LyricsView({
       return
     }
     const update = (timeMs: number) => {
-      const next = findActiveLine(parsed.lines, timeMs)
+      const next = findActiveLine(parsed.lines, timeMs + timeOffsetMs)
       setStoreActiveIndex((prev) => (prev === next ? prev : next))
     }
     update(usePlayerStore.getState().currentTime)
     return usePlayerStore.subscribe((state, prev) => {
       if (state.currentTime !== prev.currentTime) update(state.currentTime)
     })
-  }, [followStoreTime, parsed])
+  }, [followStoreTime, parsed, timeOffsetMs])
 
   const activeIndex = followStoreTime ? storeActiveIndex : propActiveIndex
 
@@ -119,7 +125,7 @@ export function LyricsView({
   }, [parsed, activeIndex, showTranslation, onSeek])
 
   useEffect(() => {
-    if (!autoScroll) {
+    if (!autoScroll || !active) {
       cancelAutoScroll()
       return
     }
@@ -148,12 +154,13 @@ export function LyricsView({
       container.scrollTop = target
       return
     }
-    // 自制动效滚动：WebView 原生 behavior:'smooth' 在部分安卓机型上会卡顿/跳帧，且无法中途取消
-    const duration = Math.max(320, Math.min(620, 300 + Math.abs(dist) * 0.4))
+    // 自制动效滚动：更长的缓出时长 + 柔和的 quintOut 曲线，让上下句切换像被“托住”一样丝滑，
+    // 避免原先短促的 320ms 突进造成的生硬感；只用 rAF 写 scrollTop，不触发 React 重渲染。
+    const duration = Math.max(520, Math.min(780, 440 + Math.abs(dist) * 0.52))
     const startAt = performance.now()
     const step = (now: number) => {
       const t = Math.min(1, Math.max(0, (now - startAt) / duration))
-      const eased = 1 - Math.pow(1 - t, 4)
+      const eased = 1 - Math.pow(1 - t, 4.2)
       container.scrollTop = startTop + dist * eased
       if (t < 1) {
         scrollAnimRef.current = window.requestAnimationFrame(step)
@@ -163,7 +170,50 @@ export function LyricsView({
       }
     }
     scrollAnimRef.current = window.requestAnimationFrame(step)
-  }, [activeIndex, parsed, scrollRatio, autoScroll, cancelAutoScroll])
+  }, [activeIndex, parsed, scrollRatio, autoScroll, active, cancelAutoScroll])
+
+  useEffect(() => {
+    if (!active || !parsed?.synced || activeIndex < 0) return
+    const container = containerRef.current
+    if (!container) return
+    const lines = parsed.lines
+    const start = lines[activeIndex]?.time ?? 0
+    const end = activeIndex + 1 < lines.length ? lines[activeIndex + 1].time : start + 6000
+    const span = Math.max(300, end - start)
+    let raf = 0
+    let lastPct = -1
+    let lastLine: HTMLElement | null = null
+    const tick = () => {
+      const lineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
+      if (lineEl) {
+        if (lastLine && lastLine !== lineEl) {
+          lastLine.style.removeProperty('--lyric-progress')
+          lastLine.style.removeProperty('--lyric-progress-px')
+        }
+        lastLine = lineEl
+        const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
+        const pct = Math.max(0, Math.min(100, ((nowMs - start) / span) * 100))
+        if (Math.abs(pct - lastPct) >= 0.12) {
+          lineEl.style.setProperty('--lyric-progress', `${pct.toFixed(2)}%`)
+          // 同时给文字宽度提供像素值，保证 background-clip 渐变在不同 WebView 上稳定渲染
+          const textEl = lineEl.querySelector('.lyric-text') as HTMLElement | null
+          if (textEl) {
+            lineEl.style.setProperty('--lyric-progress-px', `${((textEl.clientWidth || 300) * pct) / 100}px`)
+          }
+          lastPct = pct
+        }
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
+    tick()
+    return () => {
+      window.cancelAnimationFrame(raf)
+      if (lastLine) {
+        lastLine.style.removeProperty('--lyric-progress')
+        lastLine.style.removeProperty('--lyric-progress-px')
+      }
+    }
+  }, [active, parsed, activeIndex, timeOffsetMs])
 
   useEffect(() => cancelAutoScroll, [cancelAutoScroll])
 

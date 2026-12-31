@@ -159,6 +159,17 @@ public class PulqueNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void notifyForegroundReady(PluginCall call) {
+        try {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).onForegroundContentReady();
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void hasDesktopLyricPermission(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("granted", PlaybackService.canDrawOverlays(getContext()));

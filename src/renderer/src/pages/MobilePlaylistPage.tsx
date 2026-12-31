@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Play, Shuffle, Download, FolderPlus, MoreVertical } from 'lucide-react'
+import { Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart, Loader2 } from 'lucide-react'
 import type { OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -7,10 +7,10 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatCount, formatDuration, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
-import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { openTrackMenu } from '@/lib/menus'
 import { recordRecentPlaylist } from '@/lib/recentPlaylists'
+import { isFavoriteTrack } from '@/lib/localSync'
 
 export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kind?: 'online' | 'chart'; title?: string; cover?: string | null }) {
   const navigate = useAppStore((s) => s.navigate)
@@ -18,9 +18,13 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   const historyIndex = useAppStore((s) => s.historyIndex)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const importPlaylist = useLibraryStore((s) => s.importPlaylist)
+  const favorites = useLibraryStore((s) => s.favorites)
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const isPlaying = usePlayerStore((s) => s.isPlaying)
   const [data, setData] = useState<OnlinePlaylist | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -51,7 +55,15 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
     setData(null)
     setDescOpen(false)
     setVisibleCount(60)
-    load().catch(() => undefined)
+    // 页面切换动画先落地，再异步取数渲染：下一帧才开始请求，避免阻塞切页首帧
+    let cancelled = false
+    const raf = window.requestAnimationFrame(() => {
+      if (!cancelled) load().catch(() => undefined)
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
@@ -70,88 +82,141 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
     navigate({ name: 'user-playlist', id: newId })
   }
 
+  const heroCover = data?.cover || cover || null
+  const heroTitle = data?.name || title || '歌单详情'
+  const heroCreator = data?.creator || 'PQ音乐精选'
+  const showSkeleton = loading && !data
+
   return (
-    <div className="qq-subpage qq-mpl-page">
-      <MobileQqHeader title={data?.name || title || '歌单详情'} />
-
-      {loading ? (
-        <div className="qq-mpl-loading">
-          <Loader2 size={24} className="spin" />
-          <span>正在加载歌单…</span>
+    <div className="qq-subpage qqp-page">
+      <div className="qqp-hero">
+        {heroCover ? (
+          <div className="qqp-hero-bg" style={{ backgroundImage: `url("${String(heroCover).replace(/"/g, '%22')}")` }} aria-hidden="true" />
+        ) : (
+          <div className="qqp-hero-bg qqp-hero-bg-empty" aria-hidden="true" />
+        )}
+        <div className="qqp-hero-scrim" aria-hidden="true" />
+        <div className="qqp-hero-grain" aria-hidden="true" />
+        <div className="qqp-nav">
+          <button type="button" className="qqp-nav-btn" onClick={goBack} aria-label="返回">
+            <ChevronLeft size={25} strokeWidth={2.1} />
+          </button>
+          <span className="qqp-nav-title">{heroTitle}</span>
+          <span className="qqp-nav-spacer" />
         </div>
-      ) : error || !data ? (
-        <div className="qq-mpl-empty">
-          <p>{error || '歌单加载失败'}</p>
-          <div className="qq-mpl-empty-actions">
-            <button type="button" className="qq-mpl-btn primary" onClick={() => load().catch(() => undefined)}>重试</button>
-            <button type="button" className="qq-mpl-btn" onClick={goBack}>返回</button>
+        <div className="qqp-hero-content">
+          <div className="qqp-cover-wrap">
+            <Cover src={heroCover} seed={heroTitle} className="qqp-cover" radius={18} />
+            <span className="qqp-cover-badge">{kind === 'chart' ? '榜单' : '歌单'}</span>
           </div>
+          <h1 className="qqp-title">{heroTitle}</h1>
+          <div className="qqp-meta">
+            <span className="qqp-creator"><i aria-hidden="true" />{heroCreator}</span>
+            <span>{data ? `${tracks.length} 首歌曲` : '加载中…'}</span>
+            {data?.playCount ? <span>{formatCount(data.playCount)} 次播放</span> : null}
+          </div>
+          {data?.description ? (
+            <p className={cn('qqp-desc', descOpen && 'expanded')} onClick={() => setDescOpen((v) => !v)}>
+              {data.description}
+            </p>
+          ) : null}
         </div>
-      ) : (
-        <>
-          <div className="qq-mpl-hero">
-            <div className="qq-mpl-cover-wrap">
-              <Cover src={data.cover || cover} seed={data.name} className="qq-mpl-cover" />
-              <span className="qq-mpl-cover-play" onClick={() => playAll(tracks, 0).catch(() => undefined)} role="button" aria-label="播放全部">
-                <Play size={20} fill="currentColor" />
-              </span>
+      </div>
+
+      <div className="qqp-body">
+        <div className="qqp-actions">
+          <button type="button" className="qqp-play" onClick={() => playAll(tracks, 0).catch(() => undefined)} disabled={!tracks.length}>
+            <Play size={18} fill="currentColor" strokeWidth={0} />
+            <span>播放全部</span>
+          </button>
+          <button type="button" className="qqp-act" onClick={() => shufflePlay(tracks).catch(() => undefined)} disabled={!tracks.length} aria-label="随机播放">
+            <Shuffle size={18} />
+            <span>随机</span>
+          </button>
+          <button type="button" className="qqp-act" onClick={() => openDownloadDialog(tracks, data?.name)} disabled={!tracks.length} aria-label="下载全部">
+            <Download size={18} />
+            <span>下载</span>
+          </button>
+          <button type="button" className="qqp-act" onClick={savePlaylist} disabled={!tracks.length} aria-label="收藏到我的歌单">
+            <FolderPlus size={18} />
+            <span>收藏</span>
+          </button>
+        </div>
+
+        {error && !data ? (
+          <div className="qqp-state">
+            <strong>歌单加载失败</strong>
+            <span>{error}</span>
+            <div className="qqp-state-actions">
+              <button type="button" className="qqp-state-btn primary" onClick={() => load().catch(() => undefined)}>重试</button>
+              <button type="button" className="qqp-state-btn" onClick={goBack}>返回</button>
             </div>
-            <div className="qq-mpl-info">
-              <h1>{data.name}</h1>
-              <div className="qq-mpl-meta">
-                <span>{data.creator || 'PQ音乐精选'}</span>
-                <span>{formatCount(data.playCount)} 次播放</span>
-                <span>{tracks.length} 首</span>
+          </div>
+        ) : showSkeleton ? (
+          <div className="qqp-skeleton" aria-hidden="true">
+            <div className="qqp-skeleton-head"><i /><i /></div>
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div className="qqp-skeleton-row" key={i}>
+                <i className="qqp-skeleton-cover" />
+                <div>
+                  <i style={{ width: `${58 + ((i * 13) % 26)}%` }} />
+                  <i style={{ width: `${32 + ((i * 7) % 20)}%` }} />
+                </div>
               </div>
-              {data.description && (
-                <p className={cn('qq-mpl-desc', descOpen && 'expanded')} onClick={() => setDescOpen((v) => !v)}>
-                  {data.description}
-                </p>
-              )}
+            ))}
+          </div>
+        ) : tracks.length === 0 ? (
+          <div className="qqp-state">
+            <strong>歌单里还没有歌曲</strong>
+            <span>换个歌单看看，或稍后再试</span>
+          </div>
+        ) : (
+          <>
+            <div className="qqp-list-head">
+              <strong>歌曲列表</strong>
+              <span>共 {tracks.length} 首</span>
             </div>
-          </div>
-
-          <div className="qq-mpl-actions">
-            <button type="button" className="qq-mpl-btn primary" onClick={() => playAll(tracks, 0).catch(() => undefined)} disabled={!tracks.length}>
-              <Play size={16} fill="currentColor" />播放全部
-            </button>
-            <button type="button" className="qq-mpl-btn" onClick={() => shufflePlay(tracks).catch(() => undefined)} disabled={!tracks.length}>
-              <Shuffle size={16} />随机
-            </button>
-            <button type="button" className="qq-mpl-btn" onClick={() => openDownloadDialog(tracks, data.name)} disabled={!tracks.length}>
-              <Download size={16} />下载
-            </button>
-            <button type="button" className="qq-mpl-btn" onClick={savePlaylist} disabled={!tracks.length}>
-              <FolderPlus size={16} />收藏
-            </button>
-          </div>
-
-          <div className="qq-mpl-list-head">
-            <strong>歌曲列表</strong>
-            <span>共 {tracks.length} 首</span>
-          </div>
-
-          {tracks.length === 0 ? (
-            <div className="qq-mpl-empty"><p>歌单里还没有歌曲</p></div>
-          ) : (
-            <>
-              <div className="qq-mpl-tracks">
-                {visibleTracks.map((track: Track, idx) => (
+            <div className="qqp-tracks">
+              {visibleTracks.map((track: Track, idx) => {
+                const isCurrent = Boolean(currentTrack && currentTrack.id === track.id && currentTrack.source === track.source)
+                const liked = isFavoriteTrack(favorites, track)
+                return (
                   <div
                     key={`${track.source}:${track.id}:${idx}`}
-                    className="qq-mpl-row"
+                    className={cn('qqp-row', isCurrent && 'playing')}
                     onClick={() => playTrack(track, tracks).catch(() => undefined)}
                   >
-                    <span className="qq-mpl-index">{String(idx + 1).padStart(2, '0')}</span>
-                    <Cover src={track.pic} seed={track.name} track={track} className="qq-mpl-track-cover" />
-                    <div className="qq-mpl-track-info">
+                    <span className="qqp-index">
+                      {isCurrent && isPlaying ? (
+                        <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
+                      ) : (
+                        String(idx + 1).padStart(2, '0')
+                      )}
+                    </span>
+                    <Cover src={track.pic} seed={track.name} track={track} className="qqp-row-cover" radius={10} />
+                    <div className="qqp-row-main">
                       <strong>{track.name}</strong>
-                      <span>{track.artist.join(' / ') || '未知歌手'}</span>
+                      <span>
+                        {(track.artist || []).join(' / ') || '未知歌手'}
+                        {track.album ? ` · ${track.album}` : ''}
+                      </span>
                     </div>
-                    {track.duration ? <span className="qq-mpl-duration">{formatDuration(track.duration)}</span> : null}
+                    {track.duration ? <span className="qqp-dur">{formatDuration(track.duration)}</span> : null}
                     <button
                       type="button"
-                      className="qq-mpl-more"
+                      className={cn('qqp-row-like', liked && 'active')}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const added = toggleFavorite(track)
+                        toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
+                      }}
+                      aria-label={liked ? '取消喜欢' : '喜欢'}
+                    >
+                      <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
+                    </button>
+                    <button
+                      type="button"
+                      className="qqp-row-more"
                       onClick={(e) => {
                         e.stopPropagation()
                         const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -164,20 +229,23 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
                       }}
                       aria-label="更多操作"
                     >
-                      <MoreVertical size={16} />
+                      <MoreVertical size={18} />
                     </button>
                   </div>
-                ))}
-              </div>
-              <InfiniteScrollTrigger
-                hasMore={visibleCount < tracks.length}
-                onLoadMore={() => setVisibleCount((c) => Math.min(tracks.length, c + 60))}
-                endText={`已经到底啦 · 共 ${tracks.length} 首歌曲`}
-              />
-            </>
-          )}
-        </>
-      )}
+                )
+              })}
+            </div>
+            <InfiniteScrollTrigger
+              hasMore={visibleCount < tracks.length}
+              onLoadMore={() => setVisibleCount((c) => Math.min(tracks.length, c + 60))}
+              endText={`已经到底啦 · 共 ${tracks.length} 首歌曲`}
+            />
+          </>
+        )}
+      </div>
+      {loading && data ? (
+        <div className="qqp-inline-loading" aria-hidden="true"><Loader2 size={15} className="spin" />正在刷新歌单…</div>
+      ) : null}
     </div>
   )
 }

@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   displayName: '',
   lyricsFontSize: 21,
   lyricsAutoScroll: true,
+  lyricColor: '#ffffff',
   audioEffect: 'off',
   enabledSources: { netease: true, joox: true, flac: true, musicfree: true },
   musicFreeUrl: 'https://moro.cn.mt/plugins/index.json',

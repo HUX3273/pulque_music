@@ -18,7 +18,7 @@ export type Page =
   | { name: 'local' }
   | { name: 'downloads' }
   | { name: 'settings'; sub?: 'profile' }
-  | { name: 'artist'; id: string; title?: string }
+  | { name: 'artist'; id: string; title?: string; artistName?: string }
   | { name: 'album'; id: string; title?: string }
 
 export interface MenuItem {

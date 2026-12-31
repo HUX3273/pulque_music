@@ -13,7 +13,7 @@ import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { Modal } from '@/components/Modal'
 import { SwipePager } from '@/components/SwipePager'
-import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
+import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqNote, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 import { recordRecentPlaylist, useRecentPlaylists } from '@/lib/recentPlaylists'
 
 export function MobileLibraryPage() {
@@ -85,6 +85,31 @@ export function MobileLibraryPage() {
   }, [history])
   const streakDigits = String(Math.min(99, listenStreak)).padStart(2, '0')
   const openProfile = () => navigate({ name: 'settings', sub: 'profile' })
+  const todayPlays = useMemo(() => {
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    const startMs = start.getTime()
+    let total = 0
+    for (const entry of history) {
+      if (!entry?.playedAt || entry.playedAt < startMs) continue
+      total += Math.max(1, Number(entry.playCount) || 1)
+    }
+    return total
+  }, [history])
+  const lastSyncText = useMemo(() => {
+    const at = status?.config?.lastSyncAt
+    if (!at) return status?.configured ? '尚未同步' : '登录后跨设备同步'
+    const date = new Date(at)
+    if (Number.isNaN(date.getTime())) return '尚未同步'
+    const now = new Date()
+    const sameDay = date.toDateString() === now.toDateString()
+    const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+    if (sameDay) return `今天 ${hm} 已同步`
+    const yesterday = new Date(now)
+    yesterday.setDate(yesterday.getDate() - 1)
+    if (date.toDateString() === yesterday.toDateString()) return `昨天 ${hm} 已同步`
+    return `${date.getMonth() + 1}月${date.getDate()}日已同步`
+  }, [status])
 
   const dragOffsets = useMemo(() => {
     const map = new Map<string, number>()
@@ -315,73 +340,97 @@ export function MobileLibraryPage() {
   }
 
   const recentCards = useMemo(() => {
-    const cards: { key: string; title: string; sub: string; cover?: string | null; seed: string; onClick: () => void; playable?: boolean; badge?: string }[] = []
-    // 最近播放歌单优先展示，点击直接跳转歌单详情
+    type RecentCard = {
+      key: string
+      kind: 'playlist' | 'track'
+      title: string
+      sub: string
+      cover?: string | null
+      track?: Track
+      seed: string
+      playedAt: number
+      onClick: () => void
+      count?: number
+    }
+    const played: RecentCard[] = []
+    const seenPlaylists = new Set<string>()
+    // 最近播放歌单：按真实打开/播放时间参与统一排序，而不是永远固定在最左侧
     for (const entry of recentPlaylists) {
-      if (cards.length >= 3) break
+      const dedupeKey = `pl:${entry.kind}:${entry.id}`
+      if (seenPlaylists.has(dedupeKey)) continue
       if (entry.kind === 'user') {
         const pl = playlists.find((p) => p.id === entry.id)
         if (!pl) continue
-        cards.push({
-          key: `pl:user:${pl.id}`,
+        seenPlaylists.add(dedupeKey)
+        played.push({
+          key: dedupeKey,
+          kind: 'playlist',
           title: pl.name,
-          sub: `歌单 · ${pl.tracks.length} 首歌曲`,
+          sub: pl.tracks.length ? `${pl.tracks.length} 首歌曲` : (pl.description || '暂无歌曲'),
+          count: pl.tracks.length,
           cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || entry.cover || null,
           seed: pl.name,
-          badge: '歌单',
-          onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
-          playable: pl.tracks.length > 0
+          playedAt: entry.playedAt || 0,
+          onClick: () => navigate({ name: 'user-playlist', id: pl.id })
         })
       } else {
-        cards.push({
-          key: `pl:${entry.kind}:${entry.id}`,
-          title: entry.title,
-          sub: `歌单 · ${entry.subtitle || '点击继续播放'}`,
+        seenPlaylists.add(dedupeKey)
+        const shownTitle = entry.title || '歌单'
+        played.push({
+          key: dedupeKey,
+          kind: 'playlist',
+          title: shownTitle,
+          sub: entry.subtitle || '歌单',
           cover: entry.cover || null,
-          seed: entry.title,
-          badge: '歌单',
-          onClick: () => navigate({ name: 'playlist', id: entry.id, kind: entry.kind === 'chart' ? 'chart' : 'online', title: entry.title, cover: entry.cover || null }),
-          playable: true
+          seed: shownTitle,
+          playedAt: entry.playedAt || 0,
+          onClick: () => navigate({ name: 'playlist', id: entry.id, kind: entry.kind === 'chart' ? 'chart' : 'online', title: shownTitle, cover: entry.cover || null })
         })
       }
     }
-    const seen = new Set<string>()
-    const recentTracks: Track[] = []
+    // 最近播放歌曲：同一首歌只保留最近一次，queue 仍为去重后的歌曲时间线
+    const seenTracks = new Set<string>()
+    const recentTracksWithTime: { track: Track; playedAt: number }[] = []
     for (const entry of history) {
       const track = entry.track
       const key = `${track.source}:${track.id}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      recentTracks.push(track)
-      if (recentTracks.length >= 6) break
+      if (seenTracks.has(key)) continue
+      seenTracks.add(key)
+      recentTracksWithTime.push({ track, playedAt: entry.playedAt || 0 })
+      if (recentTracksWithTime.length >= 10) break
     }
-    const queue = recentTracks.length ? recentTracks : []
-    for (const track of recentTracks) {
-      if (cards.length >= 6) break
-      cards.push({
-        key: `${track.source}:${track.id}`,
+    const queue = recentTracksWithTime.map((item) => item.track)
+    for (const { track, playedAt } of recentTracksWithTime) {
+      played.push({
+        key: `track:${track.source}:${track.id}`,
+        kind: 'track',
         title: track.name,
         sub: track.artist.join(' / ') || '未知歌手',
         cover: track.pic || null,
+        track,
         seed: track.name,
-        onClick: () => playTrack(track, queue).catch(() => undefined),
-        playable: true
+        playedAt,
+        onClick: () => playTrack(track, queue).catch(() => undefined)
       })
     }
-    if (!cards.length) {
+    // 真实时间倒序合并：最新操作的在最左，歌单与歌曲公平竞争
+    const merged = played.sort((a, b) => b.playedAt - a.playedAt)
+    if (!merged.length) {
       for (const pl of playlists.slice(0, 4)) {
-        cards.push({
-          key: pl.id,
+        merged.push({
+          key: `fallback:${pl.id}`,
+          kind: 'playlist',
           title: pl.name,
           sub: `${pl.tracks.length} 首歌曲`,
+          count: pl.tracks.length,
           cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || null,
           seed: pl.name,
-          onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
-          playable: pl.tracks.length > 0
+          playedAt: 0,
+          onClick: () => navigate({ name: 'user-playlist', id: pl.id })
         })
       }
     }
-    return cards.slice(0, 6)
+    return merged.slice(0, 6)
   }, [history, playlists, playTrack, navigate, recentPlaylists])
 
   const quickStats = [
@@ -416,13 +465,52 @@ export function MobileLibraryPage() {
           </button>
           <button
             type="button"
-            className={`qq-minecard-cloud${status?.configured ? ' connected' : ''}`}
+            className="qq-minecard-today"
+            onClick={() => navigate({ name: 'history' })}
+            aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}
+          >
+            <em>{todayPlays}</em>
+            <span>今日收听</span>
+          </button>
+          <div className="qq-minecard-badges">
+            <button
+              type="button"
+              className={`qq-minecard-status${status?.configured ? ' connected' : ''}`}
+              onClick={openLogin}
+              aria-label={status?.configured ? '云同步已开启，打开云同步中心' : '云端未登录，点击登录'}
+            >
+              <QqCloud size={13} />
+              <span>{status?.configured ? '云同步已开启' : '云端未登录'}</span>
+            </button>
+            <button
+              type="button"
+              className="qq-minecard-meta"
+              onClick={() => navigate({ name: 'playlists' })}
+              aria-label={`${playlists.length} 个歌单，查看全部歌单`}
+            >
+              <strong>{playlists.length}</strong> 歌单
+            </button>
+            <button
+              type="button"
+              className="qq-minecard-meta"
+              onClick={() => navigate({ name: 'liked' })}
+              aria-label={`${favorites.length} 首收藏，查看我喜欢`}
+            >
+              <strong>{favorites.length}</strong> 收藏
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`qq-minecard-sync${status?.configured ? ' connected' : ''}`}
             onClick={openLogin}
             aria-label="云同步中心：登录或管理账号"
           >
-            <QqCloud size={15} />
-            <span>{status?.configured ? '云同步已开启' : '云同步'}</span>
-            {status?.configured && <i aria-hidden="true" />}
+            <span className="qq-minecard-sync-icon"><QqCloud size={17} /></span>
+            <span className="qq-minecard-sync-text">
+              <strong>云同步中心</strong>
+              <em>{status?.configured ? `${username || 'PQ 云账号'} · ${lastSyncText}` : '登录账号，跨设备同步歌单与收藏'}</em>
+            </span>
+            <QqChevronRight size={16} />
           </button>
           <button
             type="button"
@@ -461,18 +549,28 @@ export function MobileLibraryPage() {
         </div>
         <div className="qq-recent-scroll">
           {recentCards.map((c) => (
-            <button key={c.key} type="button" className="qq-recent-card" onClick={c.onClick}>
-              <div className="qq-recent-cover">
-                <Cover src={c.cover} seed={c.seed} className="qq-recent-cover-inner" />
-                {c.badge && <span className="qq-recent-kind">{c.badge}</span>}
-                {c.playable && (
-                  <span className="qq-recent-play">
-                    <QqPlay size={13} />
+            <button key={c.key} type="button" className={`qq-recent-card is-${c.kind}`} onClick={c.onClick}>
+              <div className={`qq-recent-cover is-${c.kind}`}>
+                {c.kind === 'playlist' && <span className="qq-recent-stack" aria-hidden="true" />}
+                <div className="qq-recent-cover-main">
+                  <Cover src={c.cover} track={c.track} seed={c.seed} className="qq-recent-cover-inner" />
+                  {c.kind === 'playlist' && <span className="qq-recent-kind">歌单</span>}
+                </div>
+              </div>
+              <div className="qq-recent-title"><MarqueeText text={c.title} speed={28} hold={1500} holdStart={600} /></div>
+              <div className="qq-recent-sub">
+                {c.kind === 'playlist' ? (
+                  <span className="qq-recent-sub-list">
+                    <QqQueue size={12} />
+                    <MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} />
+                  </span>
+                ) : (
+                  <span className="qq-recent-sub-track">
+                    <QqNote size={12} />
+                    <MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} />
                   </span>
                 )}
               </div>
-              <div className="qq-recent-title"><MarqueeText text={c.title} speed={28} hold={1500} holdStart={600} /></div>
-              <div className="qq-recent-sub"><MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} /></div>
             </button>
           ))}
         </div>

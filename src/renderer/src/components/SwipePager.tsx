@@ -12,7 +12,7 @@ import { MOTION_EASE, MOTION_SETTLE_MS, clamp } from '@/lib/motion'
 interface SwipePagerProps {
   index: number
   count: number
-  onIndexChange: (index: number) => void
+  onIndexChange: (index: number, meta?: { fromSwipe?: boolean }) => void
   /** 拖动进度：0=第一页，1.5=第一与第二页中间，可用于 tab 高亮插值 */
   onProgress?: (pos: number) => void
   ignoreSelector?: string
@@ -127,6 +127,9 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         const tr = trackRef.current
         if (tr) tr.style.transition = ''
         endSlide()
+        // 吸附动画完全结束后再同步自适应高度：避免横滑 360ms 期间同时做高度过渡导致
+        // WebView 逐帧重排，落页瞬间出现左右弹闪或掉帧
+        syncAutoHeight(indexRef.current)
       }, SETTLE_RESET_MS)
     } else {
       track.style.transition = 'none'
@@ -152,6 +155,8 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
   const syncAutoHeight = (targetIndex = indexRef.current) => {
     if (!liveRef.current.autoHeight) return
     if (draggingRef.current) return
+    // 吸附过渡进行中不允许改高度，等 transform 动画落地后再测量（避免落页弹闪）
+    if (settleTimerRef.current) return
     const viewport = viewportRef.current
     const track = trackRef.current
     if (!viewport || !track) return
@@ -293,7 +298,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       draggingRef.current = false
       viewport.classList.remove('is-dragging')
       posRef.current = target
-      if (changed) liveRef.current.onIndexChange(target)
+      if (changed) liveRef.current.onIndexChange(target, { fromSwipe: true })
     }
 
     const commit = (allow: boolean) => {

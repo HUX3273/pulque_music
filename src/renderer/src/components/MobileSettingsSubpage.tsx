@@ -301,6 +301,7 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
   const logout = useSyncStore((s) => s.logout)
   const favorites = useLibraryStore((s) => s.favorites)
   const playlists = useLibraryStore((s) => s.playlists)
+  const history = useLibraryStore((s) => s.history)
 
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
@@ -334,6 +335,7 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
   const displayAccount = maskedAccount || (accountLabel ? maskCloudPhone(accountLabel) : '')
   const rawDeviceName = status?.config?.deviceName || ''
   const deviceName = rawDeviceName ? rawDeviceName.replace(/^unknown\s+/i, '') : '本机'
+  const lastSyncLabel = status?.config.lastSyncAt ? formatDateTime(status.config.lastSyncAt) : '尚未同步'
 
   const submitLogin = async () => {
     if (busy || syncing) return
@@ -417,262 +419,208 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
     <SettingsSubpage
       open={open}
       title="云同步"
-      subtitle={configured ? 'PQ 云 · 跨设备同步已开启' : 'PQ 云 · 账号由开发者分配'}
       onClose={onClose}
-      right={
-        configured ? (
-          <span className="qq-cloud-head-pill online">
-            <span />
-            已连接
-          </span>
-        ) : (
-          <span className="qq-cloud-head-pill">
-            <span />
-            未登录
-          </span>
-        )
-      }
     >
       {!status && !loaded ? (
-        <div className="qq-cloud-loading">
-          <Loader2 size={22} className="qq-spin" />
-          <span>正在读取云账号状态…</span>
+        <div className="px-cloud-loading">
+          <Loader2 size={20} className="spin" />
+          <span>正在读取账号状态…</span>
         </div>
       ) : configured ? (
-        <>
-          <section className="qq-cloud-hero">
-            <div className="qq-cloud-hero-glow" aria-hidden="true" />
-            <div className="qq-cloud-hero-orb">
-              <QqCloud size={34} />
+        <div className="px-cloud px-cloud-connected">
+          <section className="px-cloud-hero">
+            <div className="px-cloud-mark" aria-hidden="true">
+              <QqCloud size={30} />
             </div>
-            <div className="qq-cloud-hero-text">
-              <span className="qq-cloud-hero-kicker">PQ CLOUD SYNC</span>
-              <h3>{displayAccount || 'PQ 云账号'}</h3>
-              <p>
-                <span className="qq-cloud-live-dot" />
-                {status?.config.autoSync ? '自动同步运行中' : '云同步已连接'}
-              </p>
-            </div>
+            <h3>{displayAccount || 'PQ 云账号'}</h3>
+            <p>
+              <i aria-hidden="true" />
+              {status?.config.autoSync ? '自动同步已开启' : '云同步已连接'}
+            </p>
           </section>
+
+          {error ? <div className="px-cloud-error" role="alert">{error}</div> : null}
 
           <button
             type="button"
-            className={cn('qq-cloud-primary-btn', (busy || syncing) && 'busy')}
+            className={cn('px-cloud-sync', (busy || syncing) && 'busy')}
             onClick={handleSync}
             disabled={busy || syncing}
           >
-            {busy || syncing ? <Loader2 size={20} className="qq-spin" /> : <QqRefresh size={20} />}
-            <span>
-              <strong>{busy || syncing ? '正在同步…' : '立即同步'}</strong>
-              <em>{syncNote || '合并云端与本地数据，双端保持一致'}</em>
+            <span className="px-cloud-sync-icon">
+              {busy || syncing ? <Loader2 size={20} className="spin" /> : <QqRefresh size={20} />}
             </span>
+            <span className="px-cloud-sync-copy">
+              <strong>{busy || syncing ? '正在同步…' : '立即同步'}</strong>
+              <em>{syncNote || `合并云端与本地数据 · 上次同步 ${lastSyncLabel}`}</em>
+            </span>
+            <QqChevronRight size={18} />
           </button>
 
-          {error ? (
-            <div className="qq-cloud-error" role="alert">
-              {error}
+          <div className="px-cloud-overview" aria-label="本地数据概览">
+            <div>
+              <strong>{playlists.length}</strong>
+              <span>歌单</span>
             </div>
-          ) : null}
-
-          <div className="qq-cloud-metrics">
-            <div className="qq-cloud-metric">
-              <span className="qq-cloud-metric-icon"><Clock3 size={16} /></span>
-              <div>
-                <span>上次同步</span>
-                <strong>{status?.config.lastSyncAt ? formatDateTime(status.config.lastSyncAt) : '尚未同步'}</strong>
-              </div>
+            <i aria-hidden="true" />
+            <div>
+              <strong>{favorites.length}</strong>
+              <span>喜欢</span>
             </div>
-            <div className="qq-cloud-metric">
-              <span className="qq-cloud-metric-icon"><Smartphone size={16} /></span>
-              <div>
-                <span>当前设备</span>
-                <strong>{deviceName}</strong>
-              </div>
-            </div>
-            <div className="qq-cloud-metric">
-              <span className="qq-cloud-metric-icon"><ListMusic size={16} /></span>
-              <div>
-                <span>本地数据</span>
-                <strong>{playlists.length} 歌单 · {favorites.length} 喜欢</strong>
-              </div>
-            </div>
-            <div className="qq-cloud-metric">
-              <span className="qq-cloud-metric-icon"><ShieldCheck size={16} /></span>
-              <div>
-                <span>云端空间</span>
-                <strong>独立隔离 · 加密存储</strong>
-              </div>
+            <i aria-hidden="true" />
+            <div>
+              <strong>{history.length}</strong>
+              <span>最近播放</span>
             </div>
           </div>
 
-          <div className="qq-settings-section-label">同步内容</div>
-          <div className="qq-cloud-chips">
-            {['歌单', '喜欢', '最近播放', '头像与昵称', '手动封面', '歌词匹配', '播放设置', '下载设置'].map((item) => (
-              <span key={item} className="qq-cloud-chip">
-                <Check size={13} strokeWidth={2.6} />
+          <div className="px-cloud-label">同步内容</div>
+          <div className="px-cloud-items">
+            {['歌单', '喜欢', '最近播放', '头像与昵称', '手动封面', '歌词匹配与样式', '播放设置', '下载设置'].map((item) => (
+              <span key={item} className="px-cloud-item">
+                <Check size={13} strokeWidth={2.4} />
                 {item}
               </span>
             ))}
           </div>
 
-          <div className="qq-settings-section-label">账号与设备</div>
-          <div className="qq-settings-link-card static">
-            <div className="qq-set-art qq-set-art-blue" aria-hidden="true">
-              <UserRound size={22} />
+          <div className="px-cloud-label">账号与设备</div>
+          <div className="px-cloud-rows">
+            <div className="px-cloud-row">
+              <span>云账号</span>
+              <em>{displayAccount || 'PQ 云账号'}</em>
             </div>
-            <div className="qq-settings-link-text">
-              <strong>{displayAccount || 'PQ 云账号'}</strong>
-              <span>登录凭据仅保存在本机加密存储中，账号之间数据完全隔离</span>
+            <div className="px-cloud-row">
+              <span>当前设备</span>
+              <em>{deviceName}</em>
             </div>
-          </div>
-
-          <div className="qq-cloud-actions">
-            <button
-              type="button"
-              className="qq-cloud-action-btn"
-              disabled={busy}
-              onClick={() => setConfirmAction('switch')}
-            >
-              切换账号
+            <div className="px-cloud-row">
+              <span>专属空间</span>
+              <em>仅当前账号可见</em>
+            </div>
+            <div className="px-cloud-row">
+              <span>数据保护</span>
+              <em>AES-256-GCM 端到端加密</em>
+            </div>
+            <button type="button" className="px-cloud-row action" disabled={busy} onClick={() => setConfirmAction('switch')}>
+              <span>切换账号</span>
+              <QqChevronRight size={17} />
             </button>
-            <button
-              type="button"
-              className="qq-cloud-action-btn danger"
-              disabled={busy}
-              onClick={() => setConfirmAction('logout')}
-            >
-              <LogOut size={16} />
-              退出当前账号
+            <button type="button" className="px-cloud-row action danger" disabled={busy} onClick={() => setConfirmAction('logout')}>
+              <span>退出当前账号</span>
+              <QqChevronRight size={17} />
             </button>
           </div>
 
           {confirmAction ? (
-            <div className="qq-cloud-confirm">
+            <div className="px-cloud-confirm" role="alertdialog" aria-label="确认操作">
               <div>
                 <strong>{confirmAction === 'switch' ? '切换云账号？' : '退出当前云账号？'}</strong>
                 <span>仅清除本机保存的登录凭据，本地歌单、收藏与音乐文件不会删除。</span>
               </div>
-              <div className="qq-cloud-confirm-actions">
-                <button type="button" className="qq-cloud-confirm-cancel" onClick={() => setConfirmAction('')}>
-                  取消
-                </button>
-                <button type="button" className="qq-cloud-confirm-ok" onClick={performLogout}>
+              <div className="px-cloud-confirm-actions">
+                <button type="button" onClick={() => setConfirmAction('')}>取消</button>
+                <button type="button" className="primary" onClick={performLogout}>
                   {confirmAction === 'switch' ? '退出并切换' : '确认退出'}
                 </button>
               </div>
             </div>
           ) : null}
 
-          <p className="qq-settings-footnote">
-            <LockKeyhole size={12} /> 云同步采用账号专属隔离空间，退出账号不会影响本地曲库。
+          <p className="px-cloud-footnote">
+            每个账号使用独立云端空间，登录凭据仅保存在本机安全存储；退出账号不会影响本地曲库。
           </p>
-        </>
+        </div>
       ) : (
-        <>
-          <section className="qq-cloud-login-hero">
-            <div className="qq-cloud-login-orb" aria-hidden="true">
-              <span className="qq-cloud-login-ring" />
-              <QqCloud size={38} />
+        <div className="px-cloud px-cloud-unlogged">
+          <section className="px-cloud-intro">
+            <div className="px-cloud-mark" aria-hidden="true">
+              <QqCloud size={30} />
             </div>
             <h3>登录 PQ 云</h3>
             <p>一个账号，同步你在所有设备上的歌单、收藏、封面与设置。</p>
           </section>
 
-          <div className="qq-cloud-form">
-            <label className="qq-cloud-field">
-              <span>PQ 云账号</span>
-              <div className="qq-cloud-field-box">
-                <UserRound size={18} />
-                <input
-                  value={account}
-                  onChange={(e) => {
-                    setAccount(e.target.value)
-                    if (error) setError('')
-                  }}
-                  placeholder="请输入手机号 / 云账号"
-                  autoComplete="username"
-                  inputMode="text"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  disabled={busy || syncing}
-                />
-              </div>
+          <div className="px-cloud-form">
+            <label className="px-cloud-input">
+              <span>账号</span>
+              <input
+                value={account}
+                onChange={(e) => {
+                  setAccount(e.target.value)
+                  if (error) setError('')
+                }}
+                placeholder="请输入账号"
+                autoComplete="username"
+                inputMode="text"
+                spellCheck={false}
+                autoCapitalize="off"
+                disabled={busy || syncing}
+              />
             </label>
-            <label className="qq-cloud-field">
-              <span>登录密码</span>
-              <div className="qq-cloud-field-box">
-                <LockKeyhole size={18} />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value)
-                    if (error) setError('')
-                  }}
-                  placeholder="请输入登录密码"
-                  autoComplete="current-password"
-                  disabled={busy || syncing}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') submitLogin().catch(() => undefined)
-                  }}
-                />
-                <button
-                  type="button"
-                  className="qq-cloud-eye"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                >
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
-              </div>
+            <label className="px-cloud-input">
+              <span>密码</span>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  if (error) setError('')
+                }}
+                placeholder="请输入登录密码"
+                autoComplete="current-password"
+                disabled={busy || syncing}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submitLogin().catch(() => undefined)
+                }}
+              />
+              <button
+                type="button"
+                className="px-cloud-eye"
+                onClick={(e) => {
+                  e.preventDefault()
+                  setShowPassword((v) => !v)
+                }}
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
             </label>
 
-            {error ? (
-              <div className="qq-cloud-error" role="alert">
-                {error}
-              </div>
-            ) : null}
+            {error ? <div className="px-cloud-error" role="alert">{error}</div> : null}
 
             <button
               type="button"
-              className={cn('qq-cloud-submit-btn', (busy || syncing) && 'busy')}
+              className={cn('px-cloud-submit', (busy || syncing) && 'busy')}
               onClick={submitLogin}
               disabled={busy || syncing}
             >
-              {busy || syncing ? <Loader2 size={20} className="qq-spin" /> : null}
+              {busy || syncing ? <Loader2 size={19} className="spin" /> : null}
               {busy || syncing ? '登录并同步中…' : '登录并同步'}
             </button>
           </div>
 
-          <div className="qq-cloud-security-card">
-            <span className="qq-cloud-security-icon"><ShieldCheck size={20} /></span>
-            <div>
-              <strong>专属空间 · 安全隔离</strong>
-              <p>账号仅由开发者手动分配，不提供公开注册入口。登录凭据保存在本机安全存储，每个账号的云端数据独立隔离。</p>
+          <div className="px-cloud-rows px-cloud-features">
+            <div className="px-cloud-row feature">
+              <span>歌单与喜欢</span>
+              <em>多端合并去重，修改自动同步</em>
+            </div>
+            <div className="px-cloud-row feature">
+              <span>封面与头像</span>
+              <em>手动封面与个性资料跨端保留</em>
+            </div>
+            <div className="px-cloud-row feature">
+              <span>后台自动同步</span>
+              <em>本地改动在后台增量合并</em>
             </div>
           </div>
 
-          <div className="qq-cloud-feature-list">
-            {[
-              { icon: <Music2 size={18} />, title: '歌单与喜欢', desc: '多端合并去重，修改自动同步' },
-              { icon: <ImageIcon size={18} />, title: '封面与头像', desc: '手动封面与个性资料跨端保留' },
-              { icon: <RefreshCw size={18} />, title: '后台自动同步', desc: '本地改动在后台增量合并' }
-            ].map((item) => (
-              <div key={item.title} className="qq-cloud-feature-item">
-                <span>{item.icon}</span>
-                <div>
-                  <strong>{item.title}</strong>
-                  <em>{item.desc}</em>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <p className="qq-settings-footnote">
-            <LockKeyhole size={12} /> 登录即开始首次合并同步，本地已有数据不会丢失。
+          <p className="px-cloud-footnote">
+            账号由开发者手动分配，不提供公开注册入口；登录凭据保存在本机安全存储，每个账号的云端数据独立隔离。登录即开始首次合并同步，本地已有数据不会丢失。
           </p>
-        </>
+        </div>
       )}
     </SettingsSubpage>
   )
 }
+

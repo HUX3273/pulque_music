@@ -169,6 +169,12 @@ export interface SourceOverride {
   updatedAt: number;
 }
 
+/** 用户为某首歌调整的歌词快慢（毫秒，正值提前，负值延后）；跨端同步，0 也作为复位记录同步 */
+export interface LyricOffsetOverride {
+  offsetMs: number;
+  updatedAt: number;
+}
+
 export interface HomeData {
   recommended: OnlinePlaylist[];
   hotPlaylists: OnlinePlaylist[];
@@ -320,6 +326,8 @@ export interface Settings {
   displayName?: string;
   lyricsFontSize?: number;
   lyricsAutoScroll?: boolean;
+  /** 播放页歌词高亮颜色（随进度扫色的已唱部分） */
+  lyricColor?: string;
   /** 听感音效预设 id（off / vocal / bass / live / rock / classical / electronic / pop） */
   audioEffect?: string;
   enabledSources?: { netease?: boolean; joox?: boolean; flac?: boolean; musicfree?: boolean };
@@ -365,6 +373,8 @@ export interface LibraryData {
   coverOverrides?: Record<string, CoverOverride>;
   /** 手动指定的播放音源（键 = songIdentityKey，跨端同步） */
   sourceOverrides?: Record<string, SourceOverride>;
+  /** 每首歌的歌词快慢调整（键 = songIdentityKey，跨端同步） */
+  lyricOffsets?: Record<string, LyricOffsetOverride>;
 }
 
 export interface PlayerPersist {
@@ -505,6 +515,7 @@ export interface SyncData {
   lyricOverrides?: Record<string, LyricOverride>;
   coverOverrides?: Record<string, CoverOverride>;
   sourceOverrides?: Record<string, SourceOverride>;
+  lyricOffsets?: Record<string, LyricOffsetOverride>;
 }
 
 export interface SyncPayload {

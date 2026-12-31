@@ -3,6 +3,7 @@ import type {
   CoverOverride,
   FavoriteMetaEntry,
   HistoryEntry,
+  LyricOffsetOverride,
   LyricOverride,
   Settings,
   SourceOverride,
@@ -55,6 +56,7 @@ const SYNC_SETTING_KEYS: (keyof Settings)[] = [
   'displayName',
   'lyricsFontSize',
   'lyricsAutoScroll',
+  'lyricColor',
   'enabledSources',
   'musicFreeUrl',
   'aiLabEnabled',
@@ -112,6 +114,9 @@ function fingerprint(payload: SyncPayload): string {
       ),
       sourceOverrides: Object.fromEntries(
         Object.entries(payload.data.sourceOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
+      ),
+      lyricOffsets: Object.fromEntries(
+        Object.entries(payload.data.lyricOffsets || {}).sort(([a], [b]) => a.localeCompare(b))
       )
     },
     tombstones: canonicalTombstones(payload.tombstones)
@@ -148,7 +153,8 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       settings: pickSettings(settings),
       lyricOverrides: lib.lyricOverrides || {},
       coverOverrides: lib.coverOverrides || {},
-      sourceOverrides: lib.sourceOverrides || {}
+      sourceOverrides: lib.sourceOverrides || {},
+      lyricOffsets: lib.lyricOffsets || {}
     },
     tombstones: {
       deletedPlaylists: meta.deletedPlaylists || {},
@@ -237,6 +243,13 @@ export function mergePayloads(
     if (!value || !value.track) continue
     const existing = sourceOverrides[key]
     if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) sourceOverrides[key] = value
+  }
+  // 每首歌的歌词快慢调整：同为歌曲元信息，按 updatedAt 最新者生效（0 复位记录也参与合并）
+  const lyricOffsets: Record<string, LyricOffsetOverride> = { ...(local.data.lyricOffsets || {}) }
+  for (const [key, value] of Object.entries(remote.data.lyricOffsets || {})) {
+    if (!value || typeof value.offsetMs !== 'number') continue
+    const existing = lyricOffsets[key]
+    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOffsets[key] = value
   }
   const canonicalTrack = (track: Track): Track => applySourceOverride(track, sourceOverrides)
 
@@ -443,7 +456,8 @@ export function mergePayloads(
         settings,
         lyricOverrides,
         coverOverrides,
-        sourceOverrides
+        sourceOverrides,
+        lyricOffsets
       },
       tombstones: { deletedPlaylists, favoriteMeta: mergedFavoriteMeta, historyClearedAt }
     },
@@ -465,7 +479,8 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
     },
     lyricOverrides: payload.data.lyricOverrides || {},
     coverOverrides: payload.data.coverOverrides || {},
-    sourceOverrides: payload.data.sourceOverrides || {}
+    sourceOverrides: payload.data.sourceOverrides || {},
+    lyricOffsets: payload.data.lyricOffsets || {}
   })
   if (settingsFromRemote) {
     useSettingsStore.getState().applyRemote(pickSettings(payload.data.settings))
@@ -486,7 +501,8 @@ function clearLocalCloudData(): void {
     },
     lyricOverrides: {},
     coverOverrides: {},
-    sourceOverrides: {}
+    sourceOverrides: {},
+    lyricOffsets: {}
   })
   // 清理完旧账号数据后恢复默认设置，再由新账号云端数据覆盖
   useSettingsStore.getState().reset()

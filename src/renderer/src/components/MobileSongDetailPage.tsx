@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { ArtistDetail, OnlinePlaylist, Track } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
-import { Headphones, TrendingUp, Flame, Play, RefreshCw, ChevronRight } from 'lucide-react'
+import { Headphones, Flame, Play, RefreshCw, ChevronRight } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
@@ -40,6 +40,25 @@ function formatDate(ts?: number): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${d.getFullYear()}年${m}月${day}日`
+}
+
+function sourceText(source: string): string {
+  switch (source) {
+    case 'netease':
+      return '网易云音乐'
+    case 'qq':
+      return 'QQ 音乐'
+    case 'local':
+      return '本地音乐'
+    case 'kugou':
+      return '酷狗音乐'
+    case 'kuwo':
+      return '酷我音乐'
+    case 'migu':
+      return '咪咕音乐'
+    default:
+      return source ? String(source) : ''
+  }
 }
 
 async function loadSongDetail(track: Track): Promise<SongDetailData> {
@@ -161,7 +180,7 @@ interface MobileSongDetailPageProps {
  * 播放界面左滑（向左一页）的「歌曲详情 / 百科」页，1:1 复刻参考图：
  * 标题/发行日期/歌手/专辑 → 胶囊信息 → AI 听感笔记 → 同歌手也在听 → 相关歌单。
  */
-export function MobileSongDetailPage({
+function MobileSongDetailPageInner({
   track,
   coverUrl,
   genreTag,
@@ -224,14 +243,53 @@ export function MobileSongDetailPage({
   }, [playlists, cardOffset])
 
   const favLabel = favoriteCount > 0 ? `收藏${formatCount(favoriteCount)}` : ''
-  const quote = mainArtist ? `“${mainArtist}的歌首首是遗珠”` : ''
-  const headline = mainArtist ? `《${track.name}》${mainArtist}的深情时刻` : `《${track.name}》单曲循环时刻`
-  const subline = genreTag ? `慢下来，听见${genreTag}旋律里的故事` : '慢下来，听见藏在旋律里的故事'
-  const paragraph = `你现在听到的这首《${track.name}》${track.album ? `收录于《${track.album}》` : ''}，由${artistLabel}演唱${
-    genreTag ? `，带有${genreTag}风格色彩` : ''
-  }。${listenCount > 0 ? `已有${formatCount(listenCount)}人正在聆听` : '适合在安静的夜晚循环播放'}，${
-    similar.length ? `喜欢这首的人也在听${artistLabel}的其他作品。` : '旋律温柔耐听，越听越有味道。'
-  }`
+  // 按当前歌曲的真实元数据生成「歌曲解读」，不再使用所有歌都一样的模板句。
+  // 缺少的数据直接略过，不编造发行年份、风格或听感评价。
+  const publishYear = data?.publishTime ? new Date(data.publishTime).getFullYear() : 0
+  const durationMs = Number(track.duration || 0)
+  const durationText = durationMs > 0 ? `${Math.floor(durationMs / 60000)}:${String(Math.floor((durationMs % 60000) / 1000)).padStart(2, '0')}` : ''
+  const isLocal = track.source === 'local'
+  const sourceLabel = isLocal ? '本地音乐' : sourceText(track.source)
+  const highlightFacts: string[] = []
+  if (publishYear) highlightFacts.push(`${publishYear}年发行`)
+  if (track.album) highlightFacts.push(`专辑《${track.album}》`)
+  if (genreTag) highlightFacts.push(`#${genreTag}`)
+  if (!highlightFacts.length && durationText) highlightFacts.push(`时长 ${durationText}`)
+  if (!highlightFacts.length && sourceLabel) highlightFacts.push(sourceLabel)
+
+  const headline = publishYear && track.album
+    ? `《${track.name}》收录于${publishYear}年专辑《${track.album}》`
+    : track.album
+      ? `《${track.name}》收录于专辑《${track.album}》`
+      : publishText
+        ? `《${track.name}》发行于${publishText}`
+        : genreTag
+          ? `《${track.name}》· ${genreTag}`
+          : `关于《${track.name}》`
+
+  const sublineParts: string[] = []
+  if (mainArtist) sublineParts.push(`${artistLabel}演唱`)
+  if (durationText) sublineParts.push(`全长 ${durationText}`)
+  if (sourceLabel && !isLocal) sublineParts.push(sourceLabel)
+  const subline = sublineParts.join(' · ') || `${artistLabel} · 歌曲信息`
+
+  const sentenceA = `${artistLabel}演唱的《${track.name}》${track.album ? `收录于专辑《${track.album}》` : ''}${
+    publishText ? `，${publishText}发行` : ''
+  }${genreTag ? `，带有${genreTag}风格标签` : ''}${durationText ? `，全曲时长 ${durationText}` : ''}。`
+  const statParts: string[] = []
+  if (listenCount > 0) statParts.push(`${formatCount(listenCount)} 人正在收听`)
+  if (favoriteCount > 0) statParts.push(`${formatCount(favoriteCount)} 次收藏`)
+  const sentenceB = statParts.length
+    ? `${statParts.join('，')}。`
+    : isLocal
+      ? '当前为本地音乐，暂无线上收听与收藏数据。'
+      : '当前暂无更多线上收听数据。'
+  const sentenceC = similar.length
+    ? `下方整理了${artistLabel}的其他热门作品，以及喜欢这首歌的人常听的歌单。`
+    : playlists.length
+      ? '下方收录了与这首歌相关的歌单，可以继续探索。'
+      : '暂无更多关联推荐，可展开「歌曲详情」查看完整发行信息。'
+  const paragraph = `${sentenceA}${sentenceB}${sentenceC}`
 
   const playSimilar = (list: Track[], start = 0) => {
     if (!list.length) return
@@ -312,16 +370,13 @@ export function MobileSongDetailPage({
       <div className="mobile-detail-chips">
         {listenCount > 0 && (
           <span className="mobile-detail-chip">
-            <TrendingUp size={14} strokeWidth={2.2} />
-            {formatCount(listenCount)}
+            <Headphones size={14} strokeWidth={2.2} />
+            {formatCount(listenCount)}人在听
           </span>
         )}
-        <span className="mobile-detail-chip">
-          <Headphones size={14} strokeWidth={2.2} />
-          {formatCount(Math.max(listenCount, 1))}人在听
-        </span>
-        {genreTag && <span className="mobile-detail-chip">#{genreTag}</span>}
-        {quote && <span className="mobile-detail-chip quote">{quote}</span>}
+        {highlightFacts.slice(0, 2).map((fact) => (
+          <span key={fact} className="mobile-detail-chip quote">{fact}</span>
+        ))}
         {favLabel && (
           <span className="mobile-detail-chip">
             <Flame size={14} strokeWidth={2.1} />
@@ -335,7 +390,7 @@ export function MobileSongDetailPage({
           <h2>{headline}</h2>
           <span className="mobile-detail-ai-brand">
             <i aria-hidden="true">♪</i>
-            AI 解读
+            歌曲解读
           </span>
         </div>
         <h3>{subline}</h3>
@@ -464,6 +519,8 @@ export function MobileSongDetailPage({
     </div>
   )
 }
+
+export const MobileSongDetailPage = memo(MobileSongDetailPageInner)
 
 /** 供父组件在切歌时触发预取（与页面组件解耦） */
 export function useSongDetailPrefetch(track: Track | null | undefined, enabled: boolean): void {

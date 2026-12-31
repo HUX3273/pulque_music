@@ -171,7 +171,7 @@ export function HistoryPage() {
                     <div className="history-play">
                       <Play size={16} fill="currentColor" />
                     </div>
-                    <Cover src={entry.track.pic} seed={entry.track.name} size={46} radius={10} />
+                    <Cover src={entry.track.pic} track={entry.track} seed={entry.track.name} size={46} radius={10} />
                     <div className="history-text">
                       <div className="history-title">{entry.track.name}</div>
                       <div className="history-artist">

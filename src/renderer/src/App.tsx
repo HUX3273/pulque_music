@@ -109,6 +109,132 @@ function pushDesktopLyricState() {
   return window.pulque.lyrics.update(payload).catch(() => undefined)
 }
 
+/**
+ * 桌面歌词保活 + 回前台首帧握手。
+ * 单独拆成惰性组件，避免 visibilitychange 时 setState 触发 App 整棵页面树重绘：
+ * 播放页/歌词页/歌曲信息页在后台恢复时，WebView 一旦整树重绘就会出现一帧旧图层/透明残影（闪屏）。
+ * 本组件只负责：隐藏时推送桌面歌词状态；重新可见后等双 rAF 提交完首帧，再通知原生揭开快照遮罩。
+ */
+function DesktopLyricRuntime() {
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
+  const isPlaying = usePlayerStore((s) => s.isPlaying)
+  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
+  const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
+  const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
+  const settings = useSettingsStore((s) => s.settings)
+  const [pageHidden, setPageHidden] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  )
+
+  useEffect(() => {
+    pushDesktopLyricState()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    desktopLyricVisible,
+    desktopLyricLocked,
+    isPlaying,
+    currentTrack?.id,
+    currentTrack?.source,
+    parsedLyrics,
+    settings.desktopLyricFontSize,
+    settings.desktopLyricColor,
+    settings.desktopLyricOpacity,
+    settings.desktopLyricShowTranslation
+  ])
+
+  useEffect(() => {
+    let raf1 = 0
+    let raf2 = 0
+    let settleTimer = 0
+    let readyFallbackTimer = 0
+    // Android 端为保持后台音频与桌面歌词计时器，原生在 onStop 后仍会让 WebView 处于“可运行”状态，
+    // 这会把 document.visibilityState 误置回 visible。这里以原生生命周期事件为准确认前后台：
+    // onPause 发 pulque:native-background，onResume 发 pulque:native-foreground。
+    let nativeBackground = false
+    let readyNotified = true
+    const cancelHandshake = () => {
+      readyNotified = true
+      if (raf1) window.cancelAnimationFrame(raf1)
+      if (raf2) window.cancelAnimationFrame(raf2)
+      if (settleTimer) window.clearTimeout(settleTimer)
+      if (readyFallbackTimer) window.clearTimeout(readyFallbackTimer)
+      raf1 = raf2 = settleTimer = readyFallbackTimer = 0
+    }
+    const notifyNativeReady = () => {
+      if (readyNotified) return
+      readyNotified = true
+      if (raf1) window.cancelAnimationFrame(raf1)
+      if (settleTimer) window.clearTimeout(settleTimer)
+      if (readyFallbackTimer) window.clearTimeout(readyFallbackTimer)
+      raf1 = 0
+      settleTimer = 0
+      readyFallbackTimer = 0
+      try {
+        const fn = (window.pulque?.app as any)?.notifyForegroundReady
+        if (typeof fn === 'function') Promise.resolve(fn()).catch(() => undefined)
+      } catch {
+        // ignore
+      }
+    }
+    const runForegroundHandshake = () => {
+      // 回前台：让可见性触发的 store/组件更新提交完一帧后，通知原生 MainActivity；
+      // 原生会继续等 WebView 真正 onDraw 并留出合成余量再淡出快照（若原生不支持则静默忽略）。
+      // 低帧率/主线程繁忙时 rAF 可能被延后数百毫秒，额外用定时器兜底，避免错过原生握手时机。
+      cancelHandshake()
+      readyNotified = false
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = 0
+        settleTimer = window.setTimeout(notifyNativeReady, 50)
+      })
+      readyFallbackTimer = window.setTimeout(notifyNativeReady, 150)
+    }
+    const enterBackground = () => {
+      cancelHandshake()
+      setPageHidden(true)
+      pushDesktopLyricState()
+    }
+    const onVisibility = () => {
+      const hidden = document.visibilityState === 'hidden' || nativeBackground
+      setPageHidden(hidden)
+      if (hidden) {
+        enterBackground()
+        return
+      }
+      runForegroundHandshake()
+    }
+    const onNativeBackground = () => {
+      nativeBackground = true
+      enterBackground()
+    }
+    const onNativeForeground = () => {
+      nativeBackground = false
+      setPageHidden(false)
+      runForegroundHandshake()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pulque:native-background', onNativeBackground)
+    window.addEventListener('pulque:native-foreground', onNativeForeground)
+    return () => {
+      cancelHandshake()
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pulque:native-background', onNativeBackground)
+      window.removeEventListener('pulque:native-foreground', onNativeForeground)
+    }
+  }, [])
+
+  // 桌面歌词处于后台显示阶段时，以 220ms 提供换行/校准基准，逐字渐变交由原生 60fps 插值；
+  // 前台只有 1.5s 低频保活，避免 80ms 跨桥调用持续占用 JS/WebView 主线程造成卡顿。
+  useEffect(() => {
+    if (!desktopLyricVisible) return
+    if (pageHidden) pushDesktopLyricState()
+    const delay = pageHidden ? (isPlaying ? 220 : 400) : 1500
+    const id = window.setInterval(pushDesktopLyricState, delay)
+    return () => window.clearInterval(id)
+  }, [desktopLyricVisible, isPlaying, pageHidden])
+
+  return null
+}
+
 export default function App() {
   const page = useAppStore((s) => s.page)
   const homeTab = useAppStore((s) => s.homeTab)
@@ -118,9 +244,6 @@ export default function App() {
   const bootAtRef = useRef(Date.now())
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
-  const [pageHidden, setPageHidden] = useState(
-    () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
-  )
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<any | null>(null)
 
@@ -136,11 +259,7 @@ export default function App() {
   const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
   const queueLength = usePlayerStore((s) => s.queue.length)
-  const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
-  const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
-
-  const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
 
   useEffect(() => {
     reconcileCoverOverrides(coverOverrides)
@@ -243,7 +362,12 @@ export default function App() {
         import('@/pages/MobileHistoryPage'),
         import('@/pages/MobileSquarePage'),
         import('@/pages/MobileDownloadsPage'),
-        import('@/pages/MobilePlaylistPage')
+        import('@/pages/MobilePlaylistPage'),
+        import('@/pages/MobileArtistPage'),
+        import('@/pages/UserPlaylistPage'),
+        import('@/pages/MobileSearchPage'),
+        import('@/pages/MobileLibraryPage'),
+        import('@/pages/MobileAiLabPage')
       ]
       for (const job of jobs) job.catch(() => undefined)
     }
@@ -653,46 +777,6 @@ export default function App() {
   }, [currentTrack?.id, currentTrack?.source])
 
   useEffect(() => {
-    pushDesktopLyricState()
-    // 注意：这里只跟随歌曲/歌词/设置/播放状态变化；播放进度不再订阅，
-    // 否则 App 根组件会随 timeupdate 每 250ms 整树重渲染，导致页面切换和滚动严重卡顿。
-    // 后台悬浮窗的逐行/进度由下面的定时器与 visibilitychange 即时推送接管。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    desktopLyricVisible,
-    desktopLyricLocked,
-    isPlaying,
-    currentTrack?.id,
-    currentTrack?.source,
-    parsedLyrics,
-    settings.desktopLyricFontSize,
-    settings.desktopLyricColor,
-    settings.desktopLyricOpacity,
-    settings.desktopLyricShowTranslation
-  ])
-
-  // 离开应用前立刻同步一次完整状态；前台时不高频跨桥推送，原生端仅在后台显示（隐藏时 0 开销）
-  useEffect(() => {
-    const onVisibility = () => {
-      const hidden = document.visibilityState === 'hidden'
-      setPageHidden(hidden)
-      if (hidden) pushDesktopLyricState()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [])
-
-  // 桌面歌词处于后台显示阶段时，以 220ms 提供换行/校准基准，逐字渐变交由原生 60fps 插值；
-  // 前台只有 1.5s 低频保活，避免 80ms 跨桥调用持续占用 JS/WebView 主线程造成卡顿。
-  useEffect(() => {
-    if (!desktopLyricVisible) return
-    if (pageHidden) pushDesktopLyricState()
-    const delay = pageHidden ? (isPlaying ? 220 : 400) : 1500
-    const id = window.setInterval(pushDesktopLyricState, delay)
-    return () => window.clearInterval(id)
-  }, [desktopLyricVisible, isPlaying, pageHidden])
-
-  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const tag = target?.tagName?.toLowerCase()
@@ -849,7 +933,7 @@ export default function App() {
       case 'playlist':
         return <MobilePlaylistPage key={`${page.kind}:${page.id}`} id={page.id} kind={page.kind} title={page.title} cover={page.cover} />
       case 'artist':
-        return <MobileArtistPage key={page.id} id={page.id} />
+        return <MobileArtistPage key={page.id || `name:${page.artistName || page.title || ''}`} id={page.id} artistName={page.artistName || page.title} />
       default:
         return renderPage()
     }
@@ -866,9 +950,13 @@ export default function App() {
     const isHomeShell = page.name === 'home'
     return (
       <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}${isShuage ? ' qq-shuage-shell' : ''}`}>{!hideHeader && <MobileHeader />}
+        <DesktopLyricRuntime />
         <main className="mobile-main" ref={mainRef}>
-          <div className={`mobile-page-wrap${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}>
-            <Suspense fallback={null}>{renderMobilePage()}</Suspense>
+          <div
+            key={`rt:${page.name}:${'id' in page ? page.id : ''}:${'sub' in page ? page.sub || '' : ''}:${'query' in page ? page.query || '' : ''}`}
+            className={`mobile-page-wrap pq-route-enter${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}
+          >
+            <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>{renderMobilePage()}</Suspense>
           </div>
         </main>
         {!hideMini && <MobileMiniPlayer />}
@@ -893,6 +981,7 @@ export default function App() {
   return (
     <Suspense fallback={<div className="app-shell" />}>
       <div className="app-shell">
+        <DesktopLyricRuntime />
         <TitleBar />
         <div className="app-body">
           <Sidebar />

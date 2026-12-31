@@ -265,6 +265,13 @@ export function installMobileShim(): void {
         await App.exitApp()
       },
       setStatusBarTheme: applyStatusBar,
+      notifyForegroundReady: async () => {
+        try {
+          await (PulqueNative as any).notifyForegroundReady?.()
+        } catch {
+          // ignore
+        }
+      },
       setAudioEffect: async (options: { preset: string }) => {
         return PulqueNative.setAudioEffect(options)
       }

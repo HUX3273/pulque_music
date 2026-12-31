@@ -74,7 +74,6 @@ export function Cover({
     >
       {showImage ? (
         <img
-          key={current}
           src={current}
           alt={alt}
           loading="lazy"

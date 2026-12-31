@@ -4,11 +4,15 @@ import android.Manifest;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.PixelCopy;
 import android.view.View;
@@ -34,6 +38,14 @@ public class MainActivity extends BridgeActivity {
     private boolean appWentBackground = false;
     private int snapshotToken = 0;
     private int launchRevealToken = 0;
+    // 每次发起/取消截图请求都递增；迟到的 PixelCopy 回调必须丢弃，避免回前台后还替换/回收正在展示的快照
+    private int snapshotRequestToken = 0;
+    private boolean captureInFlight = false;
+    // 只有成功截到“本轮切后台那一刻”的新快照才允许回前台展示，避免快速切换时误把上一页旧快照盖在当前页上
+    private int freshSnapshotToken = -1;
+    // 回前台时等 JS 明确报告“页面已完成首帧提交”后再揭开快照，并在其后的首帧 onDraw 后淡出
+    private boolean awaitingForegroundReady = false;
+    private int foregroundReadyToken = 0;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -212,10 +224,14 @@ public class MainActivity extends BridgeActivity {
         try {
             if (resumeCover == null) installResumeCover();
             if (resumeCover == null || sLastSnapshot == null || sLastSnapshot.isRecycled()) return false;
-            // 快照尺寸/宽高比与当前窗口差异过大时不要硬拉伸或裁切，避免“形变/错位”的观感
-            View decor = getWindow().getDecorView();
-            int dw = decor != null ? decor.getWidth() : 0;
-            int dh = decor != null ? decor.getHeight() : 0;
+            // 快照与内容区尺寸/宽高比差异过大时不要硬拉伸或裁切，避免“形变/错位”的观感
+            View content = findViewById(android.R.id.content);
+            int dw = content != null ? content.getWidth() : 0;
+            int dh = content != null ? content.getHeight() : 0;
+            if ((dw <= 0 || dh <= 0) && getWindow() != null && getWindow().getDecorView() != null) {
+                dw = getWindow().getDecorView().getWidth();
+                dh = getWindow().getDecorView().getHeight();
+            }
             int sw = sLastSnapshot.getWidth();
             int sh = sLastSnapshot.getHeight();
             if (dw > 0 && dh > 0 && sw > 0 && sh > 0) {
@@ -229,6 +245,7 @@ public class MainActivity extends BridgeActivity {
                 resumeCover.setScaleType(ImageView.ScaleType.FIT_CENTER);
             }
             resumeCover.animate().cancel();
+            // setImageBitmap 会先摘掉旧 drawable，再挂上新快照，避免旧动画/延迟绘制引用被回收的位图
             resumeCover.setImageBitmap(sLastSnapshot);
             resumeCover.setAlpha(1f);
             resumeCover.setVisibility(View.VISIBLE);
@@ -240,38 +257,138 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** 回前台但本轮截图尚未完成/不可用时，用不透明纯深色遮罩占位；新快照到达后会立即替换，绝不露出 WebView 空白帧。 */
+    private boolean showNeutralCover() {
+        try {
+            if (resumeCover == null) installResumeCover();
+            if (resumeCover == null) return false;
+            resumeCover.animate().cancel();
+            resumeCover.setImageDrawable(null);
+            resumeCover.setAlpha(1f);
+            resumeCover.setVisibility(View.VISIBLE);
+            resumeCover.bringToFront();
+            snapshotShown = true;
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** 取消尚未完成的快照请求：回调迟到时不得替换或回收正在显示的快照。 */
+    private void cancelPendingCapture() {
+        snapshotRequestToken++;
+        captureInFlight = false;
+    }
+
     private void captureSnapshot() {
         try {
-            View decor = getWindow().getDecorView();
-            int w = decor.getWidth();
-            int h = decor.getHeight();
+            if (captureInFlight) return;
+            // 只截内容区（不含系统状态栏/导航栏），保证与 resumeCover 的位置、尺寸、宽高比完全一致，
+            // 回前台揭开遮罩时不会因为状态栏高度/裁切比例产生一帧位移感。
+            View content = findViewById(android.R.id.content);
+            if (content == null) return;
+            final int w = content.getWidth();
+            final int h = content.getHeight();
             if (w <= 0 || h <= 0) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                final Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                PixelCopy.request(getWindow(), bitmap, result -> {
-                    if (result == PixelCopy.SUCCESS && !isFinishing() && !isDestroyed() && hasVisibleContent(bitmap)) {
-                        replaceLastSnapshot(bitmap);
+            final int[] loc = new int[2];
+            content.getLocationInWindow(loc);
+            final int requestToken = ++snapshotRequestToken;
+            captureInFlight = true;
+            if (Build.VERSION.SDK_INT >= 26 && getWindow() != null && getWindow().getDecorView() != null) {
+                // PixelCopy.request(View, ...) 仅 API 34+ 可用：这里对 Window 取全窗口帧，再按内容区在窗口中的
+                // 实际位置裁剪，既兼容旧系统，又保证快照与铺满内容区的 resumeCover 严丝合缝。
+                final View decor = getWindow().getDecorView();
+                final int fullW = Math.max(1, decor.getWidth());
+                final int fullH = Math.max(1, decor.getHeight());
+                final Bitmap full = Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888);
+                PixelCopy.request(getWindow(), full, result -> {
+                    captureInFlight = false;
+                    if (requestToken != snapshotRequestToken || isFinishing() || isDestroyed()) {
+                        full.recycle();
+                        return;
+                    }
+                    if (result == PixelCopy.SUCCESS) {
+                        Bitmap bitmap = cropContentFromWindow(full, loc[0], loc[1], w, h);
+                        if (full != bitmap && !full.isRecycled()) full.recycle();
+                        if (hasVisibleContent(bitmap)) {
+                            Log.i("PqSnap", "pixelcopy ok token=" + requestToken + " size=" + bitmap.getWidth() + "x" + bitmap.getHeight() + " t=" + SystemClock.uptimeMillis());
+                            freshSnapshotToken = requestToken;
+                            replaceLastSnapshot(bitmap, true);
+                        } else {
+                            Log.i("PqSnap", "pixelcopy blank token=" + requestToken + " t=" + SystemClock.uptimeMillis());
+                            bitmap.recycle();
+                        }
                     } else {
-                        bitmap.recycle();
+                        Log.i("PqSnap", "pixelcopy fail result=" + result + " token=" + requestToken + " t=" + SystemClock.uptimeMillis());
+                        full.recycle();
                     }
                 }, mainHandler);
             } else {
                 Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(bitmap);
-                decor.draw(canvas);
-                if (hasVisibleContent(bitmap)) replaceLastSnapshot(bitmap);
-                else bitmap.recycle();
+                canvas.translate(-loc[0], -loc[1]);
+                content.draw(canvas);
+                captureInFlight = false;
+                if (requestToken == snapshotRequestToken && hasVisibleContent(bitmap)) {
+                    freshSnapshotToken = requestToken;
+                    replaceLastSnapshot(bitmap, true);
+                } else {
+                    bitmap.recycle();
+                }
             }
         } catch (Exception ignored) {
+            captureInFlight = false;
         }
     }
 
-    private void replaceLastSnapshot(Bitmap next) {
+    /** 从全窗口截图里裁出内容区（去掉状态栏/导航栏与窗口偏移），边界自动夹取；失败时原样返回。 */
+    private Bitmap cropContentFromWindow(Bitmap full, int left, int top, int width, int height) {
+        try {
+            int x = Math.max(0, Math.min(left, full.getWidth() - 1));
+            int y = Math.max(0, Math.min(top, full.getHeight() - 1));
+            int w = Math.min(width, full.getWidth() - x);
+            int h = Math.min(height, full.getHeight() - y);
+            if (w <= 0 || h <= 0) return full;
+            if (x == 0 && y == 0 && w == full.getWidth() && h == full.getHeight()) return full;
+            return Bitmap.createBitmap(full, x, y, w, h);
+        } catch (Exception ignored) {
+            return full;
+        }
+    }
+
+    /**
+     * 替换后台快照。若新截图回得较晚而回前台遮罩还在等待揭开，直接刷新遮罩上的图片，
+     * 避免上一轮留下的旧页面快照（例如封面页）盖在当前页面（例如歌词页）上。
+     */
+    private void replaceLastSnapshot(Bitmap next, boolean refreshVisibleCover) {
         Bitmap old = sLastSnapshot;
         sLastSnapshot = next;
-        if (old != null && old != next && !old.isRecycled()) {
+        boolean refreshed = false;
+        if (refreshVisibleCover && snapshotShown && resumeCover != null
+                && resumeCover.getVisibility() == View.VISIBLE) {
+            try {
+                resumeCover.animate().cancel();
+                resumeCover.setImageBitmap(next);
+                resumeCover.setAlpha(1f);
+                resumeCover.bringToFront();
+                refreshed = true;
+            } catch (Exception ignored) {
+            }
+        }
+        if (old == null || old == next || old.isRecycled()) return;
+        Drawable showing = resumeCover != null ? resumeCover.getDrawable() : null;
+        boolean heldByCover = showing instanceof BitmapDrawable && ((BitmapDrawable) showing).getBitmap() == old;
+        if (!heldByCover) {
+            old.recycle();
+            return;
+        }
+        // 旧快照仍挂在 resumeCover 上时绝不能直接 recycle，否则下一帧绘制会抛
+        // “Canvas: trying to use a recycled bitmap”直接崩溃；隐藏状态下先摘掉引用再回收。
+        if (resumeCover.getVisibility() != View.VISIBLE) {
+            resumeCover.setImageDrawable(null);
             old.recycle();
         }
+        // 可见且未刷新时保持原状，由后续 showSnapshotCover 替换 drawable 后再交给 GC/淡出结束回收
     }
 
     /** 纯色/透明画面不作为遮罩，避免把一张黑图盖在新内容上。 */
@@ -301,40 +418,50 @@ public class MainActivity extends BridgeActivity {
         if (!snapshotShown || resumeCover == null) return;
         final int token = ++snapshotToken;
         final WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        final boolean[] fired = new boolean[]{false};
         final Runnable reveal = () -> {
-            if (token != snapshotToken) return;
+            if (token != snapshotToken || fired[0]) return;
+            fired[0] = true;
             fadeOutCover();
         };
         if (webView == null) {
-            mainHandler.postDelayed(reveal, 300);
+            mainHandler.postDelayed(reveal, 200);
             return;
         }
         try {
             final ViewTreeObserver vto = webView.getViewTreeObserver();
             final ViewTreeObserver.OnDrawListener[] holder = new ViewTreeObserver.OnDrawListener[1];
             holder[0] = () -> {
-                try {
-                    if (vto.isAlive()) vto.removeOnDrawListener(holder[0]);
-                    else if (webView.getViewTreeObserver().isAlive()) {
-                        webView.getViewTreeObserver().removeOnDrawListener(holder[0]);
+                if (fired[0] || token != snapshotToken) return;
+                fired[0] = true;
+                // 不能在 onDraw 分发过程中同步 removeOnDrawListener（可能抛 IllegalStateException），
+                // 移到 WebView.post 里移除，并保证整轮只触发一次淡出。
+                webView.post(() -> {
+                    if (token != snapshotToken) return;
+                    try {
+                        if (webView.getViewTreeObserver().isAlive()) {
+                            webView.getViewTreeObserver().removeOnDrawListener(holder[0]);
+                        }
+                    } catch (Exception ignored) {
                     }
-                } catch (Exception ignored) {
-                }
-                webView.post(() -> mainHandler.postDelayed(reveal, 130));
+                    mainHandler.postDelayed(() -> {
+                        if (token == snapshotToken) fadeOutCover();
+                    }, 110);
+                });
             };
             vto.addOnDrawListener(holder[0]);
+            // 兜底：若设备较慢迟迟没有 onDraw 回调，最多 760ms 后也淡出，避免遮罩长时间停留
             mainHandler.postDelayed(() -> {
-                if (token != snapshotToken) return;
+                if (token != snapshotToken || fired[0]) return;
+                fired[0] = true;
                 try {
-                    if (webView.getViewTreeObserver().isAlive()) {
-                        webView.getViewTreeObserver().removeOnDrawListener(holder[0]);
-                    }
+                    if (vto.isAlive()) vto.removeOnDrawListener(holder[0]);
                 } catch (Exception ignored) {
                 }
-                reveal.run();
+                fadeOutCover();
             }, 760);
         } catch (Exception ignored) {
-            mainHandler.postDelayed(reveal, 300);
+            mainHandler.postDelayed(reveal, 200);
         }
         try {
             webView.postInvalidateOnAnimation();
@@ -349,19 +476,48 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             snapshotShown = false;
+            Log.i("PqSnap", "fadeOutCover t=" + SystemClock.uptimeMillis());
+            final Drawable fadingDrawable = resumeCover.getDrawable();
+            resumeCover.animate().cancel();
             resumeCover.animate()
                     .alpha(0f)
-                    .setDuration(170)
+                    .setDuration(140)
                     .setInterpolator(new DecelerateInterpolator())
                     .withEndAction(() -> {
                         if (resumeCover != null) {
                             resumeCover.setVisibility(View.GONE);
                             resumeCover.setAlpha(1f);
+                            // 淡出后立即解除 drawable 对快照位图的引用，后续替换/回收 sLastSnapshot 才安全
+                            if (resumeCover.getDrawable() == fadingDrawable) {
+                                resumeCover.setImageDrawable(null);
+                            }
                         }
                     })
                     .start();
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * JS 在回前台并完成双 rAF 首帧提交后调用（见 App.tsx DesktopLyricRuntime）。
+     * 此时快照继续保持完全不透明，等到 WebView 真正 onDraw 出这一帧后再淡出，
+     * 避免 WebView 恢复期间把未绘制完的半透明/旧图层露出来形成闪屏。
+     */
+    public void onForegroundContentReady() {
+        Log.i("PqSnap", "contentReady awaiting=" + awaitingForegroundReady + " shown=" + snapshotShown + " t=" + SystemClock.uptimeMillis());
+        if (!awaitingForegroundReady) return;
+        awaitingForegroundReady = false;
+        foregroundReadyToken++;
+        if (snapshotShown) revealAfterFirstDraw();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        try {
+            if (!isFinishing() && !isChangingConfigurations()) captureSnapshot();
+        } catch (Exception ignored) {
+        }
+        super.onUserLeaveHint();
     }
 
     /**
@@ -379,8 +535,20 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** 向页面派发原生前后台事件：WebView 保活会让 document.visibilityState 失真，页面以该事件为准。 */
+    private void dispatchLifecycleToJs(String eventName) {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('" + eventName + "'));", null);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public void onPause() {
+        Log.i("PqSnap", "onPause inFlight=" + captureInFlight + " token=" + snapshotRequestToken + " t=" + SystemClock.uptimeMillis());
         try {
             if (!isFinishing() && !isChangingConfigurations()) {
                 captureSnapshot();
@@ -389,22 +557,46 @@ public class MainActivity extends BridgeActivity {
         }
         super.onPause();
         // 正在退出应用时不要再把 WebView 拉回运行态，否则 HTML5 音频会在后台继续播放并自动切到下一首
-        if (!isFinishing() && !isChangingConfigurations()) keepWebViewAlive();
+        if (!isFinishing() && !isChangingConfigurations()) {
+            keepWebViewAlive();
+        }
+        dispatchLifecycleToJs("pulque:native-background");
     }
 
     @Override
     public void onResume() {
         super.onResume();
         keepWebViewAlive();
+        // 注意：不要在这里取消 onPause 发起的 PixelCopy。若截图稍晚才返回，replaceLastSnapshot
+        // 会用它刷新正在等待揭开的遮罩，反而能纠正旧页面快照；只有再次发起新截图时旧请求才作废。
         // 只有真正切到后台再回来（经过 onStop）才用快照盖住；下拉通知栏/系统弹窗导致的 onPause 不显示快照，避免无谓遮挡
         boolean fromBackground = appWentBackground;
         appWentBackground = false;
         boolean coverVisible = resumeCover != null && resumeCover.getVisibility() == View.VISIBLE;
-        if ((fromBackground || coverVisible) && sLastSnapshot != null && !isFinishing()) {
+        boolean haveFreshSnapshot = freshSnapshotToken == snapshotRequestToken && !captureInFlight;
+        Log.i("PqSnap", "onResume fromBg=" + fromBackground + " cover=" + coverVisible + " fresh=" + haveFreshSnapshot + " inFlight=" + captureInFlight + " t=" + SystemClock.uptimeMillis());
+        if ((coverVisible || fromBackground) && !isFinishing()) {
             boolean shown = coverVisible;
-            if (!shown) shown = showSnapshotCover();
-            if (shown) revealAfterFirstDraw();
+            if (!shown) {
+                if (haveFreshSnapshot && sLastSnapshot != null && !sLastSnapshot.isRecycled()) {
+                    shown = showSnapshotCover();
+                }
+                if (!shown) shown = showNeutralCover();
+            }
+            if (shown) {
+                awaitingForegroundReady = true;
+                final int waitToken = ++foregroundReadyToken;
+                // 正常由 JS 首帧提交后调用 onForegroundContentReady() 立即揭开；
+                // 兜底 2600ms 后才按首个 onDraw 淡出，绝不提前露出未完成重绘的 WebView。
+                mainHandler.postDelayed(() -> {
+                    if (waitToken == foregroundReadyToken && awaitingForegroundReady) {
+                        awaitingForegroundReady = false;
+                        revealAfterFirstDraw();
+                    }
+                }, 2600);
+            }
         }
+        dispatchLifecycleToJs("pulque:native-foreground");
     }
 
     @Override
@@ -416,7 +608,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        Log.i("PqSnap", "onStop t=" + SystemClock.uptimeMillis());
         appWentBackground = true;
+        foregroundReadyToken++;
+        awaitingForegroundReady = false;
         PlaybackService.setAppInForeground(false);
         super.onStop();
         // Capacitor 的 super.onStop() 会暂停 WebView 渲染/计时器，这里在之后重新保活，配合快照遮罩消除回前台空白；
@@ -444,6 +639,7 @@ public class MainActivity extends BridgeActivity {
             resumeCover.animate().cancel();
             resumeCover.setImageDrawable(null);
         }
+        cancelPendingCapture();
         super.onDestroy();
     }
 
