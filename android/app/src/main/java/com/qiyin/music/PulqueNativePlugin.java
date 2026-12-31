@@ -44,6 +44,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -772,6 +776,81 @@ public class PulqueNativePlugin extends Plugin {
         }
     }
 
+    private static final String COMMON_TEXT_CHARS =
+            "的一是不了人我在有他这为之大来以个中上们到说国和地也子时道出而要于就下得可你年生自会那后能对着事其里所去行过家十用发天如然作方成者多日都三小军二无同么经法当起与好看学进种将还分此心前面又定见只主没公从" +
+            "周杰伦林俊杰陈奕迅邓紫棋蔡依林孙燕姿王力宏薛之谦李荣浩毛不易华晨宇张杰五月天苏打绿田馥甄张惠妹梁静茹刘若英莫文蔚张学友郭富城黎明刘德华王菲那英刀郎许嵩汪苏泷徐良毛阿敏韩红孙楠" +
+            "爱音乐歌曲专辑歌手作词作曲编曲演奏钢琴吉他纯器乐伴唱电影电视原声主题曲插曲片尾曲演唱合唱组合乐队乐团男声女声群星未知合集精选经典流行摇滚民谣电子说唱古风爵士蓝调灵魂轻快舒缓治愈" +
+            "锁那鎌田铃木美乡秋叶原千本樱初音未来洛天依花泽香菜茅野爱衣早见沙织水濑祈内田真礼雨宫天高桥李依种田梨沙东山奈央悠木碧竹达彩奈佐仓绫音日高里菜小仓唯上坂堇南条爱乃新田惠海堀绘梨子" +
+            "我爱你中国北京上海广州深圳杭州成都武汉南京西安重庆天津苏州长沙郑州东莞青岛沈阳宁波昆明福州无锡厦门南昌贵阳南宁海口兰州太原石家庄长春哈尔滨乌鲁木齐呼和浩特银川西宁拉萨" +
+            "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
+
+    private static double naturalTextScore(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int total = 0;
+        int good = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+                    total++;
+                    good++;
+                }
+                continue;
+            }
+            total++;
+            if (c >= 0x3040 && c <= 0x30ff) {
+                good++;
+            } else if (COMMON_TEXT_CHARS.indexOf(c) >= 0) {
+                good++;
+            }
+        }
+        return total == 0 ? 0 : (double) good / total;
+    }
+
+    private static boolean hasNaturalScript(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 0x3040 && c <= 0x30ff) return true;
+            if (c >= 0x4e00 && c <= 0x9fff && COMMON_TEXT_CHARS.indexOf(c) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static String tryRepairGbkOnce(String text) {
+        if (text == null || text.isEmpty()) return null;
+        try {
+            Charset gbk = Charset.forName("GBK");
+            byte[] bytes = text.getBytes(gbk);
+            CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            String candidate = decoder.decode(ByteBuffer.wrap(bytes)).toString();
+            if (candidate.isEmpty() || candidate.equals(text) || candidate.length() >= text.length()) return null;
+            if (!hasNaturalScript(candidate)) return null;
+            if (naturalTextScore(candidate) < naturalTextScore(text) + 0.22) return null;
+            return candidate;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 修复 UTF-8 被当成 GBK/GB18030 解码造成的歌手/歌名/专辑乱码。 */
+    private static String repairGarbledText(String text) {
+        if (text == null) return null;
+        String current = text;
+        for (int round = 0; round < 2; round++) {
+            String fixed = tryRepairGbkOnce(current);
+            if (fixed == null) break;
+            current = fixed;
+        }
+        return current;
+    }
+
+    private static boolean looksGarbled(String text) {
+        if (text == null || text.isEmpty()) return false;
+        return !repairGarbledText(text).equals(text);
+    }
+
     @PluginMethod
     public void scanAudio(PluginCall call) {
         JSArray items = new JSArray();
@@ -833,34 +912,42 @@ public class PulqueNativePlugin extends Plugin {
                         }
                         if (!inSelectedFolder) continue;
                     }
-                    boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>");
-                    if (album == null || album.equals("<unknown>")) album = "未知专辑";
+                    boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>") || artist.equals("未知歌手");
+                    if (album == null || album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
                     String cleanTitle = title == null ? "" : title.trim();
                     String lowerTitle = cleanTitle.toLowerCase();
                     for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
                         if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
                     }
                     boolean hasSeparator = cleanTitle.contains(" - ") || cleanTitle.contains(" – ") || cleanTitle.contains(" — ");
-                    if (unknownArtist || hasSeparator || cleanTitle.isEmpty()) {
+                    boolean downloadedAppFile = path.contains("/Music/PQ音乐/") || path.contains("\\Music\\PQ音乐\\");
+                    boolean suspiciousMeta = looksGarbled(cleanTitle) || looksGarbled(artist) || looksGarbled(album);
+                    // 内嵌标签优先：MediaStore 对部分 ID3/GBK 文件会缓存乱码，尤其是本应用下载后重新写入标签的文件。
+                    if (unknownArtist || hasSeparator || cleanTitle.isEmpty() || downloadedAppFile || suspiciousMeta) {
                         MediaMetadataRetriever tagReader = new MediaMetadataRetriever();
                         try {
                             tagReader.setDataSource(path);
                             String metaTitle = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
                             String metaArtist = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                            String metaAlbum = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
                             if (metaArtist != null) {
-                                String a = metaArtist.trim();
+                                String a = repairGarbledText(metaArtist.trim());
                                 if (!a.isEmpty() && !a.equalsIgnoreCase("<unknown>") && !a.equals("未知歌手")) {
                                     artist = a;
                                     unknownArtist = false;
                                 }
                             }
                             if (metaTitle != null) {
-                                String t = metaTitle.trim();
+                                String t = repairGarbledText(metaTitle.trim());
                                 String tl = t.toLowerCase();
                                 for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
                                     if (tl.endsWith(ext)) { t = t.substring(0, t.length() - ext.length()); break; }
                                 }
                                 if (!t.isEmpty() && !t.equalsIgnoreCase("<unknown>")) cleanTitle = t;
+                            }
+                            if (metaAlbum != null) {
+                                String al = repairGarbledText(metaAlbum.trim());
+                                if (!al.isEmpty() && !al.equalsIgnoreCase("<unknown>") && !al.equals("未知专辑")) album = al;
                             }
                         } catch (Exception ignored) {
                         } finally {
@@ -870,6 +957,11 @@ public class PulqueNativePlugin extends Plugin {
                             }
                         }
                     }
+                    // 即使内嵌标签也异常，仍对 MediaStore 返回的字段做一次乱码还原兜底
+                    cleanTitle = repairGarbledText(cleanTitle).trim();
+                    if (artist != null) artist = repairGarbledText(artist.trim());
+                    album = repairGarbledText(album).trim();
+                    if (album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
                     String[] titleParts = null;
                     for (String sep : new String[]{" - ", " – ", " — "}) {
                         int sepIndex = cleanTitle.indexOf(sep);
@@ -970,6 +1062,179 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("读取文件失败：" + e.getMessage());
+        }
+    }
+
+    private static int readLe32(byte[] b, int off) {
+        return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8) | ((b[off + 2] & 0xff) << 16) | ((b[off + 3] & 0xff) << 24);
+    }
+
+    private static String decodeId3Uslt(byte[] d, int start, int end) {
+        try {
+            if (end - start < 5) return "";
+            int enc = d[start] & 0xff;
+            int p = start + 4; // 跳过 encoding(1) + language(3)
+            if (enc == 1 || enc == 2) {
+                while (p + 1 < end) {
+                    if (d[p] == 0 && d[p + 1] == 0) {
+                        p += 2;
+                        break;
+                    }
+                    p += 2;
+                }
+            } else {
+                while (p < end && d[p] != 0) p++;
+                if (p < end) p++;
+            }
+            if (p >= end) return "";
+            byte[] text = new byte[end - p];
+            System.arraycopy(d, p, text, 0, text.length);
+            if (enc == 3) return new String(text, StandardCharsets.UTF_8).trim();
+            if (enc == 2) return new String(text, StandardCharsets.UTF_16BE).trim();
+            if (enc == 1) {
+                java.nio.charset.Charset cs = StandardCharsets.UTF_16LE;
+                int offset = 0;
+                if (text.length >= 2 && (text[0] & 0xff) == 0xFE && (text[1] & 0xff) == 0xFF) {
+                    cs = StandardCharsets.UTF_16BE;
+                    offset = 2;
+                } else if (text.length >= 2 && (text[0] & 0xff) == 0xFF && (text[1] & 0xff) == 0xFE) {
+                    offset = 2;
+                }
+                String val = new String(text, offset, text.length - offset, cs).trim();
+                // 少数旧文件标签声明 UTF-16 实际是 GBK，做一次兜底修复
+                return looksGarbled(val) ? repairGarbledText(val) : val;
+            }
+            return new String(text, StandardCharsets.ISO_8859_1).trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String extractId3Lyric(byte[] data) {
+        try {
+            if (data.length < 16 || data[0] != 'I' || data[1] != 'D' || data[2] != '3') return "";
+            int ver = data[3] & 0xff;
+            int flags = data[5] & 0xff;
+            int tagSize = ((data[6] & 0x7f) << 21) | ((data[7] & 0x7f) << 14) | ((data[8] & 0x7f) << 7) | (data[9] & 0x7f);
+            int limit = Math.min(data.length, 10 + tagSize);
+            int pos = 10;
+            if ((flags & 0x40) != 0 && ver >= 3) {
+                int extSize = ver == 4
+                        ? (((data[pos] & 0x7f) << 21) | ((data[pos + 1] & 0x7f) << 14) | ((data[pos + 2] & 0x7f) << 7) | (data[pos + 3] & 0x7f))
+                        : (((data[pos] & 0xff) << 24) | ((data[pos + 1] & 0xff) << 16) | ((data[pos + 2] & 0xff) << 8) | (data[pos + 3] & 0xff));
+                pos += extSize;
+            }
+            String best = "";
+            while (pos + (ver == 2 ? 6 : 10) <= limit) {
+                String id;
+                int size;
+                int headerLen;
+                if (ver == 2) {
+                    id = new String(data, pos, 3, StandardCharsets.ISO_8859_1);
+                    size = ((data[pos + 3] & 0xff) << 16) | ((data[pos + 4] & 0xff) << 8) | (data[pos + 5] & 0xff);
+                    headerLen = 6;
+                } else {
+                    id = new String(data, pos, 4, StandardCharsets.ISO_8859_1);
+                    if (ver == 4) {
+                        size = ((data[pos + 4] & 0x7f) << 21) | ((data[pos + 5] & 0x7f) << 14) | ((data[pos + 6] & 0x7f) << 7) | (data[pos + 7] & 0x7f);
+                    } else {
+                        size = ((data[pos + 4] & 0xff) << 24) | ((data[pos + 5] & 0xff) << 16) | ((data[pos + 6] & 0xff) << 8) | (data[pos + 7] & 0xff);
+                    }
+                    headerLen = 10;
+                }
+                if (size <= 0 || pos + headerLen + size > limit) break;
+                boolean isUslt = (ver == 2 && "ULT".equals(id)) || (ver != 2 && ("USLT".equals(id) || "ULUS".equals(id)));
+                if (isUslt) {
+                    String text = decodeId3Uslt(data, pos + headerLen, pos + headerLen + size);
+                    if (text.length() > best.length()) best = text;
+                }
+                pos += headerLen + size;
+            }
+            return best;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String extractFlacLyric(byte[] data) {
+        try {
+            if (data.length < 8 || data[0] != 'f' || data[1] != 'L' || data[2] != 'a' || data[3] != 'C') return "";
+            int pos = 4;
+            while (pos + 4 <= data.length) {
+                int type = data[pos] & 0x7f;
+                boolean last = (data[pos] & 0x80) != 0;
+                int size = ((data[pos + 1] & 0xff) << 16) | ((data[pos + 2] & 0xff) << 8) | (data[pos + 3] & 0xff);
+                int start = pos + 4;
+                int end = start + size;
+                if (end > data.length) break;
+                if (type == 4) {
+                    int p = start;
+                    if (p + 4 > end) return "";
+                    int vendorLen = readLe32(data, p);
+                    p += 4 + vendorLen;
+                    if (p + 4 > end) return "";
+                    int count = readLe32(data, p);
+                    p += 4;
+                    String best = "";
+                    for (int i = 0; i < count && p + 4 <= end; i++) {
+                        int len = readLe32(data, p);
+                        p += 4;
+                        if (len < 0 || p + len > end) break;
+                        String comment = new String(data, p, len, StandardCharsets.UTF_8);
+                        p += len;
+                        int eq = comment.indexOf('=');
+                        if (eq <= 0) continue;
+                        String key = comment.substring(0, eq).trim().toUpperCase();
+                        if (key.equals("LYRICS") || key.equals("UNSYNCEDLYRICS") || key.equals("LYRIC")) {
+                            String val = comment.substring(eq + 1).trim();
+                            if (val.length() > best.length()) best = val;
+                        }
+                    }
+                    return best;
+                }
+                pos = end;
+                if (last) break;
+            }
+            return "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** 读取本地音频文件内嵌歌词（ID3v2 USLT / FLAC VORBIS_COMMENT LYRICS）。 */
+    @PluginMethod
+    public void readEmbeddedLyric(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("lyric", "");
+        try {
+            String path = call.getString("path");
+            if (path == null || path.isEmpty()) {
+                call.resolve(ret);
+                return;
+            }
+            File file = new File(path);
+            if (!file.exists() || !file.isFile()) {
+                call.resolve(ret);
+                return;
+            }
+            long maxBytes = Math.min(file.length(), 8L * 1024 * 1024);
+            byte[] data = new byte[(int) maxBytes];
+            FileInputStream fis = new FileInputStream(file);
+            int read = 0;
+            while (read < data.length) {
+                int n = fis.read(data, read, data.length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            fis.close();
+            String lower = path.toLowerCase();
+            String lyric = "";
+            if (lower.endsWith(".mp3")) lyric = extractId3Lyric(data);
+            else if (lower.endsWith(".flac")) lyric = extractFlacLyric(data);
+            ret.put("lyric", lyric == null ? "" : lyric);
+            call.resolve(ret);
+        } catch (Exception ignored) {
+            call.resolve(ret);
         }
     }
 
@@ -1473,9 +1738,15 @@ public class PulqueNativePlugin extends Plugin {
                 return;
             }
             backup.delete();
+            // 通知媒体库重新读取刚写入的 ID3 标签，避免 MediaStore 继续缓存旧歌手/乱码
+            try {
+                MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{"audio/mpeg"}, null);
+            } catch (Exception ignored) {
+            }
             JSObject ret = new JSObject();
             ret.put("cover", hasCover);
             ret.put("lyric", hasLyric);
+            ret.put("tagged", true);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("写入标签失败：" + e.getMessage());
@@ -1554,6 +1825,8 @@ public class PulqueNativePlugin extends Plugin {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         b.write(0x01);
         b.write("eng".getBytes(StandardCharsets.ISO_8859_1));
+        b.write(0x00);
+        // ID3v2.3 UTF-16 文本的 descriptor 以两个 0x00 结束
         b.write(0x00);
         b.write(0x00);
         b.write(0xFF);

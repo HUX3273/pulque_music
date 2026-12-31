@@ -7,6 +7,7 @@ import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
+import { isLikelyMojibake } from '@shared/mojibake'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
@@ -163,7 +164,11 @@ export function MobileLocalPage() {
   useEffect(() => {
     if (autoScannedRef.current) return
     autoScannedRef.current = true
-    if (!lastScanAt && !scanningRef.current) runScanRef.current().catch(() => undefined)
+    const needsMetaRepair = localTracks.some(
+      (t) => isLikelyMojibake(t.name) || isLikelyMojibake(t.album) || (t.artist || []).some((a) => isLikelyMojibake(a))
+    )
+    if ((!lastScanAt || needsMetaRepair) && !scanningRef.current) runScanRef.current().catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastScanAt])
 
   const playCounts = useMemo(() => {

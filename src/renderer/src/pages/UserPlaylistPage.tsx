@@ -20,6 +20,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatDate } from '@/lib/utils'
+import { recordRecentPlaylist } from '@/lib/recentPlaylists'
 import { isMobileApp } from '@/lib/platform'
 import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed, onlineRefFromTrack, isFavoriteTrack } from '@/lib/localSync'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
@@ -51,6 +52,17 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
 
   const mobile = isMobileApp()
+  useEffect(() => {
+    if (!mobile || !playlist) return
+    recordRecentPlaylist({
+      kind: 'user',
+      id: playlist.id,
+      title: playlist.name,
+      cover: playlist.cover || playlist.tracks.find((t) => t.pic)?.pic || null,
+      subtitle: `${playlist.tracks.length} 首歌曲`
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobile, playlist?.id, playlist?.name, playlist?.cover, playlist?.tracks.length])
   const [filter, setFilter] = useState('')
   const [editOpen, setEditOpen] = useState(false)
   const [editName, setEditName] = useState('')

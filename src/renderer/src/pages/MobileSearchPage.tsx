@@ -30,6 +30,7 @@ import { usePlayerStore } from '@/store/player'
 import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
 import { cn, formatCount, formatDuration, formatTime, safeError, sourceLabel } from '@/lib/utils'
+import { recordSearchResultClick } from '@/lib/searchPersonalization'
 import { openTrackMenu } from '@/lib/menus'
 import { Cover } from '@/components/Cover'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
@@ -386,7 +387,10 @@ export function MobileSearchPage() {
       x: rect.right - 4,
       y: rect.bottom + 4,
       list: results,
-      onPlay: () => playTrack(track, results).catch(() => undefined)
+      onPlay: () => {
+        recordSearchResultClick(track)
+        playTrack(track, results).catch(() => undefined)
+      }
     })
   }
 
@@ -420,7 +424,10 @@ export function MobileSearchPage() {
       <div
         key={`${track.source}:${track.id}`}
         className="qq-sr-song"
-        onClick={() => playTrack(track, results).catch(() => undefined)}
+        onClick={() => {
+          recordSearchResultClick(track)
+          playTrack(track, results).catch(() => undefined)
+        }}
       >
         {typeof index === 'number' && <span className="qq-sr-song-idx">{index + 1}</span>}
         <div className="qq-sr-song-cover">

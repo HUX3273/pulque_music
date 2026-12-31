@@ -5,38 +5,144 @@ import { App } from '@capacitor/app'
 import { Share } from '@capacitor/share'
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem'
 import type { BackupData } from '@shared/types'
-import { mobileApi } from './api'
 import { mobileSync } from './sync'
-import { mobileDownloads } from './downloads'
 import { mobileLocal } from './local'
 import { PulqueNative } from './native'
 
 const noop = () => () => undefined
 
-async function readStore(ns: string): Promise<any> {
-  try {
-    const { value } = await Preferences.get({ key: `qiyin_${ns}` })
-    const parsed = value ? JSON.parse(value) : null
-    if (ns === 'settings') {
-      const merged = { downloadDir: 'Music/PQ音乐', ...(parsed || {}) }
-      mobileApi.setEnabledSources(merged.enabledSources)
-      mobileApi.setMusicFreeUrl(merged.musicFreeUrl)
-      return merged
+// mobileApi（搜索/音源/歌词/MusicFree）体积较大，延迟到首屏壳渲染后再加载，缩短冷启动解析时间。
+// 首屏业务首次调用 api 方法时自动触发动态 import，调用方仍拿到同样的 Promise。
+type MobileApiModule = (typeof import('./api'))['mobileApi']
+let mobileApiPromise: Promise<MobileApiModule> | null = null
+let pendingApiSettings: any = null
+
+function applySettingsToModule(api: MobileApiModule, value: any): void {
+  if (!api || !value || typeof value !== 'object') return
+  if (value.apiBase) api.setApiBase(value.apiBase)
+  if (value.enabledSources !== undefined) api.setEnabledSources(value.enabledSources)
+  if (value.musicFreeUrl !== undefined) api.setMusicFreeUrl(value.musicFreeUrl)
+}
+
+function loadMobileApi(): Promise<MobileApiModule> {
+  if (!mobileApiPromise) {
+    mobileApiPromise = import('./api')
+      .then((m) => {
+        const api = m.mobileApi
+        if (pendingApiSettings) {
+          applySettingsToModule(api, pendingApiSettings)
+          pendingApiSettings = null
+        }
+        return api
+      })
+      .catch((err) => {
+        mobileApiPromise = null
+        throw err
+      })
+  }
+  return mobileApiPromise
+}
+
+function callApi(method: string, ...args: any[]): Promise<any> {
+  return loadMobileApi().then((api) => (api as any)[method](...args))
+}
+
+type MobileDownloadsModule = (typeof import('./downloads'))['mobileDownloads']
+let downloadsPromise: Promise<MobileDownloadsModule> | null = null
+
+function loadMobileDownloads(): Promise<MobileDownloadsModule> {
+  if (!downloadsPromise) {
+    downloadsPromise = import('./downloads')
+      .then((m) => m.mobileDownloads)
+      .catch((err) => {
+        downloadsPromise = null
+        throw err
+      })
+  }
+  return downloadsPromise
+}
+
+function callDownloads(method: string, ...args: any[]): Promise<any> {
+  return loadMobileDownloads().then((m) => (m as any)[method](...args))
+}
+
+function subscribeDownloads(method: 'onChanged' | 'onCompleted', cb: any): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  loadMobileDownloads()
+    .then((m) => {
+      if (disposed) return
+      off = (m as any)[method](cb)
+    })
+    .catch(() => undefined)
+  return () => {
+    disposed = true
+    try {
+      off?.()
+    } catch {
+      // ignore
     }
-    return parsed
+    off = null
+  }
+}
+
+function applySettingsToApi(value: any): void {
+  if (!value || typeof value !== 'object') return
+  const snapshot = {
+    apiBase: (value as any).apiBase,
+    enabledSources: (value as any).enabledSources,
+    musicFreeUrl: (value as any).musicFreeUrl
+  }
+  if (mobileApiPromise) {
+    mobileApiPromise.then((api) => applySettingsToModule(api, snapshot)).catch(() => undefined)
+  } else {
+    pendingApiSettings = snapshot
+  }
+}
+
+function readMirror(ns: string): any {
+  try {
+    const raw = localStorage.getItem(`qiyin_cache_${ns}`)
+    return raw ? JSON.parse(raw) : null
   } catch {
     return null
   }
 }
 
-async function writeStore(ns: string, value: unknown): Promise<boolean> {
-  await Preferences.set({ key: `qiyin_${ns}`, value: JSON.stringify(value) })
-  if (ns === 'settings' && value && typeof value === 'object') {
-    const base = (value as any).apiBase
-    if (base) mobileApi.setApiBase(base)
-    mobileApi.setEnabledSources((value as any).enabledSources)
-    mobileApi.setMusicFreeUrl((value as any).musicFreeUrl)
+function writeMirror(ns: string, value: unknown): void {
+  try {
+    localStorage.setItem(`qiyin_cache_${ns}`, JSON.stringify(value))
+  } catch {
+    // localStorage 配额不足时退回 Capacitor Preferences
   }
+}
+
+function normalizeSettings(raw: any): any {
+  const merged = { downloadDir: 'Music/PQ音乐', ...(raw || {}) }
+  applySettingsToApi(merged)
+  return merged
+}
+
+async function readStore(ns: string): Promise<any> {
+  // 安卓端启动秒开：优先读 localStorage 同步镜像，避免 Capacitor 桥每次冷启动都异步取 Preferences
+  const cached = readMirror(ns)
+  if (cached !== null) {
+    return ns === 'settings' ? normalizeSettings(cached) : cached
+  }
+  try {
+    const { value } = await Preferences.get({ key: `qiyin_${ns}` })
+    const parsed = value ? JSON.parse(value) : null
+    if (parsed !== null) writeMirror(ns, parsed)
+    return ns === 'settings' ? normalizeSettings(parsed) : parsed
+  } catch {
+    return ns === 'settings' ? normalizeSettings(null) : null
+  }
+}
+
+async function writeStore(ns: string, value: unknown): Promise<boolean> {
+  writeMirror(ns, value)
+  if (ns === 'settings') applySettingsToApi(value)
+  await Preferences.set({ key: `qiyin_${ns}`, value: JSON.stringify(value) })
   return true
 }
 
@@ -197,60 +303,64 @@ export function installMobileShim(): void {
       }
     },
     api: {
-      hydrateCache: () => mobileApi.hydrateCache(),
-      search: (keyword: string, source: any, page: number, limit: number) => mobileApi.search(keyword, source, page, limit),
-      searchFast: (keyword: string, limit: number) => mobileApi.searchFast(keyword, limit),
-      searchPlaylists: (keyword: string, page: number, limit: number) => mobileApi.searchPlaylists(keyword, page, limit),
-      searchAlbums: (keyword: string, page: number, limit: number) => mobileApi.searchAlbums(keyword, page, limit),
-      searchArtists: (keyword: string, page: number, limit: number) => mobileApi.searchArtists(keyword, page, limit),
-      searchPrograms: (keyword: string, page: number, limit: number) => mobileApi.searchPrograms(keyword, page, limit),
-      searchVideos: (keyword: string, page: number, limit: number) => mobileApi.searchVideos(keyword, page, limit),
-      suggest: (keyword: string) => mobileApi.suggest(keyword),
-      home: (force = false) => mobileApi.home(force),
-      charts: () => mobileApi.charts(),
-      playlist: (id: string) => mobileApi.playlist(id),
-      externalPlaylist: (input: string) => mobileApi.externalPlaylist(input),
+      hydrateCache: () => callApi('hydrateCache'),
+      search: (keyword: string, source: any, page: number, limit: number) =>
+        callApi('search', keyword, source, page, limit),
+      searchFast: (keyword: string, limit: number) => callApi('searchFast', keyword, limit),
+      searchPlaylists: (keyword: string, page: number, limit: number) =>
+        callApi('searchPlaylists', keyword, page, limit),
+      searchAlbums: (keyword: string, page: number, limit: number) => callApi('searchAlbums', keyword, page, limit),
+      searchArtists: (keyword: string, page: number, limit: number) =>
+        callApi('searchArtists', keyword, page, limit),
+      searchPrograms: (keyword: string, page: number, limit: number) =>
+        callApi('searchPrograms', keyword, page, limit),
+      searchVideos: (keyword: string, page: number, limit: number) => callApi('searchVideos', keyword, page, limit),
+      suggest: (keyword: string) => callApi('suggest', keyword),
+      home: (force = false) => callApi('home', force),
+      charts: () => callApi('charts'),
+      playlist: (id: string) => callApi('playlist', id),
+      externalPlaylist: (input: string) => callApi('externalPlaylist', input),
       playlistSquare: (cat: string, order: string, limit: number, offset: number) =>
-        mobileApi.playlistSquare(cat, order, limit, offset),
-      artist: (id: string) => mobileApi.artist(id),
-      album: (id: string) => mobileApi.album(id),
-      comments: (id: string, limit: number, offset: number) => mobileApi.comments(id, limit, offset),
-      lyric: (track: any) => mobileApi.lyric(track),
-      lyricReload: (track: any) => mobileApi.lyric(track, true),
-      lyricFast: (track: any) => mobileApi.lyricFast(track),
-      pic: (track: any, size: number) => mobileApi.pic(track, size),
-      bestCover: (track: any, size = 1000) => mobileApi.bestCover(track, size),
-      coverCandidates: (track: any, size = 1000) => mobileApi.coverCandidates(track, size),
-      playUrl: (track: any, br: number, forceRefresh = false) => mobileApi.playUrl(track, br, forceRefresh),
+        callApi('playlistSquare', cat, order, limit, offset),
+      artist: (id: string) => callApi('artist', id),
+      album: (id: string) => callApi('album', id),
+      comments: (id: string, limit: number, offset: number) => callApi('comments', id, limit, offset),
+      lyric: (track: any) => callApi('lyric', track),
+      lyricReload: (track: any) => callApi('lyric', track, true),
+      lyricFast: (track: any) => callApi('lyricFast', track),
+      pic: (track: any, size: number) => callApi('pic', track, size),
+      bestCover: (track: any, size = 1000) => callApi('bestCover', track, size),
+      coverCandidates: (track: any, size = 1000) => callApi('coverCandidates', track, size),
+      playUrl: (track: any, br: number, forceRefresh = false) => callApi('playUrl', track, br, forceRefresh),
       prefetch: (track: any, br: number) => {
-        mobileApi.prefetch(track, br).catch(() => undefined)
+        callApi('prefetch', track, br).catch(() => undefined)
         return Promise.resolve(true)
       },
-      test: () => mobileApi.test(),
+      test: () => callApi('test'),
       warmupMusicFree: () => {
-        mobileApi.warmupMusicFree()
+        callApi('warmupMusicFree').catch(() => undefined)
         return true
       },
-      musicFreeDiagnostics: () => mobileApi.musicFreeDiagnostics(),
-      fetchJson: (url: string, init?: any, timeoutMs?: number) => mobileApi.fetchJson(url, init, timeoutMs),
+      musicFreeDiagnostics: () => callApi('musicFreeDiagnostics'),
+      fetchJson: (url: string, init?: any, timeoutMs?: number) => callApi('fetchJson', url, init, timeoutMs),
       clearCache: () => {
-        mobileApi.clearCache()
+        callApi('clearCache').catch(() => undefined)
         return true
       }
     },
     downloads: {
-      list: () => mobileDownloads.list(),
-      add: (track: any, quality: any) => mobileDownloads.add(track, quality),
-      addMany: (tracks: any[], quality: any) => mobileDownloads.addMany(tracks, quality),
-      pause: (id: string) => mobileDownloads.pause(id),
-      resume: (id: string) => mobileDownloads.resume(id),
-      cancel: (id: string) => mobileDownloads.cancel(id),
-      remove: (id: string, deleteFile: boolean) => mobileDownloads.remove(id, deleteFile),
-      clearCompleted: () => mobileDownloads.clearCompleted(),
-      openFolder: (id: string) => mobileDownloads.openFolder(id),
-      openFile: (id: string) => mobileDownloads.openFile(id),
-      onChanged: (cb: any) => mobileDownloads.onChanged(cb),
-      onCompleted: (cb: any) => mobileDownloads.onCompleted(cb)
+      list: () => callDownloads('list'),
+      add: (track: any, quality: any) => callDownloads('add', track, quality),
+      addMany: (tracks: any[], quality: any) => callDownloads('addMany', tracks, quality),
+      pause: (id: string) => callDownloads('pause', id),
+      resume: (id: string) => callDownloads('resume', id),
+      cancel: (id: string) => callDownloads('cancel', id),
+      remove: (id: string, deleteFile: boolean) => callDownloads('remove', id, deleteFile),
+      clearCompleted: () => callDownloads('clearCompleted'),
+      openFolder: (id: string) => callDownloads('openFolder', id),
+      openFile: (id: string) => callDownloads('openFile', id),
+      onChanged: (cb: any) => subscribeDownloads('onChanged', cb),
+      onCompleted: (cb: any) => subscribeDownloads('onCompleted', cb)
     },
     local: {
       scan: (folders: string[], files: string[]) => mobileLocal.scan(folders, files),
@@ -274,6 +384,14 @@ export function installMobileShim(): void {
         }
       },
       getLyric: (filePath: string) => mobileLocal.getLyric(filePath),
+      readEmbeddedLyric: async (filePath: string) => {
+        try {
+          const res = await PulqueNative.readEmbeddedLyric({ path: filePath })
+          return res?.lyric || ''
+        } catch {
+          return ''
+        }
+      },
       classifyPaths: (paths: string[]) => mobileLocal.classifyPaths(paths),
       reveal: (filePath: string) => mobileLocal.reveal(filePath),
       deleteFiles: async (paths: string[]) => {
@@ -541,7 +659,7 @@ export function installMobileShim(): void {
 
   readStore('settings')
     .then((settings) => {
-      if (settings?.apiBase) mobileApi.setApiBase(settings.apiBase)
+      if (settings) applySettingsToApi(settings)
       if (settings?.theme) applyStatusBar(settings.theme).catch(() => undefined)
     })
     .catch(() => undefined)

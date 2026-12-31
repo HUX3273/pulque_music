@@ -13,11 +13,11 @@ import { getLyricWindow } from '@/lib/lrc'
 import { compareVersions, safeError } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
-import { TitleBar } from '@/components/TitleBar'
-import { Sidebar } from '@/components/Sidebar'
-import { PlayerBar } from '@/components/PlayerBar'
-import { NowPlayingPanel } from '@/components/NowPlayingPanel'
-import { FullPlayer } from '@/components/FullPlayer'
+const TitleBar = lazy(() => import('@/components/TitleBar').then((m) => ({ default: m.TitleBar })))
+const Sidebar = lazy(() => import('@/components/Sidebar').then((m) => ({ default: m.Sidebar })))
+const PlayerBar = lazy(() => import('@/components/PlayerBar').then((m) => ({ default: m.PlayerBar })))
+const NowPlayingPanel = lazy(() => import('@/components/NowPlayingPanel').then((m) => ({ default: m.NowPlayingPanel })))
+const FullPlayer = lazy(() => import('@/components/FullPlayer').then((m) => ({ default: m.FullPlayer })))
 import { ContextMenu } from '@/components/ContextMenu'
 import { DownloadQualityModal } from '@/components/DownloadQualityModal'
 import { AddToPlaylistModal } from '@/components/AddToPlaylistModal'
@@ -38,6 +38,7 @@ const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then(
 const MobileHistoryPage = lazy(() => import('@/pages/MobileHistoryPage').then((m) => ({ default: m.MobileHistoryPage })))
 const MobileSquarePage = lazy(() => import('@/pages/MobileSquarePage').then((m) => ({ default: m.MobileSquarePage })))
 const MobilePlaylistPage = lazy(() => import('@/pages/MobilePlaylistPage').then((m) => ({ default: m.MobilePlaylistPage })))
+const MobileArtistPage = lazy(() => import('@/pages/MobileArtistPage').then((m) => ({ default: m.MobileArtistPage })))
 const HomePage = lazy(() => import('@/pages/HomePage').then((m) => ({ default: m.HomePage })))
 const SearchPage = lazy(() => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })))
 const PlaylistPage = lazy(() => import('@/pages/PlaylistPage').then((m) => ({ default: m.PlaylistPage })))
@@ -53,10 +54,13 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ de
 const ArtistPage = lazy(() => import('@/pages/ArtistPage').then((m) => ({ default: m.ArtistPage })))
 const AlbumPage = lazy(() => import('@/pages/AlbumPage').then((m) => ({ default: m.AlbumPage })))
 import { MobileHomePage } from '@/pages/MobileHomePage'
-import { MobileSearchPage } from '@/pages/MobileSearchPage'
-import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
-import { MobileAiLabPage } from '@/pages/MobileAiLabPage'
+const MobileSearchPage = lazy(() => import('@/pages/MobileSearchPage').then((m) => ({ default: m.MobileSearchPage })))
+const MobileLibraryPage = lazy(() => import('@/pages/MobileLibraryPage').then((m) => ({ default: m.MobileLibraryPage })))
+const MobileAiLabPage = lazy(() => import('@/pages/MobileAiLabPage').then((m) => ({ default: m.MobileAiLabPage })))
 import { isFavoriteTrack } from '@/lib/localSync'
+import { installSearchPersonalization } from '@/lib/searchPersonalization'
+
+installSearchPersonalization()
 
 /**
  * 推送桌面歌词完整状态到原生悬浮窗。
@@ -206,9 +210,9 @@ export default function App() {
     let idleId: number | undefined
     let timerId: number | undefined
     if (typeof w.requestIdleCallback === 'function') {
-      idleId = w.requestIdleCallback(warm, { timeout: 1800 })
+      idleId = w.requestIdleCallback(warm, { timeout: 2600 })
     } else {
-      timerId = window.setTimeout(warm, 600)
+      timerId = window.setTimeout(warm, 1400)
     }
     return () => {
       cancelled = true
@@ -264,12 +268,20 @@ export default function App() {
   }, [page])
 
   useEffect(() => {
-    try {
-      const warmup = (window.pulque.api as any)?.warmupMusicFree
-      if (typeof warmup === 'function') warmup()
-    } catch {
-      // MusicFree warmup is best-effort
+    const run = () => {
+      try {
+        const warmup = (window.pulque.api as any)?.warmupMusicFree
+        if (typeof warmup === 'function') warmup()
+      } catch {
+        // MusicFree warmup is best-effort
+      }
     }
+    // 启动首屏阶段先让出主线程/网络，避免多个远程插件并发请求抢占首屏加载
+    if (isMobileApp()) {
+      const timer = window.setTimeout(run, 1800)
+      return () => window.clearTimeout(timer)
+    }
+    run()
   }, [])
 
   useEffect(() => {
@@ -743,6 +755,8 @@ export default function App() {
         return <MobileSquarePage />
       case 'playlist':
         return <MobilePlaylistPage key={`${page.kind}:${page.id}`} id={page.id} kind={page.kind} title={page.title} cover={page.cover} />
+      case 'artist':
+        return <MobileArtistPage key={page.id} id={page.id} />
       default:
         return renderPage()
     }
@@ -752,7 +766,7 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'playlist'].includes(page.name)
+    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'playlist', 'artist'].includes(page.name)
     const isShuage = page.name === 'home' && homeTab === '刷歌'
     const hideMini = page.name === 'settings' || isShuage
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
@@ -784,18 +798,19 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
-      <TitleBar />
-      <div className="app-body">
-        <Sidebar />
-        <main className="main-area" ref={mainRef}>
-          <div className="page-wrap"><Suspense fallback={null}>{renderPage()}</Suspense></div>
-        </main>
-        <NowPlayingPanel />
-      </div>
-      <PlayerBar />
-      <MobileNav />
-      <FullPlayer />
+    <Suspense fallback={<div className="app-shell" />}>
+      <div className="app-shell">
+        <TitleBar />
+        <div className="app-body">
+          <Sidebar />
+          <main className="main-area" ref={mainRef}>
+            <div className="page-wrap"><Suspense fallback={null}>{renderPage()}</Suspense></div>
+          </main>
+          <NowPlayingPanel />
+        </div>
+        <PlayerBar />
+        <MobileNav />
+        <FullPlayer />
       <ContextMenu />
       <DownloadQualityModal />
       <AddToPlaylistModal />
@@ -818,6 +833,7 @@ export default function App() {
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </Suspense>
   )
 }

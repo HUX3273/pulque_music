@@ -19,19 +19,34 @@ const WEAK_INSTRUMENTAL_PATTERNS: RegExp[] = [
 ]
 
 /** 根据歌曲元信息判断是否大概率是纯音乐（不依赖网络）。 */
-export function isInstrumentalTrack(track: Pick<Track, 'name' | 'album' | 'artist'> | null | undefined): boolean {
+export function isInstrumentalTrack(
+  track:
+    | (Pick<Track, 'name' | 'album' | 'artist'> & {
+        fileName?: string
+        online?: Track['online'] | { name?: string; album?: string; artist?: string[] | string } | null
+      })
+    | null
+    | undefined
+): boolean {
   if (!track) return false
   const name = String(track.name || '').trim()
   const album = String(track.album || '').trim()
   const artists = Array.isArray(track.artist) ? track.artist.join(' ') : String(track.artist || '')
-  const fullText = `${name} ${album} ${artists}`.trim()
+  const fileName = String(track.fileName || '')
+    .replace(/\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|ape|aiff|webm)$/i, '')
+    .replace(/[_]+/g, ' ')
+  const onlineInfo = (track.online || {}) as { name?: string; album?: string; artist?: string[] | string }
+  const onlineName = String(onlineInfo.name || '')
+  const onlineAlbum = String(onlineInfo.album || '')
+  const onlineArtist = Array.isArray(onlineInfo.artist) ? onlineInfo.artist.join(' ') : String(onlineInfo.artist || '')
+  const fullText = `${name} ${album} ${artists} ${fileName} ${onlineName} ${onlineAlbum} ${onlineArtist}`.trim()
   if (!fullText) return false
   if (STRONG_INSTRUMENTAL_PATTERNS.some((re) => re.test(fullText))) {
     // “伴奏”字样极高概率是纯音乐；其余强特征同样直接判定
     return true
   }
   // 仅出现乐器名时，排除明确带演唱/混音标记的普通歌曲，避免误判
-  if (/(live|现场|演唱会|翻唱|cover|dj|remix|mix)/i.test(`${name} ${album}`)) return false
+  if (/(live|现场|演唱会|翻唱|cover|dj|remix|mix)/i.test(`${name} ${album} ${fileName}`)) return false
   return WEAK_INSTRUMENTAL_PATTERNS.some((re) => re.test(fullText))
 }
 

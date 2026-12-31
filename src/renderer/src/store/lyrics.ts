@@ -242,7 +242,14 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {
-          const raw = await window.pulque.local.getLyric(track.filePath || '')
+          let raw = await window.pulque.local.getLyric(track.filePath || '')
+          if (!raw && typeof (window.pulque.local as any).readEmbeddedLyric === 'function') {
+            try {
+              raw = await (window.pulque.local as any).readEmbeddedLyric(track.filePath || '')
+            } catch {
+              raw = ''
+            }
+          }
           if (isInstrumentalLyric(raw)) return instrumentalParsed()
           let parsed = parseLyrics(raw)
           if (parsed.lines.length) return parsed

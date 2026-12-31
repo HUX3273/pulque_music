@@ -1,5 +1,6 @@
 import { Preferences } from '@capacitor/preferences'
 import type { DownloadQuality, DownloadTask, PlayUrlResult, Track } from '@shared/types'
+import { INSTRUMENTAL_LYRICS_TEXT, isInstrumentalTrack } from '@shared/instrumental'
 import { mobileApi } from './api'
 import { PulqueNative, type NativeDownloadInfo } from './native'
 
@@ -230,8 +231,7 @@ async function completeWithTags(task: MobileTask): Promise<void> {
     pumpQueue().catch(() => undefined)
   }
   if (!wantCover && !wantLyric) {
-    finish()
-    return
+    // 即使关闭封面/歌词内嵌，也仍写入歌名/歌手/专辑标签，避免本地音乐显示下载源里错误的元数据
   }
   if (!task.filePath || !/\.mp3$/i.test(task.filePath)) {
     task.tagError = '当前音频格式暂不支持写入标签'
@@ -260,20 +260,20 @@ async function completeWithTags(task: MobileTask): Promise<void> {
         { lyric: '', tlyric: '' }
       )
       lyric = res?.lyric || ''
+      if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
     }
-    if (coverUrl || lyric) {
-      const res: any = await PulqueNative.embedTags({
-        path: task.filePath,
-        title: track.name,
-        artist: (track.artist || []).join(' / '),
-        album: track.album || '',
-        coverUrl,
-        lyric
-      })
-      task.coverEmbedded = Boolean(wantCover && res?.cover)
-      task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
-      if (res?.warning) task.tagError = String(res.warning)
-    }
+    // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
+    const res: any = await PulqueNative.embedTags({
+      path: task.filePath,
+      title: track.name,
+      artist: (track.artist || []).join(' / '),
+      album: track.album || '',
+      coverUrl,
+      lyric
+    })
+    task.coverEmbedded = Boolean(wantCover && res?.cover)
+    task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
+    if (res?.warning) task.tagError = String(res.warning)
   } catch (err: any) {
     task.tagError = String(err?.message || err || '写入标签失败')
   } finally {

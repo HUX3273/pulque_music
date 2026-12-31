@@ -24,6 +24,8 @@ export type Page =
 export interface MenuItem {
   id?: string
   label?: string
+  /** 功能分类小标题；设置后该项作为分组标签渲染，不响应点击 */
+  heading?: string
   icon?: ReactNode
   danger?: boolean
   disabled?: boolean

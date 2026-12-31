@@ -13,6 +13,7 @@ import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { Modal } from '@/components/Modal'
 import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
+import { recordRecentPlaylist, useRecentPlaylists } from '@/lib/recentPlaylists'
 
 export function MobileLibraryPage() {
   const navigate = useAppStore((s) => s.navigate)
@@ -29,6 +30,7 @@ export function MobileLibraryPage() {
   const displayName = useSettingsStore((s) => (s.settings.displayName || '').trim())
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
+  const recentPlaylists = useRecentPlaylists()
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
   const [tab, setTab] = useState<'created' | 'collected'>('created')
@@ -284,6 +286,13 @@ export function MobileLibraryPage() {
     }
     try {
       await playAll(pl.tracks, 0)
+      recordRecentPlaylist({
+        kind: 'user',
+        id: pl.id,
+        title: pl.name,
+        cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || null,
+        subtitle: `${pl.tracks.length} 首歌曲`
+      })
       toast.success('开始播放', `${pl.name} · ${pl.tracks.length} 首`)
     } catch {
       toast.error('播放歌单失败')
@@ -291,7 +300,36 @@ export function MobileLibraryPage() {
   }
 
   const recentCards = useMemo(() => {
-    const cards: { key: string; title: string; sub: string; cover?: string | null; seed: string; onClick: () => void; playable?: boolean }[] = []
+    const cards: { key: string; title: string; sub: string; cover?: string | null; seed: string; onClick: () => void; playable?: boolean; badge?: string }[] = []
+    // 最近播放歌单优先展示，点击直接跳转歌单详情
+    for (const entry of recentPlaylists) {
+      if (cards.length >= 3) break
+      if (entry.kind === 'user') {
+        const pl = playlists.find((p) => p.id === entry.id)
+        if (!pl) continue
+        cards.push({
+          key: `pl:user:${pl.id}`,
+          title: pl.name,
+          sub: `歌单 · ${pl.tracks.length} 首歌曲`,
+          cover: pl.cover || pl.tracks.find((t) => t.pic)?.pic || entry.cover || null,
+          seed: pl.name,
+          badge: '歌单',
+          onClick: () => navigate({ name: 'user-playlist', id: pl.id }),
+          playable: pl.tracks.length > 0
+        })
+      } else {
+        cards.push({
+          key: `pl:${entry.kind}:${entry.id}`,
+          title: entry.title,
+          sub: `歌单 · ${entry.subtitle || '点击继续播放'}`,
+          cover: entry.cover || null,
+          seed: entry.title,
+          badge: '歌单',
+          onClick: () => navigate({ name: 'playlist', id: entry.id, kind: entry.kind === 'chart' ? 'chart' : 'online', title: entry.title, cover: entry.cover || null }),
+          playable: true
+        })
+      }
+    }
     const seen = new Set<string>()
     const recentTracks: Track[] = []
     for (const entry of history) {
@@ -304,6 +342,7 @@ export function MobileLibraryPage() {
     }
     const queue = recentTracks.length ? recentTracks : []
     for (const track of recentTracks) {
+      if (cards.length >= 6) break
       cards.push({
         key: `${track.source}:${track.id}`,
         title: track.name,
@@ -328,7 +367,7 @@ export function MobileLibraryPage() {
       }
     }
     return cards.slice(0, 6)
-  }, [history, playlists, playTrack, navigate])
+  }, [history, playlists, playTrack, navigate, recentPlaylists])
 
   const quickStats = [
     { key: 'fav', label: `收藏 ${favorites.length}`, render: () => <QqHeart size={25} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
@@ -407,6 +446,7 @@ export function MobileLibraryPage() {
             <button key={c.key} type="button" className="qq-recent-card" onClick={c.onClick}>
               <div className="qq-recent-cover">
                 <Cover src={c.cover} seed={c.seed} className="qq-recent-cover-inner" />
+                {c.badge && <span className="qq-recent-kind">{c.badge}</span>}
                 {c.playable && (
                   <span className="qq-recent-play">
                     <QqPlay size={13} />

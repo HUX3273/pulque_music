@@ -10,8 +10,9 @@ import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { openTrackMenu } from '@/lib/menus'
+import { recordRecentPlaylist } from '@/lib/recentPlaylists'
 
-export function MobilePlaylistPage({ id, title, cover }: { id: string; kind?: 'online' | 'chart'; title?: string; cover?: string | null }) {
+export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kind?: 'online' | 'chart'; title?: string; cover?: string | null }) {
   const navigate = useAppStore((s) => s.navigate)
   const back = useAppStore((s) => s.back)
   const historyIndex = useAppStore((s) => s.historyIndex)
@@ -32,6 +33,13 @@ export function MobilePlaylistPage({ id, title, cover }: { id: string; kind?: 'o
     try {
       const pl = await window.pulque.api.playlist(id)
       setData(pl)
+      recordRecentPlaylist({
+        kind: kind === 'chart' ? 'chart' : 'online',
+        id,
+        title: pl.name || title || '歌单',
+        cover: pl.cover || cover || null,
+        subtitle: `${pl.tracks?.length || 0} 首歌曲`
+      })
     } catch (err) {
       setError(safeError(err))
     } finally {

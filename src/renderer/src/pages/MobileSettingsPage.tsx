@@ -15,6 +15,29 @@ import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { QqCamera, QqChevronRight, QqClose, QqCloud, QqRefresh } from '@/components/QqIcons'
 
+const DESKTOP_LYRIC_COLORS: { value: string; label: string; desc: string }[] = [
+  { value: '#ffffff', label: '经典白', desc: '百搭清晰，默认配色' },
+  { value: '#ffd36b', label: '流光金', desc: 'KTV 级逐字流光感' },
+  { value: '#f6b545', label: '暖阳金', desc: '温暖醒目，夜间舒适' },
+  { value: '#ff9f5a', label: '落日橙', desc: '元气明亮' },
+  { value: '#ff8fa3', label: '樱粉', desc: '柔和浪漫' },
+  { value: '#ff6b81', label: '玫瑰红', desc: '热烈鲜艳' },
+  { value: '#2ee6b6', label: '薄荷绿', desc: '清爽通透' },
+  { value: '#9be564', label: '青柠绿', desc: '轻快有活力' },
+  { value: '#7dd3fc', label: '天空蓝', desc: '轻盈明亮' },
+  { value: '#67e8f9', label: '冰晶青', desc: '冷冽通透' },
+  { value: '#a78bfa', label: '星河紫', desc: '静谧高级' },
+  { value: '#f0abfc', label: '霓虹粉紫', desc: '舞台氛围感' }
+]
+const DESKTOP_LYRIC_COLOR_NAMES: Record<string, string> = Object.fromEntries(
+  DESKTOP_LYRIC_COLORS.map((c) => [c.value, c.label])
+)
+
+function normalizeHexColor(value: string | undefined): string {
+  const v = String(value || '').trim().toLowerCase()
+  return /^#[0-9a-f]{6}$/.test(v) ? v : '#ffffff'
+}
+
 function BottomSheet({
   open,
   onClose,
@@ -142,6 +165,7 @@ export function MobileSettingsPage() {
   const [version, setVersion] = useState('1.7.6')
   const [profileOpen, setProfileOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
+  const [lyricColorOpen, setLyricColorOpen] = useState(false)
   const [confirmSheet, setConfirmSheet] = useState<ConfirmSheetState | null>(null)
   const [mfUrlOpen, setMfUrlOpen] = useState(false)
   const [mfUrlValue, setMfUrlValue] = useState('')
@@ -391,31 +415,19 @@ export function MobileSettingsPage() {
         />
         <SetRow
           title="桌面歌词颜色"
-          sub="已播放部分的逐字高亮颜色"
+          sub="已播放部分的逐字高亮颜色，预设 12 款精选配色"
           right={
             <>
-              <span className="qq-set-value">
-                {({ '#ffffff': '纯白', '#2ee6b6': '薄荷绿', '#f6b545': '暖阳金', '#ff8fa3': '樱粉', '#a78bfa': '暮紫', '#7dd3fc': '天空蓝' } as Record<string, string>)[settings.desktopLyricColor] || '自定义'}
+              <span className="qq-lyric-color-dots" aria-hidden="true">
+                {['#ffffff', '#ffd36b', '#ff8fa3', '#2ee6b6', '#7dd3fc'].map((c) => (
+                  <i key={c} style={{ background: c }} />
+                ))}
               </span>
+              <span className="qq-set-value">{DESKTOP_LYRIC_COLOR_NAMES[normalizeHexColor(settings.desktopLyricColor)] || '自定义'}</span>
               <QqChevronRight size={22} />
             </>
           }
-          onClick={() =>
-            setPicker({
-              title: '桌面歌词颜色',
-              subtitle: '选择悬浮歌词文字与逐字高亮的配色',
-              value: settings.desktopLyricColor || '#ffffff',
-              options: [
-                { value: '#ffffff', label: '纯白', desc: '百搭、清晰' },
-                { value: '#2ee6b6', label: '薄荷绿', desc: '清爽通透' },
-                { value: '#f6b545', label: '暖阳金', desc: '温暖醒目' },
-                { value: '#ff8fa3', label: '樱粉', desc: '柔和浪漫' },
-                { value: '#a78bfa', label: '暮紫', desc: '静谧高级' },
-                { value: '#7dd3fc', label: '天空蓝', desc: '轻盈明亮' }
-              ],
-              onPick: (value) => update({ desktopLyricColor: value })
-            })
-          }
+          onClick={() => setLyricColorOpen(true)}
         />
         <SetRow
           title="显示翻译"
@@ -671,6 +683,68 @@ export function MobileSettingsPage() {
             </div>
           )}
         </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={lyricColorOpen}
+        onClose={() => setLyricColorOpen(false)}
+        title="桌面歌词颜色"
+        subtitle="点选即可实时应用到悬浮歌词，已播放部分会按所选颜色逐字点亮"
+        footer={
+          <button type="button" className="qq-sheet-btn primary qq-lyric-color-done" onClick={() => setLyricColorOpen(false)}>
+            完成 · 使用「{DESKTOP_LYRIC_COLOR_NAMES[normalizeHexColor(settings.desktopLyricColor)] || '自定义'}」
+          </button>
+        }
+      >
+        <div
+          className="qq-lyric-color-preview"
+          style={{ ['--lc' as any]: normalizeHexColor(settings.desktopLyricColor) }}
+        >
+          <div className="qq-lyric-color-preview-glow" />
+          <div className="qq-lyric-color-preview-line">
+            <span className="qq-lyric-color-preview-sung">夜空中最亮的星</span>
+            <span className="qq-lyric-color-preview-rest">能否听清</span>
+          </div>
+          <div className="qq-lyric-color-preview-sub">桌面歌词 · 逐字高亮预览</div>
+        </div>
+        <div className="qq-lyric-color-grid" role="radiogroup" aria-label="桌面歌词预设颜色">
+          {DESKTOP_LYRIC_COLORS.map((c) => {
+            const active = normalizeHexColor(settings.desktopLyricColor) === c.value
+            return (
+              <button
+                key={c.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`${c.label} ${c.desc}`}
+                className={cn('qq-lyric-color-cell', active && 'active')}
+                onClick={() => {
+                  update({ desktopLyricColor: c.value })
+                }}
+              >
+                <span className="qq-lyric-color-swatch" style={{ background: c.value, boxShadow: `0 6px 18px ${c.value}55` }}>
+                  {active ? <Check size={22} strokeWidth={3} /> : null}
+                </span>
+                <strong>{c.label}</strong>
+              </button>
+            )
+          })}
+        </div>
+        <label className="qq-lyric-color-custom">
+          <span>
+            <strong>自定义颜色</strong>
+            <em>支持任意 HEX 颜色，精准匹配你的壁纸风格</em>
+          </span>
+          <span className="qq-lyric-color-custom-right">
+            <code>{normalizeHexColor(settings.desktopLyricColor).toUpperCase()}</code>
+            <input
+              type="color"
+              aria-label="自定义桌面歌词颜色"
+              value={normalizeHexColor(settings.desktopLyricColor)}
+              onChange={(e) => update({ desktopLyricColor: e.target.value })}
+            />
+          </span>
+        </label>
       </BottomSheet>
 
       <BottomSheet

@@ -107,10 +107,18 @@ export const mobileLocal = {
 
   async getLyric(filePath: string): Promise<string> {
     if (!filePath) return ''
-    const lrcPath = filePath.replace(/\.[^./]+$/, '.lrc')
+    const base = filePath.replace(/\.[^./]+$/, '')
+    for (const ext of ['.lrc', '.LRC']) {
+      try {
+        const res = await PulqueNative.readTextFile({ path: base + ext })
+        if (res?.text && res.text.trim()) return res.text
+      } catch {
+        // 尝试下一个后缀或内嵌歌词
+      }
+    }
     try {
-      const res = await PulqueNative.readTextFile({ path: lrcPath })
-      return res.text || ''
+      const embedded = await PulqueNative.readEmbeddedLyric({ path: filePath })
+      return embedded?.lyric || ''
     } catch {
       return ''
     }

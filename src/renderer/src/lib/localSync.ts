@@ -5,6 +5,7 @@ import {
   localTrackQualityScore,
   titlesCompatible
 } from '@shared/localCleanup'
+import { repairMojibakeText } from '@shared/mojibake'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -30,8 +31,10 @@ function artistKey(track: Pick<Track, 'artist'>): string {
 
 export function normalizeLocalTrackMeta(track: Track): Track {
   if (track.source !== 'local') return track
-  let name = (track.name || '').trim()
-  let artist = [...(track.artist || [])]
+  // 旧版本 Android 本地扫描直接信任 MediaStore 中的乱码歌手/专辑，读取与重扫时统一修复
+  let name = repairMojibakeText((track.name || '').trim()).trim()
+  let artist = (track.artist || []).map((a) => repairMojibakeText(String(a || '').trim())).filter(Boolean)
+  let album = repairMojibakeText(track.album || '').trim()
   const match = name.match(/^(.+?)\s+[-–—]\s+(.+)$/)
   if (match) {
     const left = match[1].trim()
@@ -46,7 +49,8 @@ export function normalizeLocalTrackMeta(track: Track): Track {
   }
   name = name.replace(/\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|ape|aiff|webm)$/i, '').trim()
   if (!name) name = track.name || '未知歌曲'
-  return { ...track, name, artist: artist.length ? artist : ['未知歌手'] }
+  if (!album) album = track.album || ''
+  return { ...track, name, artist: artist.length ? artist : ['未知歌手'], album: album || '未知专辑' }
 }
 
 /**

@@ -46,6 +46,7 @@ export interface PulqueNativePlugin {
   pickFolder(): Promise<{ uri?: string; name?: string; cancelled?: boolean }>
   scanMediaFiles(options: { paths: string[] }): Promise<{ ok: boolean }>
   readTextFile(options: { path: string }): Promise<{ text: string }>
+  readEmbeddedLyric(options: { path: string }): Promise<{ lyric?: string }>
   getDeviceName(): Promise<{ name: string }>
   openFileByPath(options: { path: string }): Promise<void>
   downloadUpdateApk(options: { url: string; headers?: Record<string, string>; fileName?: string }): Promise<{ path: string; size: number }>

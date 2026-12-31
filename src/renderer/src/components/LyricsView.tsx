@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { MicVocal, Music2 } from 'lucide-react'
-import type { ParsedLyrics } from '@/lib/lrc'
+import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
+import { usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
 
 interface LyricsViewProps {
   parsed: ParsedLyrics | null
-  currentTime: number
+  /** 普通模式由父级传入当前时间；followStoreTime 模式下改为订阅 store，仅在换行时触发重渲染 */
+  currentTime?: number
+  followStoreTime?: boolean
   onSeek?: (seconds: number) => void
   variant?: 'panel' | 'full'
   loading?: boolean
@@ -19,9 +22,37 @@ interface LyricsViewProps {
   autoScroll?: boolean
 }
 
+const LyricLineButton = memo(function LyricLineButton({
+  line,
+  active,
+  past,
+  showTranslation,
+  onSeek
+}: {
+  line: LyricLine
+  active: boolean
+  past: boolean
+  showTranslation: boolean
+  onSeek?: (seconds: number) => void
+}) {
+  return (
+    <button
+      type="button"
+      className={cn('lyric-line', active && 'active', past && 'past')}
+      onClick={() => {
+        if (onSeek && line.time >= 0) onSeek(line.time / 1000)
+      }}
+    >
+      <span className="lyric-text">{line.text}</span>
+      {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
+    </button>
+  )
+})
+
 export function LyricsView({
   parsed,
-  currentTime,
+  currentTime = 0,
+  followStoreTime = false,
   onSeek,
   variant = 'panel',
   loading = false,
@@ -35,45 +66,56 @@ export function LyricsView({
 }: LyricsViewProps) {
   const rootStyle: CSSProperties | undefined = fontSize ? ({ ['--lyric-font-size' as any]: `${fontSize}px` } as CSSProperties) : undefined
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const lineRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const activeIndex = useMemo(() => {
+  const [storeActiveIndex, setStoreActiveIndex] = useState(-1)
+
+  const propActiveIndex = useMemo(() => {
     if (!parsed || !parsed.synced) return -1
     return findActiveLine(parsed.lines, currentTime)
   }, [parsed, currentTime])
 
+  useEffect(() => {
+    if (!followStoreTime) return
+    if (!parsed || !parsed.synced) {
+      setStoreActiveIndex(-1)
+      return
+    }
+    const update = (timeMs: number) => {
+      const next = findActiveLine(parsed.lines, timeMs)
+      setStoreActiveIndex((prev) => (prev === next ? prev : next))
+    }
+    update(usePlayerStore.getState().currentTime)
+    return usePlayerStore.subscribe((state, prev) => {
+      if (state.currentTime !== prev.currentTime) update(state.currentTime)
+    })
+  }, [followStoreTime, parsed])
+
+  const activeIndex = followStoreTime ? storeActiveIndex : propActiveIndex
+
   // 只在换行/歌词或翻译开关变化时重建整页歌词节点，进度 tick 跟随父级重渲染时直接复用节点树
   const renderedLines = useMemo(() => {
     if (!parsed || !parsed.synced) return null
-    return parsed.lines.map((line, i) => {
-      const active = i === activeIndex
-      const past = activeIndex >= 0 && i < activeIndex
-      return (
-        <button
-          key={`${line.time}-${i}`}
-          ref={(el) => {
-            lineRefs.current[i] = el
-          }}
-          type="button"
-          className={cn('lyric-line', active && 'active', past && 'past')}
-          onClick={() => {
-            if (onSeek && line.time >= 0) onSeek(line.time / 1000)
-          }}
-        >
-          <span className="lyric-text">{line.text}</span>
-          {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
-        </button>
-      )
-    })
+    return parsed.lines.map((line, i) => (
+      <LyricLineButton
+        key={`${line.time}-${i}`}
+        line={line}
+        active={i === activeIndex}
+        past={activeIndex >= 0 && i < activeIndex}
+        showTranslation={showTranslation}
+        onSeek={onSeek}
+      />
+    ))
   }, [parsed, activeIndex, showTranslation, onSeek])
 
   useEffect(() => {
     if (!autoScroll) return
     const container = containerRef.current
     if (!container || !parsed || !parsed.synced) return
-    const el = activeIndex >= 0 ? lineRefs.current[activeIndex] : lineRefs.current[0]
+    const el = container.querySelector(activeIndex >= 0 ? '.lyric-line.active' : '.lyric-line') as HTMLElement | null
     if (!el) return
     const top = el.offsetTop - container.clientHeight * scrollRatio + el.clientHeight / 2
-    container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    const target = Math.max(0, top)
+    if (Math.abs(container.scrollTop - target) <= 1) return
+    container.scrollTo({ top: target, behavior: 'smooth' })
   }, [activeIndex, parsed, scrollRatio, autoScroll])
 
   if (loading) {

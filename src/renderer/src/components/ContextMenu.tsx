@@ -76,6 +76,8 @@ export function ContextMenu() {
           {menu.items.map((item, i) =>
             item.separator ? (
               <div key={`sep-${i}`} className="context-separator" />
+            ) : item.heading ? (
+              <div key={`heading-${i}`} className="context-section-label">{item.heading}</div>
             ) : (
               <button
                 key={item.id || `${item.label}-${i}`}

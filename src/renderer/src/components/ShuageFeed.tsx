@@ -27,6 +27,7 @@ import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
 import { formatCount } from '@/lib/utils'
+import { useTrackCommentCount } from '@/lib/commentCount'
 import { songIdentityKey } from '@shared/cover'
 import { Cover } from './Cover'
 import { QqDownload } from './QqIcons'
@@ -281,11 +282,11 @@ export function ShuageFeed({
   const lyricCache = useLyricsStore((s) => s.cache)
   const lyricLoadingMap = useLyricsStore((s) => s.loading)
 
-  const [commentCount, setCommentCount] = useState<number | null>(null)
   const [, forceLyric] = useReducer((n: number) => n + 1, 0)
   const seekPreviewRef = useRef<number | null>(null)
   const lyricKeyRef = useRef('')
   const track = currentTrack
+  const commentCount = useTrackCommentCount(track)
   const len = queue.length
   const prevTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex - 1 + len) % len] : null
   const nextTrack = len > 1 && currentIndex >= 0 ? queue[(currentIndex + 1) % len] : null
@@ -431,31 +432,6 @@ export function ShuageFeed({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.source, track?.id, nextTrack?.source, nextTrack?.id, prevTrack?.source, prevTrack?.id])
-
-  useEffect(() => {
-    if (!track) {
-      setCommentCount(null)
-      return
-    }
-    let cancelled = false
-    setCommentCount(null)
-    const neteaseId =
-      track.source === 'netease'
-        ? track.id
-        : track.online?.source === 'netease'
-          ? track.online.id
-          : ''
-    if (!neteaseId) return
-    window.pulque.api
-      .comments(neteaseId, 1, 0)
-      .then((res) => {
-        if (!cancelled) setCommentCount(Number(res?.total || 0))
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [track?.source, track?.id])
 
   const pageHeight = () => rootRef.current?.clientHeight || window.innerHeight || 700
 

@@ -617,6 +617,7 @@ export class MobileMusicApi {
       duration: s.dt ?? s.duration ?? 0,
       albumId: al.id ? String(al.id) : undefined,
       artistIds: ar.map((a: any) => (a?.id ? String(a.id) : '')).filter(Boolean),
+      popularity: Number(s.pop || s.popularity || 0) || undefined,
       fee: s.fee
     })
   }

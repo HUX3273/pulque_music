@@ -1,8 +1,8 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
-import { Check, CheckCircle2, Copy, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { Check, CheckCircle2, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
@@ -15,7 +15,8 @@ import { safeError } from '@/lib/utils'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
-import { cn, formatTime, sourceLabel } from '@/lib/utils'
+import { cn, formatCount, formatTime, sourceLabel } from '@/lib/utils'
+import { useTrackCommentCount } from '@/lib/commentCount'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
@@ -166,8 +167,19 @@ function MobileLyricPreview({
   showTranslation: boolean
   onClick: () => void
 }) {
-  const currentTime = usePlayerStore((s) => s.currentTime)
-  const lyricWindow = useMemo(() => getLyricWindow(parsed, currentTime), [parsed, currentTime])
+  const [lyricWindow, setLyricWindow] = useState(() => getLyricWindow(parsed, usePlayerStore.getState().currentTime))
+  useEffect(() => {
+    const update = (time: number) => {
+      const next = getLyricWindow(parsed, time)
+      setLyricWindow((prev) =>
+        prev.index === next.index && prev.current === next.current && prev.translation === next.translation ? prev : next
+      )
+    }
+    update(usePlayerStore.getState().currentTime)
+    return usePlayerStore.subscribe((state, prev) => {
+      if (state.currentTime !== prev.currentTime) update(state.currentTime)
+    })
+  }, [parsed])
   return (
     <button type="button" className="mobile-full-lyric-preview" onClick={onClick}>
       <span>{lyricWindow.current || (loading ? '歌词加载中…' : '暂无歌词')}</span>
@@ -178,7 +190,7 @@ function MobileLyricPreview({
   )
 }
 
-/** 歌词页主体单独订阅进度，换行时只更新歌词视图，播放器其余部分保持不动 */
+/** 歌词页主体订阅 store 中「当前行索引」而非每个 timeupdate 都触发 React 重渲染 */
 const MobileLyricsLive = memo(function MobileLyricsLive({
   parsed,
   track,
@@ -198,13 +210,12 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
   autoScroll: boolean
   onRematch: (track: Track) => void
 }) {
-  const currentTime = usePlayerStore((s) => s.currentTime)
   const seek = usePlayerStore((s) => s.seek)
   return (
     <div className="mobile-full-lyrics-body">
       <LyricsView
         parsed={parsed}
-        currentTime={currentTime}
+        followStoreTime
         onSeek={seek}
         variant="full"
         loading={loading}
@@ -227,6 +238,39 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
         autoScroll={autoScroll}
       />
     </div>
+  )
+})
+
+const SleepTimerButton = memo(function SleepTimerButton({
+  className,
+  endAt,
+  afterTrack,
+  onClick,
+  children
+}: {
+  className?: string
+  endAt: number | null
+  afterTrack: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!endAt) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [endAt])
+  const label = afterTrack
+    ? '播完暂停'
+    : endAt
+      ? `定时 ${formatTime(Math.ceil(Math.max(0, endAt - now) / 1000))}`
+      : '定时'
+  return (
+    <button type="button" className={className} onClick={onClick} aria-label="睡眠定时" title={label}>
+      {children}
+      {endAt && !afterTrack ? <i className="mobile-full-action-dot" /> : null}
+    </button>
   )
 })
 
@@ -272,7 +316,6 @@ export function MobileFullPlayer() {
 
   const [view, setView] = useState<'cover' | 'lyrics'>('cover')
   const [artistNavigating, setArtistNavigating] = useState(false)
-  const [now, setNow] = useState(Date.now())
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
   const [sourceError, setSourceError] = useState('')
@@ -509,23 +552,17 @@ export function MobileFullPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  useEffect(() => {
-    if (!sleepTimerEndAt) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [sleepTimerEndAt])
-
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
   const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
+  const commentCount = useTrackCommentCount(currentTrack)
 
   const isFav = currentTrack ? isFavoriteTrack(favorites, currentTrack) : false
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const downloadedInfo = getDownloadedTrackInfo(currentTrack, downloadTasks, localTracks)
   const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
   const busy = isLoading || isBuffering
-  const sleepRemaining = sleepTimerEndAt ? Math.max(0, sleepTimerEndAt - now) : 0
+  const sleepActive = Boolean(sleepTimerEndAt || sleepTimerAfterTrack)
 
   if (!open) return null
 
@@ -548,9 +585,9 @@ export function MobileFullPlayer() {
     e.preventDefault()
     const track = currentTrack
     const coverUrl = coverOverride?.url || track.pic || undefined
-    // 播放页专用精简菜单：只保留真正有用的歌曲操作（换源/封面/倍速/歌单/歌词/复制），
-    // 喜欢、下载、评论、翻译、睡眠、页面切换等已有独立按钮，不在这里重复堆叠。
+    // 播放页专用精简菜单：按功能分类排列；桌面歌词（顶栏按钮）、复制歌曲信息（分享按钮）等重复入口不再堆叠在这里。
     const items: MenuItem[] = [
+      { id: 'player-group-source', heading: '音源与封面' },
       {
         id: 'player-source',
         label: '手动换源',
@@ -565,14 +602,16 @@ export function MobileFullPlayer() {
         right: coverOverride?.url ? '已自定义' : '长按封面',
         onClick: openCoverPicker
       },
+      { id: 'player-sep-1', separator: true },
+      { id: 'player-group-lyric', heading: '歌词' },
       {
-        id: 'player-desktop-lyric',
-        label: '桌面歌词',
-        icon: <QqLyrics size={16} />,
-        right: desktopLyricVisible ? '已开启' : '未开启',
-        onClick: () => setDesktopLyricVisible(!desktopLyricVisible)
+        id: 'player-lyric-match',
+        label: '匹配歌词',
+        icon: <MicVocal size={16} />,
+        onClick: () => openLyricMatch(track)
       },
-      { separator: true },
+      { id: 'player-sep-2', separator: true },
+      { id: 'player-group-play', heading: '播放与歌单' },
       {
         id: 'player-rate',
         label: '播放倍速',
@@ -585,24 +624,6 @@ export function MobileFullPlayer() {
         label: '添加到歌单',
         icon: <FolderPlus size={16} />,
         onClick: () => openAddToPlaylist([track])
-      },
-      {
-        id: 'player-lyric-match',
-        label: '匹配歌词',
-        icon: <MicVocal size={16} />,
-        onClick: () => openLyricMatch(track)
-      },
-      {
-        id: 'player-copy',
-        label: '复制歌曲信息',
-        icon: <Copy size={16} />,
-        onClick: () => {
-          const text = `${track.name} - ${track.artist.join(' / ')}${track.album ? `（${track.album}）` : ''}`
-          navigator.clipboard
-            .writeText(text)
-            .then(() => toast.success('已复制歌曲信息', text))
-            .catch(() => toast.error('复制失败'))
-        }
       }
     ]
     useAppStore.getState().openContextMenu({
@@ -616,12 +637,6 @@ export function MobileFullPlayer() {
       }
     })
   }
-
-  const sleepLabel = sleepTimerAfterTrack
-    ? '播完暂停'
-    : sleepTimerEndAt
-      ? `定时 ${formatTime(Math.ceil(sleepRemaining / 1000))}`
-      : '定时'
 
   const toggleFav = () => {
     if (!currentTrack) return
@@ -969,7 +984,6 @@ export function MobileFullPlayer() {
   const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
   const sourceText = currentTrack ? sourceLabel(currentTrack.source) : ''
   const tagList = Array.from(new Set([sourceText, qualityLabel, currentTrack?.lossless ? '无损' : ''].filter(Boolean)))
-  const sleepActive = Boolean(sleepTimerEndAt || sleepTimerAfterTrack)
 
   return createPortal(
     <div
@@ -1083,6 +1097,9 @@ export function MobileFullPlayer() {
                 )}
                 <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
                   <QqComment size={24} />
+                  {commentCount != null && commentCount > 0 ? (
+                    <em className="mobile-full-comment-badge">{formatCount(commentCount)}</em>
+                  ) : null}
                 </button>
                 <button
                   type="button"
@@ -1095,10 +1112,14 @@ export function MobileFullPlayer() {
                   <Languages size={24} />
                   <em className="mobile-full-trans-tag">译</em>
                 </button>
-                <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
+                <SleepTimerButton
+                  className={cn('mobile-full-action', sleepActive && 'active')}
+                  endAt={sleepTimerEndAt}
+                  afterTrack={sleepTimerAfterTrack}
+                  onClick={() => setSheet('sleep')}
+                >
                   <QqMoon size={24} />
-                  {sleepActive && <i className="mobile-full-action-dot" />}
-                </button>
+                </SleepTimerButton>
               </div>
 
               <MobileProgressBar />
@@ -1152,15 +1173,22 @@ export function MobileFullPlayer() {
 
             <div className="mobile-full-bottom mobile-full-bottom-lyrics">
               <div className="mobile-full-lyrics-actions">
-                <button type="button" className={cn('mobile-full-action', sleepActive && 'active')} onClick={() => setSheet('sleep')} aria-label="睡眠定时" title={sleepLabel}>
+                <SleepTimerButton
+                  className={cn('mobile-full-action', sleepActive && 'active')}
+                  endAt={sleepTimerEndAt}
+                  afterTrack={sleepTimerAfterTrack}
+                  onClick={() => setSheet('sleep')}
+                >
                   <QqMoon size={24} />
-                  {sleepActive && <i className="mobile-full-action-dot" />}
-                </button>
+                </SleepTimerButton>
                 <button type="button" className="mobile-full-action" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
                   <QqQueue size={24} />
                 </button>
                 <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
                   <QqComment size={24} />
+                  {commentCount != null && commentCount > 0 ? (
+                    <em className="mobile-full-comment-badge">{formatCount(commentCount)}</em>
+                  ) : null}
                 </button>
                 <button
                   type="button"
@@ -1217,7 +1245,7 @@ export function MobileFullPlayer() {
               <div className="mobile-sleep-options">
                 {(sleepTimerEndAt || sleepTimerAfterTrack) && (
                   <div className="mobile-sleep-current">
-                    {sleepTimerAfterTrack ? '播完当前歌曲后暂停' : `剩余 ${formatTime(Math.ceil(sleepRemaining / 1000))}`}
+                    {sleepTimerAfterTrack ? '播完当前歌曲后暂停' : '到点自动暂停播放'}
                   </div>
                 )}
                 <button
