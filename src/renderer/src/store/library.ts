@@ -6,7 +6,7 @@ import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 function emitFavoriteAdded(tracks: Track[]): void {
   if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
@@ -178,7 +178,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawHistory = Array.isArray(d.history) ? d.history : []
     const coverOverrides = d.coverOverrides && typeof d.coverOverrides === 'object' ? d.coverOverrides : {}
     const sourceOverrides = d.sourceOverrides && typeof d.sourceOverrides === 'object' ? d.sourceOverrides : {}
-    const favorites = dedupeSameTracks(
+    const favorites = dedupeSameTracksStrict(
       resolveLocalFavorites(
         rawFavorites.map((t) => applySourceOverride(t, sourceOverrides)),
         localTracks
@@ -579,7 +579,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }
     })
     const state = get()
-    const favorites = dedupeSameTracks(resolveLocalFavorites(state.favorites, merged))
+    const favorites = dedupeSameTracksStrict(resolveLocalFavorites(state.favorites, merged))
     const syncMeta = state.syncMeta || {}
     set({
       localTracks: merged,
@@ -751,7 +751,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const rawFavorites = Array.isArray(data.favorites) ? data.favorites : get().favorites
     const rawPlaylists = Array.isArray(data.playlists) ? data.playlists : get().playlists
     const rawHistory = Array.isArray(data.history) ? data.history : get().history
-    const favorites = dedupeSameTracks(resolveLocalFavorites(rawFavorites, localTracks))
+    const favorites = dedupeSameTracksStrict(resolveLocalFavorites(rawFavorites, localTracks))
     const syncMeta = data.syncMeta && typeof data.syncMeta === 'object' ? data.syncMeta : get().syncMeta || {}
     set({
       favorites,
@@ -972,7 +972,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const localTracks = get().localTracks
     const sourceOverrides = data.sourceOverrides || get().sourceOverrides || {}
     const mapTrack = (t: Track) => applySourceOverride(t, sourceOverrides)
-    const favorites = dedupeSameTracks(
+    const favorites = dedupeSameTracksStrict(
       resolveLocalFavorites(
         data.favorites.map(mapTrack),
         localTracks

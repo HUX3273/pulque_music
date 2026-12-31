@@ -94,6 +94,21 @@ describe('本地音乐体检', () => {
     expect(report.summary.flagged).toBe(1)
   })
 
+  it('末尾重复下载编号（爱如潮水-8 / -7 / 原曲）能被识别为重复', () => {
+    const tracks = ['爱如潮水-8', '爱如潮水-7', '爱如潮水-6', '爱如潮水-2', '爱如潮水'].map((name, i) =>
+      local({
+        id: `local:ars-${i}`,
+        name,
+        artist: ['张信哲'],
+        duration: 274_000,
+        filePath: `/Music/张信哲 - ${name}.mp3`
+      })
+    )
+    const report = analyzeLocalTracks(tracks)
+    expect(report.summary.duplicates).toBe(4)
+    expect([...findDuplicateTrackIndices(tracks)].length).toBe(4)
+  })
+
   it('跨语言别名与歌手假名注音（破滅の純情 / 破灭的纯情、ワルキューレ / Walküre）也能查出重复', () => {
     const a: Track = {
       id: '1001',

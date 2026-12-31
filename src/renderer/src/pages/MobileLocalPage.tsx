@@ -7,7 +7,6 @@ import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
-import { isLikelyMojibake } from '@shared/mojibake'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
@@ -102,28 +101,47 @@ export function MobileLocalPage() {
   const [matchProgress, setMatchProgress] = useState<{ done: number; total: number; matched: number } | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const scanningRef = useRef(false)
+  const silentScanRef = useRef(false)
+  const lastSilentScanRef = useRef(0)
   const autoScannedRef = useRef(false)
   const listRef = useRef<HTMLDivElement | null>(null)
   const foldersRef = useRef<string[]>(localFolders)
   foldersRef.current = localFolders
 
-  const runScan = async (foldersOverride?: string[]) => {
+  const runScan = async (foldersOverride?: string[], options?: { silent?: boolean }) => {
     if (scanningRef.current) return
+    const silent = Boolean(options?.silent)
     scanningRef.current = true
-    setScanning(true)
-    setProgress({ current: 0, total: 0, file: '' })
+    silentScanRef.current = silent
+    if (silent) lastSilentScanRef.current = Date.now()
+    else {
+      setScanning(true)
+      setProgress({ current: 0, total: 0, file: '' })
+    }
     try {
       const folders = foldersOverride ?? foldersRef.current
       const res = await window.pulque.local.scan(folders, [])
-      setLocalTracks(res.tracks, Date.now())
-      const scope = folders.length ? `所选 ${folders.length} 个文件夹中` : ''
-      toast.success('扫描完成', `${scope}共找到 ${res.tracks.length} 首歌曲${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
+      const libState = useLibraryStore.getState()
+      const prevTracks = libState.localTracks
+      const prevIds = new Set(prevTracks.map((t) => `${t.filePath || ''}|${t.id}`))
+      const sameSet =
+        prevTracks.length === res.tracks.length &&
+        res.tracks.every((t: Track) => prevIds.has(`${t.filePath || ''}|${t.id}`))
+      // 静默刷新且曲目集合未变化：不更新 lastScanAt，避免已加载的分页/列表被重置或闪动
+      setLocalTracks(res.tracks, silent && sameSet ? libState.lastScanAt || Date.now() : Date.now())
+      if (!silent) {
+        const scope = folders.length ? `所选 ${folders.length} 个文件夹中` : ''
+        toast.success('扫描完成', `${scope}共找到 ${res.tracks.length} 首歌曲${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
+      }
     } catch (err) {
-      toast.error('扫描本地音乐失败', safeError(err))
+      if (!silent) toast.error('扫描本地音乐失败', safeError(err))
     } finally {
       scanningRef.current = false
-      setScanning(false)
-      setProgress(null)
+      silentScanRef.current = false
+      if (!silent) {
+        setScanning(false)
+        setProgress(null)
+      }
     }
   }
 
@@ -156,7 +174,9 @@ export function MobileLocalPage() {
   runScanRef.current = runScan
 
   useEffect(() => {
-    const off = window.pulque.local.onProgress((p) => setProgress(p))
+    const off = window.pulque.local.onProgress((p) => {
+      if (!silentScanRef.current) setProgress(p)
+    })
     const onRescan = () => runScanRef.current().catch(() => undefined)
     window.addEventListener('pulque:rescan-local', onRescan)
     return () => {
@@ -168,12 +188,32 @@ export function MobileLocalPage() {
   useEffect(() => {
     if (autoScannedRef.current) return
     autoScannedRef.current = true
-    const needsMetaRepair = localTracks.some(
-      (t) => isLikelyMojibake(t.name) || isLikelyMojibake(t.album) || (t.artist || []).some((a) => isLikelyMojibake(a))
-    )
-    if ((!lastScanAt || needsMetaRepair) && !scanningRef.current) runScanRef.current().catch(() => undefined)
+    const timer = window.setTimeout(() => {
+      if (!scanningRef.current) runScanRef.current(undefined, { silent: true }).catch(() => undefined)
+    }, 300)
+    return () => window.clearTimeout(timer)
+    // 每次进入本地音乐页自动静默刷新新歌，无需用户手动点扫描
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastScanAt])
+  }, [])
+
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (scanningRef.current) return
+      if (Date.now() - lastSilentScanRef.current < 12_000) return
+      runScanRef.current(undefined, { silent: true }).catch(() => undefined)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshIfStale()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pulque:native-foreground', refreshIfStale)
+    window.addEventListener('focus', refreshIfStale)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pulque:native-foreground', refreshIfStale)
+      window.removeEventListener('focus', refreshIfStale)
+    }
+  }, [])
 
   const playCounts = useMemo(() => {
     const map = new Map<string, number>()

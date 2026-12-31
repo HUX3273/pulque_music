@@ -13,6 +13,7 @@ interface MobileTask extends DownloadTask {
   tagged?: boolean
   nativeRetries?: number
   queuedSince?: number
+  cancelled?: boolean
 }
 
 const STORAGE_KEY = 'qiyin_downloads'
@@ -29,7 +30,7 @@ const completeListeners = new Set<(task: DownloadTask) => void>()
 const speedState = new Map<string, { bytes: number; time: number }>()
 
 function cloneTask(task: MobileTask): DownloadTask {
-  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, nativeRetries, queuedSince, ...rest } = task
+  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, nativeRetries, queuedSince, cancelled, ...rest } = task
   return { ...rest, track: { ...task.track } }
 }
 
@@ -472,6 +473,10 @@ async function reconcile(): Promise<void> {
   stopPollingIfIdle()
 }
 
+function isTaskCurrent(task: MobileTask): boolean {
+  return tasks.includes(task) && !task.cancelled
+}
+
 async function runTask(task: MobileTask): Promise<void> {
   try {
     // 单个任务解析必须有上限，避免音源接口卡死时占满并发槽导致整个队列一直“排队中”。
@@ -481,7 +486,8 @@ async function runTask(task: MobileTask): Promise<void> {
       75_000,
       '解析下载地址超时，点击重试'
     )
-    if (task.status !== 'resolving') return
+    // 解析期间用户可能已删除/取消该任务：绝不能继续创建系统下载，避免延时后反复下载同一首歌
+    if (!isTaskCurrent(task) || task.status !== 'resolving') return
     if (resolved.trial) throw new Error('该歌曲仅提供试听片段，无法下载完整版')
     task.resolvedTrack = resolved.resolvedTrack
     const ext = guessExt(resolved)
@@ -501,8 +507,9 @@ async function runTask(task: MobileTask): Promise<void> {
       10000,
       '创建系统下载任务超时，请重试'
     )
-    if (task.status !== 'resolving') {
-      PulqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
+    if (!isTaskCurrent(task) || task.status !== 'resolving') {
+      // 创建系统任务期间被取消：立即撤掉刚创建的原生下载任务
+      if (enqueued?.id) PulqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
       pumpQueue().catch(() => undefined)
       return
     }
@@ -523,7 +530,7 @@ async function runTask(task: MobileTask): Promise<void> {
     startPolling()
     setTimeout(() => reconcile().catch(() => undefined), 500)
   } catch (err: any) {
-    if (task.status === 'resolving') {
+    if (isTaskCurrent(task) && task.status === 'resolving') {
       task.status = 'error'
       task.error = String(err?.message || err || '下载失败')
       task.speed = 0
@@ -710,6 +717,8 @@ export const mobileDownloads = {
     const task = tasks.find((t) => t.id === id)
     if (!task) return
     const nativeId = task.nativeId
+    task.cancelled = true
+    task.status = 'cancelled' as any
     tasks = tasks.filter((t) => t.id !== id)
     emit()
     schedulePersist()
@@ -731,6 +740,9 @@ export const mobileDownloads = {
     for (const task of tasks) {
       if (!set.has(task.id)) continue
       targetIds.add(task.id)
+      // 标记取消：正在异步解析/创建系统任务的流程检测到后立即中止，不再延时后偷偷下载
+      task.cancelled = true
+      task.status = 'cancelled' as any
       if (task.nativeId) oldNativeIds.push(task.nativeId)
       const shouldDelete = deleteFile || task.status !== 'completed'
       if (shouldDelete && (task.filePath || task.localUri)) {

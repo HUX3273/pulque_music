@@ -623,7 +623,7 @@ function isSwappedLocalTrack(a: Track, b: Track): boolean {
   return titlesCompatible(a.name, bArtistText) && titlesCompatible(b.name, aArtistText)
 }
 
-export function isSameTrack(a: Track, b: Track): boolean {
+export function isSameTrackStrong(a: Track, b: Track): boolean {
   if (!a || !b) return false
   if (a.source === b.source && a.id === b.id) return true
   if (a.online && a.online.source === b.source && String(a.online.id) === String(b.id)) return true
@@ -635,13 +635,7 @@ export function isSameTrack(a: Track, b: Track): boolean {
     if (a.fileName && b.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
     if (isSwappedLocalTrack(a, b)) return true
   }
-  // 新版匹配：统一全半角、括号/合作艺人/复制后缀，保留 Live/伴奏/Remix 等版本差异，按歌手交集与容差时长判断
-  if (titlesCompatible(a.name || '', b.name || '')) {
-    if (artistsCompatible(a.artist, b.artist) && durationWithinTolerance(a.duration, b.duration)) {
-      return true
-    }
-  }
-  // 兼容旧逻辑（保留繁简转换兜底）
+  // 兼容旧逻辑（保留繁简转换兜底）：仅按归一化歌名完全一致 + 歌手/时长容差判断
   const an = normalizeText(a.name)
   const bn = normalizeText(b.name)
   if (!an || !bn || an !== bn) return false
@@ -651,6 +645,18 @@ export function isSameTrack(a: Track, b: Track): boolean {
   if (!artistMatch) return false
   if (a.duration && b.duration && Math.abs(a.duration - b.duration) > 10000) return false
   return true
+}
+
+export function isSameTrack(a: Track, b: Track): boolean {
+  if (isSameTrackStrong(a, b)) return true
+  if (!a || !b) return false
+  // 新版匹配：统一全半角、括号/合作艺人/复制后缀、跨语言别名/假名注音，保留 Live/伴奏/Remix 等版本差异
+  if (titlesCompatible(a.name || '', b.name || '')) {
+    if (artistsCompatible(a.artist, b.artist) && durationWithinTolerance(a.duration, b.duration)) {
+      return true
+    }
+  }
+  return false
 }
 
 export interface TrackMatchIndex {
@@ -776,6 +782,30 @@ export function dedupeSameTracks(tracks: Track[]): Track[] {
   const out: Track[] = []
   for (const track of tracks) {
     const idx = out.findIndex((item) => isSameTrack(item, track))
+    if (idx < 0) {
+      out.push(track)
+    } else {
+      const existing = out[idx]
+      const existingScore = trackPreferenceScore(existing)
+      const candidateScore = trackPreferenceScore(track)
+      if (candidateScore > existingScore) {
+        out[idx] = mergePreferredTrack(track, existing)
+      } else {
+        out[idx] = mergePreferredTrack(existing, track)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * 仅合并“确定是同一首”的条目（同 id / 同文件 / 归一化歌名与歌手完全一致）。
+ * 跨语言别名等疑似重复只由“清除重复歌曲”检出并交用户确认，不在加载/同步时静默合并。
+ */
+export function dedupeSameTracksStrict(tracks: Track[]): Track[] {
+  const out: Track[] = []
+  for (const track of tracks) {
+    const idx = out.findIndex((item) => isSameTrackStrong(item, track))
     if (idx < 0) {
       out.push(track)
     } else {

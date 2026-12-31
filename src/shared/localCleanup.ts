@@ -163,6 +163,8 @@ export function getTitleInfo(rawName: string): TitleInfo {
   // 去掉复制文件后缀：(1)、(2)、副本、copy、复件
   text = text.replace(/[（(\[【]\s*(?:\d{1,2}|副本|复件|copy(?:\s*\d+)?)\s*[)）\]】]/gi, ' ');
   text = text.replace(/\s*[-_—–]\s*(?:副本|复件|copy)(?:\s*\d+)?\s*$/gi, ' ');
+  // 去掉尾部重复下载编号：如「爱如潮水-8」「爱如潮水_3」「晴天 - 12」（仅分隔符+短数字，避免误伤歌名本身）
+  text = text.replace(/\s*[-_—–~]\s*\d{1,3}\s*(?=$|[（(\[【])/g, ' ');
 
   // 去合作艺人标记（feat. / ft. / featuring ...），直到括号/结尾
   text = text.replace(/\s*(?:\bfeat\.?|\bft\.?|\bfeaturing\b)\s+[^()（）[\]【】]*/gi, ' ');
