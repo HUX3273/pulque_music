@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { useState, type MouseEvent, type ReactNode } from 'react'
 import { Heart, MessageCircle } from 'lucide-react'
 import { cn, formatCount } from '@/lib/utils'
 
@@ -36,6 +36,8 @@ export interface CommentActionButtonProps extends CommonActionProps {
   badgeText?: string
   size?: number
   strokeWidth?: number
+  /** 自定义图标节点（播放页/歌词页气泡等）；传入后不再渲染默认 Lucide 评论图标 */
+  icon?: ReactNode
 }
 
 export function CommentActionButton({
@@ -43,6 +45,7 @@ export function CommentActionButton({
   badgeText,
   size = 24,
   strokeWidth = 1.8,
+  icon,
   className,
   iconClassName,
   badgeClassName,
@@ -63,7 +66,7 @@ export function CommentActionButton({
       tabIndex={tabIndex}
       disabled={disabled}
     >
-      <MessageCircle className={iconClassName} size={size} strokeWidth={strokeWidth} aria-hidden="true" />
+      {icon ?? <MessageCircle className={iconClassName} size={size} strokeWidth={strokeWidth} aria-hidden="true" />}
       {text ? <em className={cn('social-count-badge', badgeClassName)}>{text}</em> : null}
     </button>
   )

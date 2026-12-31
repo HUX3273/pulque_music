@@ -515,11 +515,70 @@ export function QqTrash(props: IconProps) {
   )
 }
 
-/** 播放页操作栏音效/桌面歌词波形图标 */
-export function QqWave(props: IconProps) {
+/** 播放页操作栏音效/桌面歌词波形图标（连续起伏曲线） */
+/** 播放页声音/桌面歌词开关图标（连续波浪，与参考图一致） */
+export function QqSoundWave(props: IconProps) {
   return (
     <svg {...base(props.size, props.className, props.style)}>
-      <path d="M4 10.2v3.6M7.4 7.2v9.6M10.8 4.8v14.4M14.2 8.2v7.6M17.6 6.4v11.2M21 10.6v2.8" strokeWidth="2" />
+      <path d="M3.6 16.6c1.6 0 1.8-1.4 2.1-2.8.3-1.3.9-2.4 1.8-2.4 1.1 0 1.3 1.5 1.5 3 .2 1.4.6 2.4 1.5 2.4 1 0 1.2-1.8 1.3-4.1.2-2.9.7-6.2 1.9-6.2 1.4 0 1.7 3.3 1.8 6.2.1 2.3.4 4.1 1.4 4.1.9 0 1.3-1 1.5-2.4.2-1.4.5-3 1.4-3 1 0 1.5 1.3 1.8 2.6" strokeWidth="1.8" />
+    </svg>
+  )
+}
+
+/** 桌面歌词开关（旧波浪图标保留兼容，造型与声音波形一致） */
+export function QqWave(props: IconProps) {
+  return <QqSoundWave {...props} />
+}
+
+/** 已下载完成：下箭头 + 弧形托 + 右下角小圆勾 */
+export function QqDownloadDone(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M11.2 4.6v9.2M7.8 10.6l3.4 3.4 3.4-3.4" strokeWidth="1.8" />
+      <path d="M4.2 16.2c.5 1.9 2.5 3.1 5.1 3.1 1.2 0 2.3-.2 3.2-.6" strokeWidth="1.8" />
+      <circle cx="17.6" cy="17.1" r="3.1" fill="currentColor" stroke="none" />
+      <path d="M16.3 17.1l.9.9 1.7-1.8" strokeWidth="1.5" style={{ stroke: 'var(--player-bg-deep, #2f6152)' }} />
+    </svg>
+  )
+}
+
+/** 操作栏评论气泡（空轮廓，无三点） */
+export function QqCommentBubble(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M20 11.3c0 4-3.6 7.2-8 7.2-1 0-2-.2-2.8-.5L4.8 19.7l1.3-3.5A6.8 6.8 0 0 1 4 11.3c0-4 3.6-7.2 8-7.2s8 3.2 8 7.2Z" strokeWidth="1.3" />
+    </svg>
+  )
+}
+
+/** 播放页评论右侧「更多」：两枚竖点 */
+export function QqMore2(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <circle cx="12" cy="8.2" r="1.65" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="15.8" r="1.65" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** 歌词页 Dock 评论气泡（气泡轮廓内嵌「弹」字） */
+export function QqCommentDan(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M21.4 11.4c0 4.3-4.1 7.8-9 7.8-1.1 0-2.2-.2-3.2-.5l-6 2.1 1.7-4.2a7.4 7.4 0 0 1-2.5-5.2c0-4.3 4.1-7.8 9-7.8s10 3.5 10 7.8Z" strokeWidth="1.35" />
+      <text x="12.4" y="14.9" textAnchor="middle" fontSize="8.8" fontWeight="500" fill="currentColor" stroke="none" fontFamily="system-ui, -apple-system, 'PingFang SC', sans-serif">弹</text>
+    </svg>
+  )
+}
+
+/** 歌词页 Dock 队列：圆角方框 + 两横线 + 右下四角星 */
+export function QqQueueBoxSparkle(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M10.8 3.6H8.2a4.6 4.6 0 0 0-4.6 4.6v7.6a4.6 4.6 0 0 0 4.6 4.6h4.9" strokeWidth="1.45" />
+      <path d="M20.4 11.2V8.2a4.6 4.6 0 0 0-4.6-4.6" strokeWidth="1.45" />
+      <path d="M7.6 8.9h6.8M7.6 12.7h4.8" strokeWidth="1.45" />
+      <path d="M17.3 12.9l1.05 2.65 2.65 1.05-2.65 1.05-1.05 2.65-1.05-2.65-2.65-1.05 2.65-1.05 1.05-2.65Z" fill="currentColor" stroke="none" />
     </svg>
   )
 }

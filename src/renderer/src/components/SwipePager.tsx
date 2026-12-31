@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { MOTION_EASE, MOTION_SETTLE_MS, resolvePagerTarget } from '@/lib/motion'
+import { MOTION_EASE, MOTION_SETTLE_MS, clamp } from '@/lib/motion'
 
 /**
  * 通用横向分页器：复用播放页封面/歌词切换的动效语言
  * - 1:1 跟手拖动，越界 0.28 阻尼，松手弹性吸附（cubic-bezier(0.22, 1, 0.36, 1) 0.36s）
  * - 当前页/相邻页按进度做 scale(0.94→1) 与 opacity(0.65→1) 视差过渡
  * - 纵向手势完全放行给子页面滚动
+ * - 手势在文档级命中：autoHeight 子页内容很少时，空白区域/页内任意位置也可左右滑
  * - 兼容只派发 touchstart + touchend（无 touchmove）的 WebView/输入注入
  */
 interface SwipePagerProps {
@@ -22,6 +23,8 @@ interface SwipePagerProps {
 }
 
 const SETTLE_RESET_MS = MOTION_SETTLE_MS + 60
+const DEFAULT_IGNORE =
+  "input, textarea, select, [contenteditable='true'], .range-slider, .mobile-sheet, .mobile-sheet-backdrop, .mobile-full-player, .mobile-mini-player, .qq-mini, [data-swipe-ignore]"
 
 export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSelector, className, autoHeight, children }: SwipePagerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -30,79 +33,93 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
   indexRef.current = index
   const posRef = useRef(index)
   const widthRef = useRef(0)
-  const liveRef = useRef({ count, onIndexChange, onProgress, ignoreSelector })
-  liveRef.current = { count, onIndexChange, onProgress, ignoreSelector }
+  const liveRef = useRef({ count, onIndexChange, onProgress, ignoreSelector, autoHeight })
+  liveRef.current = { count, onIndexChange, onProgress, ignoreSelector, autoHeight }
   const settleTimerRef = useRef<number | null>(null)
-  const pagesCacheRef = useRef<HTMLElement[]>([])
+  const heightRafRef = useRef(0)
+  const draggingRef = useRef(false)
+  const lastPaintPosRef = useRef(-1)
 
   const measure = () => {
     const viewport = viewportRef.current
     widthRef.current = viewport?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 400) || 400
-    const track = trackRef.current
-    if (track) pagesCacheRef.current = Array.from(track.children) as HTMLElement[]
     return widthRef.current
   }
 
+  /**
+   * 只移动 track 合成层：平移阶段不再逐页写 transform/opacity。
+   * 旧实现每帧遍历所有子页并改写 scale/opacity，搜索页 7 个面板、收藏页数百行列表时
+   * 会触发大量样式重算与整页栅格缩放，造成肉眼可见的小卡顿；现在跟手阶段仅一次
+   * track.style.transform 写入（translate3d 走 GPU 合成）。
+   */
   const paint = (pos: number, dx: number, withTransition: boolean) => {
     const track = trackRef.current
-    const viewport = viewportRef.current
-    if (!track || !viewport) return
+    if (!track) return
     const width = widthRef.current || measure()
-    let pages = pagesCacheRef.current
-    if (!pages.length || pages.length !== track.children.length) {
-      pages = Array.from(track.children) as HTMLElement[]
-      pagesCacheRef.current = pages
-    }
-    track.style.transition = withTransition ? `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}` : 'none'
-    track.style.transform = `translate3d(${(-pos * width + dx).toFixed(2)}px, 0, 0)`
-    const activePos = pos - dx / width
-    for (let i = 0; i < pages.length; i++) {
-      const el = pages[i]
-      const d = Math.abs(i - activePos)
-      const p = Math.max(0, 1 - d)
-      const scale = 0.94 + 0.06 * p
-      const opacity = d >= 1 ? 0.65 : 0.65 + 0.35 * p
-      el.style.transition = withTransition ? `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}, opacity 0.28s ease` : 'none'
-      el.style.transform = `scale(${scale.toFixed(4)})`
-      el.style.opacity = opacity.toFixed(3)
-    }
     if (withTransition) {
+      track.style.transition = `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}`
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
       settleTimerRef.current = window.setTimeout(() => {
         settleTimerRef.current = null
+        // 过渡结束后清掉 inline transition，避免后续外部布局/缩放变更被误过渡
         const tr = trackRef.current
-        if (tr) {
-          tr.style.transition = ''
-          for (let i = 0; i < pagesCacheRef.current.length; i++) {
-            pagesCacheRef.current[i].style.transition = ''
-          }
-        }
+        if (tr) tr.style.transition = ''
       }, SETTLE_RESET_MS)
+    } else {
+      track.style.transition = 'none'
     }
+    lastPaintPosRef.current = pos - dx / Math.max(1, width)
+    track.style.transform = `translate3d(${(-pos * width + dx).toFixed(2)}px, 0, 0)`
   }
 
-  const syncAutoHeight = () => {
-    if (!autoHeight) return
+  /** 跟手帧专用：只改 transform，零样式读取、零子页遍历 */
+  const paintDrag = (dx: number) => {
+    const track = trackRef.current
+    if (!track) return
+    const width = widthRef.current || measure()
+    const idx = indexRef.current
+    track.style.transform = `translate3d(${(-idx * width + dx).toFixed(2)}px, 0, 0)`
+  }
+
+  /**
+   * 读取真实布局高度（offsetHeight 不受页面拖动时 scale(0.94) 的 transform 影响）。
+   * 旧实现用 getBoundingClientRect().height，切换页/拖拽瞬间会把容器高度测成 94%，
+   * 造成页面“异常回缩”。
+   */
+  const syncAutoHeight = (targetIndex = indexRef.current) => {
+    if (!liveRef.current.autoHeight) return
+    if (draggingRef.current) return
     const viewport = viewportRef.current
     const track = trackRef.current
     if (!viewport || !track) return
-    const active = track.children[indexRef.current] as HTMLElement | undefined
+    const active = track.children[targetIndex] as HTMLElement | undefined
     if (!active) return
-    const h = Math.ceil(active.getBoundingClientRect().height)
-    if (h > 0) viewport.style.height = `${h}px`
+    const h = Math.max(active.offsetHeight || 0, Math.ceil(active.scrollHeight || 0))
+    if (h <= 0) return
+    const current = viewport.offsetHeight
+    if (Math.abs(current - h) > 0.5) viewport.style.height = `${h}px`
+  }
+
+  const scheduleAutoHeight = () => {
+    if (!liveRef.current.autoHeight || draggingRef.current) return
+    if (heightRafRef.current) return
+    heightRafRef.current = window.requestAnimationFrame(() => {
+      heightRafRef.current = 0
+      syncAutoHeight()
+    })
   }
 
   useLayoutEffect(() => {
     measure()
     posRef.current = index
     paint(index, 0, false)
+    if (autoHeight) syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 仅在切换页/页数变化时同步高度；其余内容变化由 ResizeObserver / MutationObserver 接管，
-  // 避免父级每次状态更新都强制读取布局（getBoundingClientRect）造成掉帧。
+  // 仅在切换页/页数变化时同步高度；拖动过程中不修改，避免跟手过程高度跳动
   useLayoutEffect(() => {
-    if (autoHeight) syncAutoHeight()
+    if (autoHeight) syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, count, autoHeight])
 
@@ -111,18 +128,26 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     const track = trackRef.current
     const viewport = viewportRef.current
     if (!track || !viewport) return
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncAutoHeight) : null
-    for (let i = 0; i < track.children.length; i++) ro?.observe(track.children[i] as HTMLElement)
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleAutoHeight()) : null
+    const observeChildren = () => {
+      if (!ro) return
+      for (let i = 0; i < track.children.length; i++) ro.observe(track.children[i] as HTMLElement)
+    }
+    observeChildren()
     const mo = typeof MutationObserver !== 'undefined'
       ? new MutationObserver(() => {
-          for (let i = 0; i < track.children.length; i++) ro?.observe(track.children[i] as HTMLElement)
-          syncAutoHeight()
+          observeChildren()
+          scheduleAutoHeight()
         })
       : null
     mo?.observe(track, { childList: true, subtree: true, characterData: true })
-    const onResize = () => syncAutoHeight()
+    const onResize = () => scheduleAutoHeight()
     window.addEventListener('resize', onResize)
     return () => {
+      if (heightRafRef.current) {
+        window.cancelAnimationFrame(heightRafRef.current)
+        heightRafRef.current = 0
+      }
       ro?.disconnect()
       mo?.disconnect()
       window.removeEventListener('resize', onResize)
@@ -135,7 +160,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     if (Math.abs(posRef.current - index) < 0.001) return
     posRef.current = index
     paint(index, 0, true)
-    syncAutoHeight()
+    syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, count])
 
@@ -143,9 +168,16 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     const viewport = viewportRef.current
     if (!viewport) return
     let resizeTimer = 0
+    let lastWidth = viewport.clientWidth
+
     const onResize = () => {
+      const nextWidth = viewport.clientWidth
+      // 高度变化（autoHeight 过渡）不能触发重新 paint，否则会打断 360ms 吸附过渡导致视觉回缩
+      if (Math.abs(nextWidth - lastWidth) < 1) return
+      lastWidth = nextWidth
       if (resizeTimer) window.clearTimeout(resizeTimer)
       resizeTimer = window.setTimeout(() => {
+        if (draggingRef.current) return
         measure()
         paint(indexRef.current, 0, false)
         if (autoHeight) syncAutoHeight()
@@ -157,11 +189,13 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
 
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
-    let dx = 0
     let raf = 0
     let pendingDx = 0
     let suppressClick = false
     let clickResetTimer = 0
+    let recentDx = 0
+    let recentAt = 0
+    let samples: { dx: number; t: number }[] = []
 
     const onClickCapture = (e: MouseEvent) => {
       if (!suppressClick) return
@@ -170,45 +204,101 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       e.stopPropagation()
     }
 
-    const commit = (delta: number, dt: number, allow: boolean) => {
-      const { count: total, onIndexChange: change } = liveRef.current
+    const armClickSuppress = () => {
+      suppressClick = true
+      if (clickResetTimer) window.clearTimeout(clickResetTimer)
+      clickResetTimer = window.setTimeout(() => {
+        suppressClick = false
+      }, 360)
+    }
+
+    const finishDrag = (target: number, changed: boolean) => {
+      draggingRef.current = false
+      viewport.classList.remove('is-dragging')
+      posRef.current = target
+      if (changed) liveRef.current.onIndexChange(target)
+    }
+
+    const commit = (allow: boolean) => {
+      const { count: total } = liveRef.current
       const idx = indexRef.current
       const width = widthRef.current || measure()
-      // 统一的横向滑动判定：距离阈值（宽 18% / 最小 64px）或快速甩动（>0.45px/ms 且 >36px）
-      const target = allow ? resolvePagerTarget(idx, total, delta, dt, width) : idx
-      posRef.current = target
-      paint(target, 0, true)
-      if (target !== idx) {
-        change(target)
+      const farDistance = Math.max(64, width * 0.18)
+      const finalDx = pendingDx
+      const velocityDx = recentDx
+      const velocityDt = Math.max(16, Date.now() - recentAt)
+      const far = Math.abs(finalDx) > farDistance
+      const fast = Math.abs(velocityDx) / velocityDt > 0.45 && Math.abs(finalDx) > 36
+      let target = idx
+      if (allow && (far || fast) && finalDx !== 0) {
+        target = clamp(idx + (finalDx < 0 ? 1 : -1), 0, Math.max(0, total - 1))
       }
+      paint(target, 0, true)
+      liveRef.current.onProgress?.(target)
+      finishDrag(target, target !== idx)
+    }
+
+    const isHorizontallyScrollable = (node: Element, root: Element) => {
+      let cur: Element | null = node
+      let depth = 0
+      while (cur && cur !== root && cur !== viewport && depth < 16) {
+        const cs = window.getComputedStyle(cur)
+        const ox = cs.overflowX
+        if ((ox === 'auto' || ox === 'scroll') && cur.scrollWidth > cur.clientWidth + 4) return true
+        cur = cur.parentElement
+        depth++
+      }
+      return false
+    }
+
+    const acceptableStart = (t: Touch): Element | null => {
+      if (!viewport.isConnected) return null
+      const rect = viewport.getBoundingClientRect()
+      if (rect.width < 20 || rect.height < 1) return null
+      const x = t.clientX
+      const y = t.clientY
+      if (x < rect.left || x > rect.right) return null
+      if (y < rect.top) return null
+      const root = (viewport.closest('.mobile-main') || viewport.closest('.mobile-page-wrap') || document.body) as Element
+      const rootRect = root === document.body ? { bottom: window.innerHeight } : root.getBoundingClientRect()
+      if (liveRef.current.autoHeight) {
+        // 自适应高度：从分页器顶部到整页滚动视口底部（含内容很少时的空白区域）都接收手势
+        if (y > rootRect.bottom + 0.5) return null
+      } else if (y > rect.bottom + 0.5) {
+        return null
+      }
+      const hit = document.elementFromPoint(x, y) as Element | null
+      if (!hit) return null
+      if (root !== document.body && !root.contains(hit)) return null
+      const ignore = [DEFAULT_IGNORE, liveRef.current.ignoreSelector || ''].filter(Boolean).join(', ')
+      const hitTarget = hit.closest(ignore)
+      if (hitTarget) return null
+      const hitPager = hit.closest('.swipe-pager')
+      if (hitPager && hitPager !== viewport) return null
+      if (isHorizontallyScrollable(hit, root)) return null
+      return hit
     }
 
     const onStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return
-      const target = e.target as HTMLElement | null
-      const ignore = liveRef.current.ignoreSelector
-      if (target && ignore && target.closest(ignore)) return
       const t = e.touches[0]
+      const hit = acceptableStart(t)
+      if (!hit) return
       start = { x: t.clientX, y: t.clientY, t: Date.now() }
       locked = null
-      dx = 0
       pendingDx = 0
+      recentDx = 0
+      recentAt = start.t
+      samples = [{ dx: 0, t: start.t }]
       suppressClick = false
-      // 手势开始时只测量一次宽度，拖动过程逐帧只用缓存值，避免每帧触发布局计算
-      measure()
-      if (settleTimerRef.current) {
-        window.clearTimeout(settleTimerRef.current)
-        settleTimerRef.current = null
-      }
     }
 
     const applyDrag = () => {
       raf = 0
-      const idx = indexRef.current
-      const width = widthRef.current || measure()
-      paint(idx, pendingDx, false)
-      const pos = Math.max(0, Math.min(liveRef.current.count - 1, idx - pendingDx / Math.max(1, width)))
-      liveRef.current.onProgress?.(pos)
+      paintDrag(pendingDx)
+      const width = widthRef.current || 1
+      const pos = clamp(indexRef.current - pendingDx / Math.max(1, width), 0, Math.max(0, liveRef.current.count - 1))
+      if (liveRef.current.onProgress) liveRef.current.onProgress(pos)
     }
 
     const onMove = (e: TouchEvent) => {
@@ -224,6 +314,11 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
           start = null
           return
         }
+        if (locked === 'h') {
+          draggingRef.current = true
+          viewport.classList.add('is-dragging')
+          if (trackRef.current) trackRef.current.style.transition = 'none'
+        }
       }
       if (locked !== 'h') return
       if (e.cancelable) e.preventDefault()
@@ -232,8 +327,14 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       let nx = mx
       if ((idx === 0 && nx > 0) || (idx === liveRef.current.count - 1 && nx < 0)) nx *= 0.28
       const max = width * 0.94
-      pendingDx = Math.max(-max, Math.min(max, nx))
-      dx = mx
+      const nextDx = clamp(nx, -max, max)
+      if (nextDx === pendingDx) return
+      pendingDx = nextDx
+      const now = Date.now()
+      samples.push({ dx: pendingDx, t: now })
+      while (samples.length > 2 && now - samples[0].t > 120) samples.shift()
+      recentDx = pendingDx - samples[0].dx
+      recentAt = samples[0].t
       if (!raf) raf = window.requestAnimationFrame(applyDrag)
     }
 
@@ -249,15 +350,8 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       if (locked === 'h') {
         const delta = pendingDx
         locked = null
-        // 横向拖动结束后 WebView 仍可能派发一次 click，捕获阶段拦截避免误触子页内的按钮/歌曲行
-        if (Math.abs(delta) > 6) {
-          suppressClick = true
-          if (clickResetTimer) window.clearTimeout(clickResetTimer)
-          clickResetTimer = window.setTimeout(() => {
-            suppressClick = false
-          }, 320)
-        }
-        commit(delta, dt, true)
+        if (Math.abs(delta) > 6) armClickSuppress()
+        commit(true)
         return
       }
       // 兜底：无 touchmove 时用起止坐标判断横向滑动
@@ -266,54 +360,70 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         const mx = ct.clientX - st.x
         const my = ct.clientY - st.y
         if (dt < 1500 && Math.abs(mx) >= 48 && Math.abs(mx) > Math.abs(my) * 1.35) {
-          suppressClick = true
-          if (clickResetTimer) window.clearTimeout(clickResetTimer)
-          clickResetTimer = window.setTimeout(() => {
-            suppressClick = false
-          }, 320)
-          commit(mx, dt, true)
+          armClickSuppress()
+          pendingDx = mx
+          recentDx = mx
+          recentAt = Date.now() - Math.max(16, dt)
+          commit(true)
+          return
         }
       }
       locked = null
-      dx = 0
+      pendingDx = 0
     }
 
     const onCancel = () => {
-      if (!start) return
+      if (!start) {
+        if (draggingRef.current) {
+          draggingRef.current = false
+          viewport.classList.remove('is-dragging')
+          paint(indexRef.current, 0, true)
+          liveRef.current.onProgress?.(indexRef.current)
+        }
+        return
+      }
       start = null
       locked = null
-      dx = 0
+      pendingDx = 0
       if (raf) {
         window.cancelAnimationFrame(raf)
         raf = 0
       }
+      draggingRef.current = false
+      viewport.classList.remove('is-dragging')
       paint(indexRef.current, 0, true)
       liveRef.current.onProgress?.(indexRef.current)
+      if (liveRef.current.autoHeight) syncAutoHeight(indexRef.current)
     }
 
-    viewport.addEventListener('touchstart', onStart, { passive: true })
-    viewport.addEventListener('touchmove', onMove, { passive: false })
-    viewport.addEventListener('touchend', onEnd, { passive: true })
-    viewport.addEventListener('touchcancel', onCancel, { passive: true })
-    viewport.addEventListener('click', onClickCapture, true)
+    // 文档级监听：autohEight 页面内容很少时，空白区域及页面任意位置都能触发行滑
+    document.addEventListener('touchstart', onStart, { passive: true, capture: true })
+    document.addEventListener('touchmove', onMove, { passive: false, capture: true })
+    document.addEventListener('touchend', onEnd, { passive: true, capture: true })
+    document.addEventListener('touchcancel', onCancel, { passive: true, capture: true })
+    document.addEventListener('click', onClickCapture, true)
     return () => {
       if (raf) window.cancelAnimationFrame(raf)
       if (resizeTimer) window.clearTimeout(resizeTimer)
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
       if (clickResetTimer) window.clearTimeout(clickResetTimer)
+      if (heightRafRef.current) {
+        window.cancelAnimationFrame(heightRafRef.current)
+        heightRafRef.current = 0
+      }
       ro?.disconnect()
       window.removeEventListener('resize', onResize)
-      viewport.removeEventListener('touchstart', onStart)
-      viewport.removeEventListener('touchmove', onMove)
-      viewport.removeEventListener('touchend', onEnd)
-      viewport.removeEventListener('touchcancel', onCancel)
-      viewport.removeEventListener('click', onClickCapture, true)
+      document.removeEventListener('touchstart', onStart, true)
+      document.removeEventListener('touchmove', onMove, true)
+      document.removeEventListener('touchend', onEnd, true)
+      document.removeEventListener('touchcancel', onCancel, true)
+      document.removeEventListener('click', onClickCapture, true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return (
-    <div className={`swipe-pager${autoHeight ? ' swipe-pager-auto' : ''}${className ? ` ${className}` : ''}`} ref={viewportRef}>
+    <div className={`swipe-pager${autoHeight ? ' swipe-pager-auto' : ''}${className ? ` ${className}` : ''}`} ref={viewportRef} data-swipe-pager="true">
       <div className="swipe-pager-track" ref={trackRef}>
         {children}
       </div>

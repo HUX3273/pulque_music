@@ -219,8 +219,8 @@ export function installMobileShim(): void {
         } catch {
           nativeInfo = null
         }
-        const version = String(nativeInfo?.version || '1.7.6')
-        const versionCode = Number(nativeInfo?.build || 0) || 20
+        const version = String(nativeInfo?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0'))
+        const versionCode = Number(nativeInfo?.build || 0) || (typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 0)
         return {
           version,
           versionCode,

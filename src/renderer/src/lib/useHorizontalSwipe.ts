@@ -8,6 +8,8 @@ interface HorizontalSwipeOptions {
   onNext: () => void
   onPrev: () => void
   ignoreSelector?: string
+  /** 手势监听热区（默认是元素自身）；可指向全屏层，让面板外沿/屏幕边缘滑动也能拖动面板 */
+  surfaceRef?: RefObject<HTMLElement | null>
 }
 
 /**
@@ -20,10 +22,12 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
   const optsRef = useRef(options)
   optsRef.current = options
   const enabled = options.enabled !== false
+  const surfaceRef = options.surfaceRef
 
   useEffect(() => {
     const el = ref.current
-    if (!el || !enabled) return
+    const surface = surfaceRef?.current || el
+    if (!el || !surface || !enabled) return
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
     let dx = 0
@@ -160,18 +164,18 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     const onEnd = () => finish(true)
     const onCancel = () => finish(false)
 
-    el.addEventListener('touchstart', onStart, { passive: true })
-    el.addEventListener('touchmove', onMove, { passive: false })
-    el.addEventListener('touchend', onEnd, { passive: true })
-    el.addEventListener('touchcancel', onCancel, { passive: true })
+    surface.addEventListener('touchstart', onStart, { passive: true })
+    surface.addEventListener('touchmove', onMove, { passive: false })
+    surface.addEventListener('touchend', onEnd, { passive: true })
+    surface.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
       if (raf) window.cancelAnimationFrame(raf)
       if (resetTimer) window.clearTimeout(resetTimer)
       if (commitTimer) window.clearTimeout(commitTimer)
-      el.removeEventListener('touchstart', onStart)
-      el.removeEventListener('touchmove', onMove)
-      el.removeEventListener('touchend', onEnd)
-      el.removeEventListener('touchcancel', onCancel)
+      surface.removeEventListener('touchstart', onStart)
+      surface.removeEventListener('touchmove', onMove)
+      surface.removeEventListener('touchend', onEnd)
+      surface.removeEventListener('touchcancel', onCancel)
     }
-  }, [ref, enabled])
+  }, [ref, enabled, surfaceRef])
 }

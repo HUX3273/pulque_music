@@ -23,7 +23,7 @@ export function MobileUpdateModal({
   const [loading, setLoading] = useState(false)
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [error, setError] = useState('')
-  const [currentVersion, setCurrentVersion] = useState('1.7.6')
+  const [currentVersion, setCurrentVersion] = useState(() => (typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : ''))
   const [downloading, setDownloading] = useState(false)
   const [downloadedPath, setDownloadedPath] = useState('')
   const [installError, setInstallError] = useState('')
@@ -36,7 +36,7 @@ export function MobileUpdateModal({
     setInstallError('')
     try {
       const appInfo: any = await window.pulque.app.info()
-      const version = String(appInfo?.version || '1.2.0')
+      const version = String(appInfo?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''))
       setCurrentVersion(version)
       const mobile = appInfo?.platform === 'android'
       let result: any = await window.pulque.update.check(mobile ? Number(appInfo?.versionCode || 0) : version)
@@ -65,7 +65,7 @@ export function MobileUpdateModal({
       setInstallError('')
       window.pulque.app
         .info()
-        .then((appInfo: any) => setCurrentVersion(String(appInfo?.version || '1.2.0')))
+        .then((appInfo: any) => setCurrentVersion(String(appInfo?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''))))
         .catch(() => undefined)
       return
     }

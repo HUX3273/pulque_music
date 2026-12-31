@@ -69,9 +69,24 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
     }
   }
 
+  // 部分音源（尤其双语 LRC / KRC 转换后的文本）把原文和翻译写成同一时间戳的两行：
+  // 旧逻辑会把两行当成两条独立歌词，导致同一时刻高亮落在后一行（翻译）上，
+  // 且翻译以正文大字号显示、翻译开关对其无效。这里先按时间戳合并为「原文 + 小字翻译」。
+  const inlineMerged: LyricLine[] = []
+  for (const line of main.lines) {
+    const prev = inlineMerged[inlineMerged.length - 1]
+    if (prev && line.time >= prev.time && line.time - prev.time <= 60) {
+      // 同一句原文与译文可能完全同时间戳，也可能相差几十毫秒（KRC 逐句转换时常见）
+      if (line.text === prev.text) continue
+      prev.translation = prev.translation ? `${prev.translation} / ${line.text}` : line.text
+      continue
+    }
+    inlineMerged.push({ time: line.time, text: line.text })
+  }
+
   const trans = translationRaw ? parseTimestampLines(translationRaw).lines : []
-  const lines: LyricLine[] = main.lines.map((line, index) => {
-    let translation: string | undefined
+  const lines: LyricLine[] = inlineMerged.map((line, index) => {
+    let translation: string | undefined = line.translation
     if (trans.length) {
       let best: { time: number; text: string } | null = null
       let bestDiff = Infinity
@@ -84,7 +99,7 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
       }
       if (best && bestDiff <= 1200 && best.text !== line.text) {
         translation = best.text
-      } else if (trans.length === main.lines.length && trans[index]?.text !== line.text) {
+      } else if (trans.length === inlineMerged.length && trans[index]?.text !== line.text) {
         translation = trans[index]?.text
       }
     }

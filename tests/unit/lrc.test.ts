@@ -31,6 +31,30 @@ describe('parseLyrics', () => {
     expect(parsed.lines).toEqual([])
     expect(parsed.synced).toBe(false)
   })
+
+  it('merges bilingual lines sharing one timestamp into original text + small translation', () => {
+    const lrc = [
+      '[00:01.00]Hello world',
+      '[00:01.00]你好世界',
+      '[00:03.50]Second line',
+      '[00:03.50]第二句'
+    ].join('\n')
+    const parsed = parseLyrics(lrc)
+    expect(parsed.lines).toHaveLength(2)
+    expect(parsed.lines[0]).toMatchObject({ time: 1000, text: 'Hello world', translation: '你好世界' })
+    expect(parsed.lines[1]).toMatchObject({ time: 3500, text: 'Second line', translation: '第二句' })
+    expect(parsed.hasTranslation).toBe(true)
+    // 高亮必须落在原文行，而不是译文行
+    expect(findActiveLine(parsed.lines, 1500)).toBe(0)
+  })
+
+  it('merges bilingual lines whose timestamps differ by a few dozen milliseconds', () => {
+    const lrc = ['[00:01.00]Original', '[00:01.03]译文', '[00:04.00]Next', '[00:04.00]下一句'].join('\n')
+    const parsed = parseLyrics(lrc)
+    expect(parsed.lines).toHaveLength(2)
+    expect(parsed.lines[0]).toMatchObject({ time: 1000, text: 'Original', translation: '译文' })
+    expect(parsed.lines[1]).toMatchObject({ time: 4000, text: 'Next', translation: '下一句' })
+  })
 })
 
 describe('lyric timeline', () => {

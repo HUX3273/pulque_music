@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { MicVocal, Music2 } from 'lucide-react'
 import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
@@ -70,6 +70,15 @@ export function LyricsView({
   const rootStyle: CSSProperties | undefined = fontSize ? ({ ['--lyric-font-size' as any]: `${fontSize}px` } as CSSProperties) : undefined
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [storeActiveIndex, setStoreActiveIndex] = useState(-1)
+  const scrollAnimRef = useRef(0)
+  const lastParsedRef = useRef<ParsedLyrics | null>(null)
+
+  const cancelAutoScroll = useCallback(() => {
+    if (scrollAnimRef.current) {
+      window.cancelAnimationFrame(scrollAnimRef.current)
+      scrollAnimRef.current = 0
+    }
+  }, [])
 
   const propActiveIndex = useMemo(() => {
     if (!parsed || !parsed.synced) return -1
@@ -110,16 +119,53 @@ export function LyricsView({
   }, [parsed, activeIndex, showTranslation, onSeek])
 
   useEffect(() => {
-    if (!autoScroll) return
+    if (!autoScroll) {
+      cancelAutoScroll()
+      return
+    }
     const container = containerRef.current
-    if (!container || !parsed || !parsed.synced) return
+    if (!container || !parsed || !parsed.synced) {
+      cancelAutoScroll()
+      return
+    }
     const el = container.querySelector(activeIndex >= 0 ? '.lyric-line.active' : '.lyric-line') as HTMLElement | null
     if (!el) return
     const top = el.offsetTop - container.clientHeight * scrollRatio + el.clientHeight / 2
-    const target = Math.max(0, top)
-    if (Math.abs(container.scrollTop - target) <= 1) return
-    container.scrollTo({ top: target, behavior: 'smooth' })
-  }, [activeIndex, parsed, scrollRatio, autoScroll])
+    const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, top))
+    const parsedChanged = lastParsedRef.current !== parsed
+    lastParsedRef.current = parsed
+    cancelAutoScroll()
+    if (parsedChanged) {
+      // 切歌/首次解析时直接定位到当前行，不做长距离滚动动画
+      container.scrollTop = target
+      return
+    }
+    const startTop = container.scrollTop
+    const dist = target - startTop
+    if (Math.abs(dist) <= 1) return
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reduce) {
+      container.scrollTop = target
+      return
+    }
+    // 自制动效滚动：WebView 原生 behavior:'smooth' 在部分安卓机型上会卡顿/跳帧，且无法中途取消
+    const duration = Math.max(320, Math.min(620, 300 + Math.abs(dist) * 0.4))
+    const startAt = performance.now()
+    const step = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - startAt) / duration))
+      const eased = 1 - Math.pow(1 - t, 4)
+      container.scrollTop = startTop + dist * eased
+      if (t < 1) {
+        scrollAnimRef.current = window.requestAnimationFrame(step)
+      } else {
+        scrollAnimRef.current = 0
+        container.scrollTop = target
+      }
+    }
+    scrollAnimRef.current = window.requestAnimationFrame(step)
+  }, [activeIndex, parsed, scrollRatio, autoScroll, cancelAutoScroll])
+
+  useEffect(() => cancelAutoScroll, [cancelAutoScroll])
 
   if (loading) {
     return (
@@ -176,7 +222,13 @@ export function LyricsView({
   }
 
   return (
-    <div ref={containerRef} className={cn('lyrics-view', `lyrics-${variant}`, className)} style={rootStyle}>
+    <div
+      ref={containerRef}
+      className={cn('lyrics-view', `lyrics-${variant}`, className)}
+      style={rootStyle}
+      onTouchStart={cancelAutoScroll}
+      onWheel={cancelAutoScroll}
+    >
       <div className="lyrics-inner">
         {header}
         {activeIndex < 0 && (
