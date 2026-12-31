@@ -351,6 +351,7 @@ public class PlaybackService extends Service {
     private OkHttpClient httpClient;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private WifiManager.WifiLock wifiPerfLock;
     // 音频焦点统一由 WebView 内的 Chromium 媒体栈持有：
     // Android WebView 的 HTMLAudioElement 自带 AudioFocusDelegate（onSuspend/onResume/onStartDucking），
     // 若服务端再申请一次 AUDIOFOCUS_GAIN，会与同进程的 Chromium 互相抢占，导致刚开始播放就被系统判 LOSS 而暂停。
@@ -377,6 +378,16 @@ public class PlaybackService extends Service {
                     if (!wifiLock.isHeld()) wifiLock.acquire();
                 } else if (wifiLock.isHeld()) {
                     wifiLock.release();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (wifiPerfLock != null) {
+                if (active) {
+                    if (!wifiPerfLock.isHeld()) wifiPerfLock.acquire();
+                } else if (wifiPerfLock.isHeld()) {
+                    wifiPerfLock.release();
                 }
             }
         } catch (Exception ignored) {
@@ -464,9 +475,15 @@ public class PlaybackService extends Service {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
                 @SuppressWarnings("deprecation")
-                int mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
-                wifiLock = wm.createWifiLock(mode, "PulqueMusic:Streaming");
-                wifiLock.setReferenceCounted(false);
+                // WIFI_MODE_FULL_HIGH_PERF 在 Android 10+ 被当作“仅亮屏时低延迟”，息屏后 Wi-Fi 仍会进入省电模式，
+                // 造成在线音频流断断续续（一卡一卡、亮屏恢复）。改为同时持有 FULL（息屏也保持 Wi-Fi 射频常开）
+                // 与 HIGH_PERF（亮屏时低延迟）两把锁，暂停/停止时一起释放。
+                WifiManager.WifiLock fullLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL, "PulqueMusic:Streaming");
+                fullLock.setReferenceCounted(false);
+                wifiLock = fullLock;
+                WifiManager.WifiLock perfLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PulqueMusic:StreamingPerf");
+                perfLock.setReferenceCounted(false);
+                wifiPerfLock = perfLock;
             }
         } catch (Exception ignored) {
         }

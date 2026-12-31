@@ -72,6 +72,13 @@ export interface MusicFreeStorage {
   set: (key: string, value: string) => Promise<void> | void
 }
 
+export const SLOW_MUSICFREE_PLATFORM = '拾光·QQ音乐（夏·立夏）'
+
+/** QQ 音乐插件取链会按音质串行请求多次外部接口，慢且容易卡住；调用方应直接走其它音源匹配。 */
+export function isSlowMusicFreePlatform(platform?: string): boolean {
+  return platform === SLOW_MUSICFREE_PLATFORM
+}
+
 export interface MusicFreePluginInfo {
   name: string
   platform: string
@@ -360,11 +367,12 @@ export async function validateAudioUrl(
   adapter: MusicFreeAdapter,
   url: string,
   track: Pick<Track, 'duration'>,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  probeTimeoutMs = 9000
 ): Promise<AudioValidation> {
   let probe: MusicFreeProbeResult
   try {
-    probe = await withTimeout(adapter.probeAudio({ url, headers }), 9000, { status: 0 })
+    probe = await withTimeout(adapter.probeAudio({ url, headers }), Math.max(800, probeTimeoutMs), { status: 0 })
   } catch {
     return { ok: false, reason: '音频地址探测失败' }
   }
@@ -746,13 +754,20 @@ export class MusicFreeService {
     const mergedResults = await new Promise<Track[][]>((resolve) => {
       let settled = false
       let pending = targets.length
-      let extended = false
       let graceTimer: ReturnType<typeof setTimeout> | null = null
+      let softTimer: ReturnType<typeof setTimeout> | null = null
+      let hardTimer: ReturnType<typeof setTimeout> | null = null
       const finish = () => {
         if (settled) return
         settled = true
         if (graceTimer) clearTimeout(graceTimer)
+        if (softTimer) clearTimeout(softTimer)
+        if (hardTimer) clearTimeout(hardTimer)
         resolve(collected)
+      }
+      const scheduleGrace = (ms = 350) => {
+        if (settled || graceTimer) return
+        graceTimer = setTimeout(finish, ms)
       }
       const check = () => {
         if (settled) return
@@ -760,19 +775,14 @@ export class MusicFreeService {
           finish()
           return
         }
-        if (extended && collected.some((list) => list.length > 0) && !graceTimer) {
-          graceTimer = setTimeout(finish, 250)
-        }
+        if (collected.some((list) => list.length > 0)) scheduleGrace(350)
       }
-      setTimeout(() => {
+      // 只要任意插件先返回结果，最多再等 350ms 收齐其它平台，避免慢/挂起插件拖住整个搜索。
+      softTimer = setTimeout(() => {
         if (settled) return
-        if (collected.some((list) => list.length > 0)) {
-          finish()
-          return
-        }
-        extended = true
-        setTimeout(finish, 6500)
-      }, 6500)
+        if (collected.some((list) => list.length > 0)) finish()
+      }, 3800)
+      hardTimer = setTimeout(finish, 7500)
       targets.forEach((info, index) => {
         const run = async (): Promise<Track[]> => {
           const plugin = await withTimeout(
@@ -881,8 +891,14 @@ export class MusicFreeService {
     }
   }
 
-  async resolveMedia(track: Track, br = 320, forceRefresh = false): Promise<MusicFreeMediaResult | null> {
+  async resolveMedia(
+    track: Track,
+    br = 320,
+    forceRefresh = false,
+    shouldAbort?: () => boolean
+  ): Promise<MusicFreeMediaResult | null> {
     if (!track.mfPlatform) return null
+    if (shouldAbort?.()) return null
     const key = `${track.mfPlatform}:${track.mfId || track.id}:${br}`
     if (!forceRefresh) {
       const hit = this.mediaCache.get(key)
@@ -897,13 +913,20 @@ export class MusicFreeService {
     const desired = br >= 740 ? ['super', 'high', 'standard', 'low'] : br >= 192 ? ['standard', 'high', 'low'] : ['low', 'standard']
     const qualities = desired.filter((q) => supported.includes(q))
     let lastReason = ''
+    // 单个 MusicFree 音源必须有明确时间预算：慢插件/慢探测不能把整次播放或下载拖到超时。
+    const deadline = Date.now() + 7000
     for (const quality of qualities) {
+      if (shouldAbort?.()) break
+      const remaining = deadline - Date.now()
+      if (remaining < 1000) break
       try {
         const media: any = await withTimeout(
           Promise.resolve().then(() => plugin.api.getMediaSource(raw, quality)),
-          9000,
+          Math.min(4500, remaining),
           null
         )
+        if (shouldAbort?.()) break
+        if (!media || Date.now() >= deadline) continue
         const url = String(media?.url || '').trim()
         if (!url) continue
         if (media?.trial || media?.isTrial || media?.is_trial) continue
@@ -915,7 +938,8 @@ export class MusicFreeService {
           }
           if (Object.keys(clean).length) mediaHeaders = clean
         }
-        const validation = await validateAudioUrl(this.adapter, url, track, mediaHeaders)
+        const probeBudget = Math.max(1000, Math.min(3500, deadline - Date.now()))
+        const validation = await validateAudioUrl(this.adapter, url, track, mediaHeaders, probeBudget)
         if (!validation.ok) {
           lastReason = validation.reason || '音频校验未通过'
           continue
@@ -936,7 +960,7 @@ export class MusicFreeService {
         continue
       }
     }
-    this.mediaCache.set(key, { expiresAt: Date.now() + 30_000, value: null })
+    this.mediaCache.set(key, { expiresAt: Date.now() + 20_000, value: null })
     if (lastReason) {
       // reason retained for callers through null; detailed error is surfaced by validation logs if needed
     }

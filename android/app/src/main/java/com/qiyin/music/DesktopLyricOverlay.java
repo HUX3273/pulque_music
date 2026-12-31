@@ -12,6 +12,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -101,11 +102,28 @@ public class DesktopLyricOverlay {
     private int screenWidth;
     private int screenHeight;
 
+    private boolean isScreenInteractive() {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
     private final Runnable frameRunnable = new Runnable() {
         @Override
         public void run() {
             if (!attached) {
                 frameLoopActive = false;
+                return;
+            }
+            // 息屏后窗口已不可见，停止 60fps 逐字插值与重复重绘，避免悬浮窗在后台空转抢占 CPU；
+            // 亮屏后自动恢复。
+            if (!isScreenInteractive()) {
+                frameLoopActive = false;
+                handler.removeCallbacks(this);
+                if (karaoke && playing && !hiding) handler.postDelayed(this, 500);
                 return;
             }
             updateProgressFrame();
@@ -947,6 +965,7 @@ public class DesktopLyricOverlay {
 
     private void updateProgressFrame() {
         if (currentView == null) return;
+        if (!isScreenInteractive()) return;
         float value;
         if (!karaoke) {
             value = 1f;
@@ -971,6 +990,18 @@ public class DesktopLyricOverlay {
     /** 播放中且为同步歌词时保持 60fps 进度插值；暂停或非同步歌词时停止轮询，避免无意义耗电。 */
     private void syncFrameLoop() {
         boolean need = attached && karaoke && playing && !hiding;
+        if (!isScreenInteractive()) {
+            // 息屏期间只保留低频亮屏探测，不进行 60fps 绘制
+            if (need) {
+                frameLoopActive = false;
+                handler.removeCallbacks(frameRunnable);
+                handler.postDelayed(frameRunnable, 500);
+            } else if (frameLoopActive) {
+                frameLoopActive = false;
+                handler.removeCallbacks(frameRunnable);
+            }
+            return;
+        }
         if (need) {
             if (!frameLoopActive) {
                 frameLoopActive = true;

@@ -140,4 +140,30 @@ describe('本地音乐体检', () => {
     expect(localTrackQualityGrade(low)).toEqual({ label: '64K', level: 'low' })
     expect(report.items.find((i) => i.track.id === 'local:r')?.qualityGrade).toBe('64K')
   })
+
+  it('歌单/收藏去重支持优先保留有本地资源的靠后条目', () => {
+    const first: Track = { id: 'net-1', source: 'netease', name: '晴天', artist: ['周杰伦'], album: '叶惠美', duration: 240_000 }
+    const second: Track = { ...first, id: 'net-2' }
+    const localOne: Track = {
+      id: 'local:1',
+      source: 'local',
+      name: '晴天',
+      artist: ['周杰伦'],
+      album: '叶惠美',
+      duration: 240_000,
+      filePath: '/Music/晴天.mp3'
+    }
+    expect(findDuplicateTrackIndices([first, second])).toEqual([1])
+    expect(
+      findDuplicateTrackIndices([first, localOne], {
+        preferKeep: (track) => (track.source === 'local' && track.filePath ? 2 : 0)
+      })
+    ).toEqual([0])
+    const third = { ...second, id: 'net-3', source: 'local' as const, filePath: undefined }
+    expect(
+      findDuplicateTrackIndices([first, second, localOne, third], {
+        preferKeep: (track) => (track.source === 'local' && track.filePath ? 2 : track.source === 'local' ? 1 : 0)
+      })
+    ).toEqual([0, 1, 3])
+  })
 })

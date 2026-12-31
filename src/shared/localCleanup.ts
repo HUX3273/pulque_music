@@ -355,11 +355,32 @@ export function areLocalTracksDuplicate(a: Track, b: Track): boolean {
  * 复用本地音乐查重规则为任意曲目列表（歌单/收藏等）查找重复项：
  * 保留每组重复中的第一首，返回其余重复项在列表中的下标。
  */
-export function findDuplicateTrackIndices(tracks: Track[]): number[] {
+export interface DuplicateTrackScanOptions {
+  /**
+   * 同组重复中优先保留该曲目的判定/权重（数值越大越优先；true 视作 1）。
+   * 例如：本地实际文件优先于仅匹配到本地资源的在线条目，两者又优先于无本地资源的条目。
+   */
+  preferKeep?: (track: Track, index: number) => boolean | number;
+}
+
+/**
+ * 复用本地音乐查重规则为任意曲目列表（歌单/收藏等）查找重复项：
+ * 默认保留每组重复中的第一首；传入 preferKeep 时优先保留符合条件的曲目（同组同等条件下仍保留靠前者）。
+ * 返回需要移除的重复项在列表中的下标（升序）。
+ */
+export function findDuplicateTrackIndices(tracks: Track[], options: DuplicateTrackScanOptions = {}): number[] {
   const list = tracks || [];
-  const duplicateIndices: number[] = [];
+  const priorities = options.preferKeep
+    ? list.map((t, i) => {
+        if (!t) return 0;
+        const value = options.preferKeep!(t, i);
+        return typeof value === 'number' ? value : value ? 1 : 0;
+      })
+    : null;
+  const duplicateIndices = new Set<number>();
   const clusterByExactId = new Map<string, number>();
   const clusters: Track[][] = [];
+  const keepIndexByCluster: number[] = [];
   const titleBuckets = new Map<string, number[]>();
   for (let index = 0; index < list.length; index++) {
     const track = list[index];
@@ -383,8 +404,16 @@ export function findDuplicateTrackIndices(tracks: Track[]): number[] {
     if (clusterIndex < 0) {
       clusterIndex = clusters.length;
       clusters.push([track]);
+      keepIndexByCluster.push(index);
     } else {
-      duplicateIndices.push(index);
+      clusters[clusterIndex].push(track);
+      const currentKeep = keepIndexByCluster[clusterIndex];
+      if (priorities && priorities[index] > priorities[currentKeep]) {
+        duplicateIndices.add(currentKeep);
+        keepIndexByCluster[clusterIndex] = index;
+      } else {
+        duplicateIndices.add(index);
+      }
     }
     for (const bucketKey of lookupKeys) {
       const bucket = titleBuckets.get(bucketKey);
@@ -396,7 +425,7 @@ export function findDuplicateTrackIndices(tracks: Track[]): number[] {
     }
     if (exactId) clusterByExactId.set(exactId, clusterIndex);
   }
-  return duplicateIndices;
+  return Array.from(duplicateIndices).sort((a, b) => a - b);
 }
 
 function addReason(

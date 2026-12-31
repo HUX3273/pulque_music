@@ -637,8 +637,6 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   useLibraryStore.getState().addHistory(track)
   if (res.trial) {
     toast.warning('VIP 试听', '该歌曲当前仅提供试听片段，完整版可能需要登录或更换音源')
-  } else if (res.fallback && res.fallbackFrom) {
-    toast.info('已自动切换音源', `${res.fallbackFrom} 暂不可用，已使用 ${res.quality} 音质播放`, 2600)
   }
   const nextIdx = nextIndexFor(false)
   if (nextIdx >= 0 && nextIdx !== index) {

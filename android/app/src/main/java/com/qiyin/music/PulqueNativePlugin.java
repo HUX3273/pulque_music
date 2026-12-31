@@ -2,6 +2,7 @@ package com.qiyin.music;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.ContentUris;
 import android.content.Context;
@@ -60,7 +61,11 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -76,6 +81,45 @@ public class PulqueNativePlugin extends Plugin {
     private static final String MUSIC_SUBDIR = "PQ音乐";
     private PlaybackService.ActionListener actionListener;
     private static volatile PulqueNativePlugin pluginRef;
+
+    // 应用内直连下载器：系统 DownloadManager 在某些网络/VPN/勿扰环境下会长期停在 STATUS_PENDING（190），
+    // 前端就会一直显示“排队中”。这里改用 OkHttp 流式下载，进度和失败原因完全由应用掌控。
+    private static final ConcurrentHashMap<Long, DirectDownload> directDownloads = new ConcurrentHashMap<>();
+    private static final ExecutorService downloadExecutor = Executors.newCachedThreadPool();
+    private static final AtomicLong directIdGen = new AtomicLong(-1);
+    private static final OkHttpClient downloadHttpClient = new OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
+
+    private static class DirectDownload {
+        final long id;
+        final String url;
+        final String fileName;
+        final Map<String, String> headers;
+        volatile String status = "pending";
+        volatile long received = 0;
+        volatile long total = -1;
+        volatile int reason = 0;
+        volatile String error = "";
+        volatile boolean cancelled = false;
+        volatile String localPath = "";
+        volatile String localUri = "";
+        volatile okhttp3.Call httpCall;
+        final String privatePath;
+
+        DirectDownload(long id, String url, String fileName, Map<String, String> headers, String privatePath) {
+            this.id = id;
+            this.url = url;
+            this.fileName = fileName;
+            this.headers = headers == null ? new HashMap<>() : headers;
+            this.privatePath = privatePath;
+        }
+    }
 
     public static void emitDesktopLyricVisible(final boolean visible) {
         emitEvent("desktopLyricVisible", visible, 0f, 0f, null);
@@ -434,32 +478,107 @@ public class PulqueNativePlugin extends Plugin {
                 call.reject("下载地址为空");
                 return;
             }
-            fileName = uniqueFileName(fileName);
-            DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setTitle(fileName);
-            request.setDescription("PQ音乐下载");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, resolveMusicDir().getName() + "/" + fileName);
-            request.setAllowedOverMetered(true);
-            request.setAllowedOverRoaming(true);
-            request.addRequestHeader("User-Agent", UA);
-            JSObject headers = call.getObject("headers");
-            if (headers != null) {
-                Iterator<String> keys = headers.keys();
+            Map<String, String> headers = new HashMap<>();
+            JSObject headerObj = call.getObject("headers");
+            if (headerObj != null) {
+                Iterator<String> keys = headerObj.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
-                    String value = headers.getString(key);
-                    if (value != null) request.addRequestHeader(key, value);
+                    String value = headerObj.getString(key);
+                    if (key != null && value != null) headers.put(key, value);
                 }
             }
-            long id = dm.enqueue(request);
+            File baseDir = getContext().getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+            if (baseDir == null) baseDir = new File(getContext().getFilesDir(), "music");
+            File privateDir = new File(baseDir, "pq-downloads");
+            if (!privateDir.exists()) privateDir.mkdirs();
+            long id = directIdGen.getAndDecrement();
+            File privateFile = new File(privateDir, Math.abs(id) + "_" + fileName);
+            DirectDownload d = new DirectDownload(id, url, fileName, headers, privateFile.getAbsolutePath());
+            directDownloads.put(id, d);
+            downloadExecutor.execute(() -> runDirectDownload(d));
             JSObject ret = new JSObject();
             ret.put("id", id);
             ret.put("fileName", fileName);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("创建下载任务失败：" + e.getMessage());
+        }
+    }
+
+    private void runDirectDownload(final DirectDownload d) {
+        File tmp = new File(d.privatePath + ".part");
+        okhttp3.Response response = null;
+        try {
+            d.status = "running";
+            Request.Builder rb = new Request.Builder()
+                    .url(d.url)
+                    .header("User-Agent", UA)
+                    .header("Accept", "*/*");
+            for (Map.Entry<String, String> entry : d.headers.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    rb.header(entry.getKey(), entry.getValue());
+                }
+            }
+            okhttp3.Call httpCall = downloadHttpClient.newCall(rb.build());
+            d.httpCall = httpCall;
+            if (d.cancelled) throw new java.io.IOException("cancelled");
+            response = httpCall.execute();
+            if (!response.isSuccessful()) {
+                throw new java.io.IOException("HTTP " + response.code());
+            }
+            if (response.body() == null) throw new java.io.IOException("响应内容为空");
+            long contentLength = response.body().contentLength();
+            if (contentLength > 0) d.total = contentLength;
+            java.io.InputStream input = response.body().byteStream();
+            FileOutputStream output = new FileOutputStream(tmp);
+            byte[] buffer = new byte[65536];
+            long received = 0;
+            int n;
+            while ((n = input.read(buffer)) != -1) {
+                if (d.cancelled) throw new java.io.IOException("cancelled");
+                output.write(buffer, 0, n);
+                received += n;
+                d.received = received;
+            }
+            output.flush();
+            output.close();
+            input.close();
+            if (d.cancelled) throw new java.io.IOException("cancelled");
+            if (received <= 0) throw new java.io.IOException("下载内容为空");
+            File target = new File(d.privatePath);
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) {
+                // 个别文件系统不支持 rename，退回复制
+                java.io.FileInputStream in2 = new java.io.FileInputStream(tmp);
+                FileOutputStream out2 = new FileOutputStream(target);
+                byte[] b2 = new byte[65536];
+                int r2;
+                while ((r2 = in2.read(b2)) != -1) out2.write(b2, 0, r2);
+                in2.close();
+                out2.close();
+                tmp.delete();
+            }
+            d.received = received;
+            d.total = received;
+            d.localPath = target.getAbsolutePath();
+            d.localUri = Uri.fromFile(target).toString();
+            d.status = "successful";
+        } catch (Exception e) {
+            try { if (response != null) response.close(); } catch (Exception ignored) {}
+            try { tmp.delete(); } catch (Exception ignored) {}
+            if (d.cancelled) {
+                d.status = "failed";
+                d.reason = 1001;
+                d.error = "已取消";
+            } else {
+                d.status = "failed";
+                // 1004 属于前端定义的可换新地址重试的原因码
+                d.reason = 1004;
+                d.error = e.getMessage() == null ? "下载失败" : e.getMessage();
+            }
+        } finally {
+            try { if (response != null) response.close(); } catch (Exception ignored) {}
         }
     }
 
@@ -526,6 +645,20 @@ public class PulqueNativePlugin extends Plugin {
                     items.put(item);
                 }
             }
+            for (DirectDownload d : directDownloads.values()) {
+                JSObject item = new JSObject();
+                item.put("id", d.id);
+                item.put("status", d.status);
+                double progress = d.total > 0 ? Math.min(100.0, (d.received * 100.0) / d.total) : 0;
+                item.put("progress", progress);
+                item.put("receivedBytes", d.received);
+                item.put("totalBytes", d.total);
+                item.put("reason", d.reason);
+                if (d.localUri != null && !d.localUri.isEmpty()) item.put("localUri", d.localUri);
+                if (d.localPath != null && !d.localPath.isEmpty()) item.put("localPath", d.localPath);
+                if (d.error != null && !d.error.isEmpty()) item.put("error", d.error);
+                items.put(item);
+            }
             JSObject ret = new JSObject();
             ret.put("items", items);
             call.resolve(ret);
@@ -539,14 +672,176 @@ public class PulqueNativePlugin extends Plugin {
     @PluginMethod
     public void removeDownload(PluginCall call) {
         try {
-            Long id = call.getLong("id");
-            if (id != null) {
-                DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
-                dm.remove(id);
+            // 注意：Capacitor 的 call.getLong() 只接受 Long，而 JSON 里的负数小整数会被解析成 Integer，
+            // 直接 getLong 会返回 null，导致取消/移除应用内直连下载时静默失效（文件继续下载）。
+            Object rawId = call.getData().opt("id");
+            if (rawId instanceof Number) {
+                long id = ((Number) rawId).longValue();
+                if (id < 0) {
+                    DirectDownload d = directDownloads.get(id);
+                    if (d != null) {
+                        d.cancelled = true;
+                        try {
+                            if (d.httpCall != null) d.httpCall.cancel();
+                        } catch (Exception ignored) {
+                        }
+                        try {
+                            new File(d.privatePath + ".part").delete();
+                            new File(d.privatePath).delete();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                } else {
+                    DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+                    dm.remove(id);
+                }
             }
             call.resolve();
         } catch (Exception e) {
             call.reject("移除下载任务失败：" + e.getMessage());
+        }
+    }
+
+    private static String mimeFromFileName(String name) {
+        String lower = name == null ? "" : name.toLowerCase();
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".m4a") || lower.endsWith(".aac") || lower.endsWith(".mp4")) return "audio/mp4";
+        if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        return "audio/mpeg";
+    }
+
+    private String uniqueMediaDisplayName(ContentResolver resolver, String relativePath, String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        String candidate = fileName;
+        Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        for (int n = 2; n < 1000; n++) {
+            boolean exists = false;
+            Cursor c = null;
+            try {
+                c = resolver.query(
+                        collection,
+                        new String[]{MediaStore.MediaColumns._ID},
+                        MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                        new String[]{relativePath, candidate},
+                        null
+                );
+                exists = c != null && c.moveToFirst();
+            } catch (Exception ignored) {
+                exists = false;
+            } finally {
+                if (c != null) c.close();
+            }
+            if (!exists) return candidate;
+            candidate = base + " (" + n + ")" + ext;
+        }
+        return base + " (" + System.currentTimeMillis() + ")" + ext;
+    }
+
+    /**
+     * 把应用私有目录中已下载并写好标签的音频发布到公共音乐目录（MediaStore），
+     * Android 10+ 无需所有文件访问权限。如果源文件本身已在公共目录，则只返回原路径。
+     */
+    @PluginMethod
+    public void publishDownloadedFile(PluginCall call) {
+        FileInputStream in = null;
+        OutputStream out = null;
+        try {
+            String path = call.getString("path");
+            String fileName = sanitizeFileName(call.getString("fileName", "audio.mp3"));
+            if (path == null || path.isEmpty()) {
+                call.reject("文件路径为空");
+                return;
+            }
+            File src = new File(path);
+            if (!src.exists() || !src.isFile()) {
+                call.reject("下载文件不存在");
+                return;
+            }
+            File publicDir = resolveMusicDir();
+            String publicRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getAbsolutePath();
+            JSObject ret = new JSObject();
+            if (src.getAbsolutePath().startsWith(publicRoot + File.separator)) {
+                // 旧版 DownloadManager 直接下载到公共目录的文件
+                ret.put("path", src.getAbsolutePath());
+                ret.put("uri", Uri.fromFile(src).toString());
+                ret.put("fileName", src.getName());
+                call.resolve(ret);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver resolver = getContext().getContentResolver();
+                String relativePath = Environment.DIRECTORY_MUSIC + "/" + publicDir.getName() + "/";
+                String displayName = uniqueMediaDisplayName(resolver, relativePath, fileName);
+                String mime = mimeFromFileName(displayName);
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                Uri uri = resolver.insert(collection, values);
+                if (uri == null) throw new java.io.IOException("无法创建媒体库文件");
+                in = new FileInputStream(src);
+                out = resolver.openOutputStream(uri);
+                if (out == null) throw new java.io.IOException("无法写入媒体库文件");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                out.flush();
+                out.close();
+                out = null;
+                in.close();
+                in = null;
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(uri, done, null, null);
+                String actualName = displayName;
+                Cursor c = null;
+                try {
+                    c = resolver.query(uri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null);
+                    if (c != null && c.moveToFirst()) {
+                        String v = c.getString(0);
+                        if (v != null && !v.isEmpty()) actualName = v;
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (c != null) c.close();
+                }
+                String finalPath = new File(publicDir, actualName).getAbsolutePath();
+                try { src.delete(); } catch (Exception ignored) {}
+                ret.put("path", finalPath);
+                ret.put("uri", uri.toString());
+                ret.put("fileName", actualName);
+                call.resolve(ret);
+                return;
+            }
+            // Android 9 及以下直接复制到公共目录
+            if (!publicDir.exists()) publicDir.mkdirs();
+            String unique = uniqueFileName(fileName);
+            File dest = new File(publicDir, unique);
+            in = new FileInputStream(src);
+            out = new FileOutputStream(dest);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            try { src.delete(); } catch (Exception ignored) {}
+            MediaScannerConnection.scanFile(getContext(), new String[]{dest.getAbsolutePath()}, new String[]{mimeFromFileName(unique)}, null);
+            ret.put("path", dest.getAbsolutePath());
+            ret.put("uri", Uri.fromFile(dest).toString());
+            ret.put("fileName", unique);
+            call.resolve(ret);
+        } catch (Exception e) {
+            try { if (in != null) in.close(); } catch (Exception ignored) {}
+            try { if (out != null) out.close(); } catch (Exception ignored) {}
+            call.reject("发布下载文件失败：" + e.getMessage());
         }
     }
 

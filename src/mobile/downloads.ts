@@ -79,6 +79,18 @@ async function loadTasks(): Promise<void> {
       t.tagged = false
       t.error = '上次下载已中断，点击继续'
     }
+    // 应用内直连下载任务只存在于当前进程内，重启后自动重新排队下载，不留下永远“排队中”的僵尸任务。
+    if (t.nativeId !== undefined && t.nativeId < 0 && (t.status === 'downloading' || t.status === 'queued')) {
+      t.nativeId = undefined
+      t.status = 'queued'
+      t.error = undefined
+      t.progress = 0
+      t.receivedBytes = 0
+      t.totalBytes = 0
+      t.queuedSince = undefined
+      t.tagging = false
+      t.tagged = false
+    }
   }
   // 启动时如果还有系统下载任务在跑，立即启动轮询，避免停留在旧状态
   if (tasks.some((t) => t.nativeId && (ACTIVE.has(t.status) || t.status === 'paused'))) {
@@ -272,65 +284,80 @@ async function completeWithTags(task: MobileTask): Promise<void> {
   const settings = await readSettings()
   const wantCover = settings?.embedCover !== false
   const wantLyric = settings?.embedLyrics !== false
-  const finish = () => {
-    task.tagging = false
-    markCompleted(task)
-    emit()
-    schedulePersist()
-    pumpQueue().catch(() => undefined)
-  }
-  if (!wantCover && !wantLyric) {
-    // 即使关闭封面/歌词内嵌，也仍写入歌名/歌手/专辑标签，避免本地音乐显示下载源里错误的元数据
-  }
-  if (!task.filePath || !/\.mp3$/i.test(task.filePath)) {
-    task.tagError = '当前音频格式暂不支持写入标签'
-    finish()
-    return
-  }
   task.tagging = true
   task.status = 'processing'
   emit()
   schedulePersist()
   try {
-    const track = task.resolvedTrack || task.track
-    let coverUrl = ''
-    if (wantCover) {
-      // 默认直接使用音源自带图片；只有音源没有封面时才回退单源 pic 接口，不再自动多源换优
-      coverUrl = track.pic || ''
-      if (!coverUrl) {
-        coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
+    if (task.filePath && /\.mp3$/i.test(task.filePath)) {
+      try {
+        const track = task.resolvedTrack || task.track
+        let coverUrl = ''
+        if (wantCover) {
+          // 默认直接使用音源自带图片；只有音源没有封面时才回退单源 pic 接口，不再自动多源换优
+          coverUrl = track.pic || ''
+          if (!coverUrl) {
+            coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
+          }
+        }
+        let lyric = ''
+        if (wantLyric) {
+          const res = await withTimeout(
+            mobileApi.lyricFast(track).catch(() => ({ lyric: '', tlyric: '' })),
+            4500,
+            { lyric: '', tlyric: '' }
+          )
+          lyric = res?.lyric || ''
+          if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
+        }
+        // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
+        const res: any = await withTimeout(
+          PulqueNative.embedTags({
+            path: task.filePath,
+            title: track.name,
+            artist: (track.artist || []).join(' / '),
+            album: track.album || '',
+            coverUrl,
+            lyric
+          }),
+          20000,
+          { warning: '写入标签超时' }
+        )
+        task.coverEmbedded = Boolean(wantCover && res?.cover)
+        task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
+        if (res?.warning) task.tagError = String(res.warning)
+      } catch (err: any) {
+        task.tagError = String(err?.message || err || '写入标签失败')
+      }
+    } else if (task.filePath) {
+      task.tagError = '当前音频格式暂不支持写入标签'
+    }
+    // 应用内下载先写应用私有目录（无需所有文件访问权限即可写标签），完成后发布到公共 Music 目录，
+    // 旧版系统 DownloadManager 已落在公共目录的文件则直接返回原路径。
+    if (task.filePath) {
+      try {
+        const published: any = await withTimeout(
+          PulqueNative.publishDownloadedFile({ path: task.filePath, fileName: task.fileName }),
+          30000,
+          null
+        )
+        if (published?.path) {
+          task.filePath = published.path
+          if (published.uri) task.localUri = published.uri
+          if (published.fileName) task.fileName = published.fileName
+        } else if (!task.tagError) {
+          task.tagError = '发布下载文件超时'
+        }
+      } catch (err: any) {
+        if (!task.tagError) task.tagError = String(err?.message || err || '发布下载文件失败')
       }
     }
-    let lyric = ''
-    if (wantLyric) {
-      const res = await withTimeout(
-        mobileApi.lyricFast(track).catch(() => ({ lyric: '', tlyric: '' })),
-        4500,
-        { lyric: '', tlyric: '' }
-      )
-      lyric = res?.lyric || ''
-      if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
-    }
-    // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
-    const res: any = await withTimeout(
-      PulqueNative.embedTags({
-        path: task.filePath,
-        title: track.name,
-        artist: (track.artist || []).join(' / '),
-        album: track.album || '',
-        coverUrl,
-        lyric
-      }),
-      20000,
-      { warning: '写入标签超时' }
-    )
-    task.coverEmbedded = Boolean(wantCover && res?.cover)
-    task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
-    if (res?.warning) task.tagError = String(res.warning)
-  } catch (err: any) {
-    task.tagError = String(err?.message || err || '写入标签失败')
   } finally {
-    finish()
+    task.tagging = false
+    markCompleted(task)
+    emit()
+    schedulePersist()
+    pumpQueue().catch(() => undefined)
   }
 }
 
@@ -376,10 +403,22 @@ async function reconcile(): Promise<void> {
     const info = map.get(task.nativeId)
     if (!info) {
       if (ACTIVE.has(task.status)) {
-        task.status = 'error'
-        task.error = '系统下载任务已丢失，请重试'
-        task.speed = 0
-        changed = true
+        if (task.nativeId < 0) {
+          // 进程重建后应用内直连任务不存在了，自动重新排队而不是卡死
+          task.nativeId = undefined
+          task.status = 'queued'
+          task.error = undefined
+          task.progress = 0
+          task.receivedBytes = 0
+          task.totalBytes = 0
+          task.queuedSince = undefined
+          changed = true
+        } else {
+          task.status = 'error'
+          task.error = '系统下载任务已丢失，请重试'
+          task.speed = 0
+          changed = true
+        }
       }
       continue
     }
@@ -408,9 +447,28 @@ async function reconcile(): Promise<void> {
       }
       if (prevStatus !== 'downloading' || Math.abs(task.progress - prevProgress) >= 1) changed = true
     } else if (info.status === 'pending') {
-      // 系统 DownloadManager 自己的排队状态：只同步 UI，不取消重排，避免下载刚排上就被反复移除重建
-      task.status = 'queued'
       if (!task.queuedSince) task.queuedSince = now
+      const pendingFor = now - task.queuedSince
+      const stalledLegacyDm = task.nativeId > 0 && pendingFor > 3000 && task.receivedBytes <= 0
+      const stalledDirect = task.nativeId < 0 && pendingFor > 10000 && task.receivedBytes <= 0
+      if (stalledLegacyDm || stalledDirect) {
+        // 系统 DownloadManager 在 VPN/网络未通过系统验证时会永远停在 STATUS_PENDING（表现为一直“排队中”）。
+        // 迁移为应用内直连下载：撤掉旧系统任务并重新排队解析/下载。
+        const oldId = task.nativeId
+        task.nativeId = undefined
+        task.queuedSince = undefined
+        task.status = 'queued'
+        task.error = undefined
+        task.progress = 0
+        task.receivedBytes = 0
+        task.totalBytes = 0
+        task.speed = 0
+        task.eta = undefined
+        changed = true
+        PulqueNative.removeDownload({ id: oldId }).catch(() => undefined)
+        continue
+      }
+      task.status = 'queued'
       task.error = undefined
       task.speed = 0
       task.eta = undefined
@@ -422,6 +480,21 @@ async function reconcile(): Promise<void> {
         if (!task.tagged && !task.tagging) completeWithTags(task).catch(() => undefined)
         else if (!task.tagging) markCompleted(task)
         changed = true
+      } else if (task.nativeId > 0 && (!task.queuedSince || now - task.queuedSince > 1500)) {
+        // 旧系统下载因网络等待被暂停：同样切到应用内直连下载
+        const oldId = task.nativeId
+        task.nativeId = undefined
+        task.queuedSince = undefined
+        task.status = 'queued'
+        task.error = undefined
+        task.progress = 0
+        task.receivedBytes = 0
+        task.totalBytes = 0
+        task.speed = 0
+        task.eta = undefined
+        changed = true
+        PulqueNative.removeDownload({ id: oldId }).catch(() => undefined)
+        continue
       } else {
         // 网络波动/等待重试等系统级暂停由 DownloadManager 自动恢复；用户主动暂停会移除 nativeId 并置为 paused
         task.status = 'queued'
@@ -457,7 +530,7 @@ async function reconcile(): Promise<void> {
         runTask(task).catch(() => undefined)
       } else {
         task.status = 'error'
-        task.error = `系统下载失败（原因码 ${reason || '未知'}）`
+        task.error = info.error ? `下载失败：${info.error}` : `系统下载失败（原因码 ${reason || '未知'}）`
         task.speed = 0
         task.eta = undefined
         changed = true

@@ -78,4 +78,34 @@ describe('曲库收藏与歌单查重', () => {
     const tomb = Object.values(meta).find((m) => m.removedAt && m.track)
     expect(tomb?.track?.name).toBe('晴天')
   })
+
+  it('收藏和歌单手动去重时，优先保留本地实际文件而不是排在前面的在线条目', () => {
+    const onlineTrack = track({ id: '7777', name: '晴天', artist: ['周杰伦'], duration: 269000, album: '叶惠美' })
+    const localTrack = track({
+      id: 'local:qingtian',
+      source: 'local',
+      name: '晴天',
+      artist: ['周杰伦'],
+      duration: 269000,
+      album: '叶惠美',
+      filePath: '/Music/周杰伦 - 晴天.mp3'
+    })
+    store.getState().hydrate({ favorites: [], playlists: [], localTracks: [localTrack], history: [] })
+    store.setState({ favorites: [onlineTrack, localTrack] })
+    expect(store.getState().dedupeFavorites()).toBe(1)
+    expect(store.getState().favorites).toHaveLength(1)
+    expect(store.getState().favorites[0].source).toBe('local')
+
+    const playlist: UserPlaylist = {
+      id: 'pl-local-priority',
+      name: '本地优先',
+      tracks: [onlineTrack, localTrack],
+      createdAt: 1,
+      updatedAt: 1
+    }
+    store.setState({ playlists: [playlist], localTracks: [localTrack] })
+    expect(store.getState().dedupePlaylist(playlist.id)).toBe(1)
+    expect(store.getState().playlists[0].tracks).toHaveLength(1)
+    expect(store.getState().playlists[0].tracks[0].source).toBe('local')
+  })
 })

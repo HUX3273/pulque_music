@@ -6,7 +6,7 @@ import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, findLocalTrackForOnline, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 function emitFavoriteAdded(tracks: Track[]): void {
   if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
@@ -309,7 +309,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   dedupeFavorites: () => {
     const current = get().favorites
     if (current.length < 2) return 0
-    const duplicateIndices = new Set(findDuplicateTrackIndices(current))
+    const localTracks = get().localTracks || []
+    const duplicateIndices = new Set(
+      findDuplicateTrackIndices(current, {
+        preferKeep: (track) => {
+          if (track.source === 'local' && track.filePath) return 2
+          return findLocalTrackForOnline(track, localTracks) ? 1 : 0
+        }
+      })
+    )
     if (!duplicateIndices.size) return 0
     const favorites = current.filter((_, index) => !duplicateIndices.has(index))
     const meta = get().syncMeta || {}
@@ -479,7 +487,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const playlists = get().playlists
     const playlist = playlists.find((p) => p.id === playlistId)
     if (!playlist || playlist.tracks.length < 2) return 0
-    const duplicateIndices = new Set(findDuplicateTrackIndices(playlist.tracks))
+    const localTracks = get().localTracks || []
+    const duplicateIndices = new Set(
+      findDuplicateTrackIndices(playlist.tracks, {
+        preferKeep: (track) => {
+          if (track.source === 'local' && track.filePath) return 2
+          return findLocalTrackForOnline(track, localTracks) ? 1 : 0
+        }
+      })
+    )
     if (!duplicateIndices.size) return 0
     const tracks = playlist.tracks.filter((_, index) => !duplicateIndices.has(index))
     set({
