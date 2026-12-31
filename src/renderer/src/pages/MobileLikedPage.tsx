@@ -63,6 +63,7 @@ export function MobileLikedPage() {
   const syncMeta = useLibraryStore((s) => s.syncMeta)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const removeFavorites = useLibraryStore((s) => s.removeFavorites)
+  const dedupeFavorites = useLibraryStore((s) => s.dedupeFavorites)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
@@ -173,6 +174,17 @@ export function MobileLikedPage() {
         { id: 'play', label: '全部播放', icon: <QqPlay size={16} />, disabled: !favorites.length, onClick: () => playAll(favorites, 0).catch(() => undefined) },
         { id: 'shuffle', label: '随机播放', icon: <QqPlay size={16} />, disabled: !favorites.length, onClick: () => shufflePlay(favorites).catch(() => undefined) },
         { id: 'download', label: '下载全部', icon: <QqDownload size={16} />, disabled: !downloadable.length, onClick: () => openDownloadDialog(downloadable, '我喜欢') },
+        {
+          id: 'dedupe',
+          label: '清除重复歌曲',
+          icon: <QqFilter size={16} />,
+          disabled: favorites.length < 2,
+          onClick: () => {
+            const removed = dedupeFavorites()
+            if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
+            else toast.info('没有发现重复歌曲')
+          }
+        },
         { id: 'select', label: '批量管理', icon: <QqStack size={16} />, disabled: !favorites.length, onClick: () => setSelectionMode(true) }
       ]
     })

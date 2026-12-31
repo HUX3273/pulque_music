@@ -24,6 +24,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   const importPlaylist = useLibraryStore((s) => s.importPlaylist)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const addFavorites = useLibraryStore((s) => s.addFavorites)
   const playAll = usePlayerStore((s) => s.playAll)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
@@ -95,13 +96,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
 
   const batchLike = () => {
     if (!selectedTracks.length) return
-    let added = 0
-    selectedTracks.forEach((t) => {
-      if (!isFavoriteTrack(favorites, t)) {
-        toggleFavorite(t)
-        added++
-      }
-    })
+    const added = addFavorites(selectedTracks)
     if (added > 0) toast.success(`已添加 ${added} 首到我喜欢`)
     else toast.info('选中的歌曲都已经在「我喜欢」中')
   }

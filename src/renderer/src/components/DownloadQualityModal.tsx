@@ -14,16 +14,58 @@ import { Cover } from './Cover'
 
 const BUSY_STATUSES = new Set(['queued', 'resolving', 'downloading', 'processing'])
 
-function sameSong(a: Track, b: Track): boolean {
-  if (!a || !b) return false
-  if (a.source === b.source && a.id && b.id && a.id === b.id) return true
-  const nameA = (a.name || '').trim().toLowerCase()
-  const nameB = (b.name || '').trim().toLowerCase()
-  if (!nameA || nameA !== nameB) return false
-  const artistsA = (a.artist || []).map((s) => s.trim().toLowerCase()).filter(Boolean)
-  const artistsB = (b.artist || []).map((s) => s.trim().toLowerCase()).filter(Boolean)
-  if (!artistsA.length || !artistsB.length) return true
-  return artistsA.some((x) => artistsB.some((y) => x === y || x.includes(y) || y.includes(x)))
+function normName(value: string): string {
+  return (value || '').trim().toLowerCase()
+}
+
+function normArtists(value: string[] | undefined): string[] {
+  return (value || []).map((s) => normName(s)).filter(Boolean)
+}
+
+function artistOverlaps(a: string[], b: string[]): boolean {
+  if (!a.length || !b.length) return true
+  return a.some((x) => b.some((y) => x === y || x.includes(y) || y.includes(x)))
+}
+
+interface TaskLookup {
+  exact: Set<string>
+  byName: Map<string, string[][]>
+}
+
+function addToLookup(lookup: TaskLookup, track: Track): void {
+  if (!track) return
+  if (track.id) lookup.exact.add(`${track.source || ''}\u0000${track.id}`)
+  const name = normName(track.name)
+  if (!name) return
+  const list = lookup.byName.get(name)
+  const artists = normArtists(track.artist)
+  if (list) list.push(artists)
+  else lookup.byName.set(name, [artists])
+}
+
+function lookupHas(lookup: TaskLookup, track: Track): boolean {
+  if (track.id && lookup.exact.has(`${track.source || ''}\u0000${track.id}`)) return true
+  const name = normName(track.name)
+  if (!name) return false
+  const list = lookup.byName.get(name)
+  if (!list) return false
+  const artists = normArtists(track.artist)
+  for (const other of list) {
+    if (artistOverlaps(artists, other)) return true
+  }
+  return false
+}
+
+function buildTaskLookups(downloadTasks: { status: string; track: Track }[]) {
+  const completed: TaskLookup = { exact: new Set(), byName: new Map() }
+  const active: TaskLookup = { exact: new Set(), byName: new Map() }
+  const resumable: TaskLookup = { exact: new Set(), byName: new Map() }
+  for (const task of downloadTasks) {
+    if (task.status === 'completed') addToLookup(completed, task.track)
+    else if (BUSY_STATUSES.has(task.status)) addToLookup(active, task.track)
+    else if (task.status === 'paused' || task.status === 'error') addToLookup(resumable, task.track)
+  }
+  return { completed, active, resumable }
 }
 
 export function DownloadQualityModal() {
@@ -46,15 +88,21 @@ export function DownloadQualityModal() {
     () => (dialog?.tracks || []).filter((t) => t.source !== 'local'),
     [dialog]
   )
+  const localFlags = useMemo(
+    () => allTracks.map((track) => Boolean(findLocalTrackForOnline(track, localTracks))),
+    [allTracks, localTracks]
+  )
   const { tracks, skippedLocal, skippedBusy } = useMemo(() => {
     const pending: Track[] = []
     let local = 0
     let busy = 0
-    for (const track of allTracks) {
-      const hasLocal = Boolean(findLocalTrackForOnline(track, localTracks))
-      const completed = downloadTasks.some((t) => t.status === 'completed' && sameSong(t.track, track))
-      const active = downloadTasks.some((t) => BUSY_STATUSES.has(t.status) && sameSong(t.track, track))
-      const hasResumable = downloadTasks.some((t) => (t.status === 'paused' || t.status === 'error') && sameSong(t.track, track))
+    const lookups = buildTaskLookups(downloadTasks)
+    for (let i = 0; i < allTracks.length; i++) {
+      const track = allTracks[i]
+      const hasLocal = localFlags[i]
+      const completed = lookupHas(lookups.completed, track)
+      const active = lookupHas(lookups.active, track)
+      const hasResumable = lookupHas(lookups.resumable, track)
       if (hasLocal || completed) {
         local++
         continue
@@ -66,7 +114,7 @@ export function DownloadQualityModal() {
       pending.push(track)
     }
     return { tracks: pending, skippedLocal: local, skippedBusy: busy }
-  }, [allTracks, localTracks, downloadTasks])
+  }, [allTracks, localFlags, downloadTasks])
   const first = tracks[0]
   const multiple = allTracks.length > 1
   const skipped = skippedLocal + skippedBusy

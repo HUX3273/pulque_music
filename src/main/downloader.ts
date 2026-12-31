@@ -692,6 +692,19 @@ export class DownloadManager extends EventEmitter {
     this.emitUpdate()
   }
 
+  pauseMany(ids: string[]): void {
+    for (const id of ids) this.pause(id)
+  }
+
+  resumeMany(ids: string[]): void {
+    for (const id of ids) this.resume(id)
+    this.pump()
+  }
+
+  removeMany(ids: string[], deleteFile = false): void {
+    for (const id of ids) this.remove(id, deleteFile)
+  }
+
   notifySettingsChanged(): void {
     this.pump()
   }

@@ -22809,4 +22809,6 @@ html.app-background .mobile-full-player *::after {
 .mobile-shell .qqp-row > .qqp-row-more {
   width: 26px;
   margin-left: 2px;
+  /* 两个操作按钮整体右移一点：借用行容器右侧内边距，右侧仍保留安全留白不贴屏幕边 */
+  margin-right: -4px;
 }

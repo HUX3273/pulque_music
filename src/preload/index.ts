@@ -101,10 +101,14 @@ const api = {
     addMany: (tracks: Track[], quality: DownloadQuality) =>
       ipcRenderer.invoke('downloads:addMany', tracks, quality) as Promise<number>,
     pause: (id: string) => ipcRenderer.invoke('downloads:pause', id),
+    pauseMany: (ids: string[]) => ipcRenderer.invoke('downloads:pauseMany', ids),
     resume: (id: string) => ipcRenderer.invoke('downloads:resume', id),
+    resumeMany: (ids: string[]) => ipcRenderer.invoke('downloads:resumeMany', ids),
     cancel: (id: string) => ipcRenderer.invoke('downloads:cancel', id),
     remove: (id: string, deleteFile: boolean) =>
       ipcRenderer.invoke('downloads:remove', id, deleteFile),
+    removeMany: (ids: string[], deleteFile: boolean) =>
+      ipcRenderer.invoke('downloads:removeMany', ids, deleteFile),
     clearCompleted: () => ipcRenderer.invoke('downloads:clearCompleted'),
     openFolder: (id: string) => ipcRenderer.invoke('downloads:openFolder', id),
     openFile: (id: string) => ipcRenderer.invoke('downloads:openFile', id),

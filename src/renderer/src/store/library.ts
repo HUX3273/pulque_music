@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
+import { findDuplicateTrackIndices } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 function emitFavoriteAdded(tracks: Track[]): void {
   if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
@@ -43,6 +44,7 @@ interface LibraryState extends LibraryData {
   toggleFavorite: (track: Track) => boolean
   addFavorites: (tracks: Track[]) => number
   removeFavorites: (tracks: Track[]) => number
+  dedupeFavorites: () => number
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
   setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string } | null) => void
   setSourceOverride: (oldTrack: Track, newTrack: Track) => void
@@ -54,6 +56,8 @@ interface LibraryState extends LibraryData {
   reorderPlaylists: (ids: string[]) => void
   addToPlaylist: (playlistId: string, tracks: Track[]) => number
   removeFromPlaylist: (playlistId: string, trackId: string) => void
+  removeFromPlaylistMany: (playlistId: string, trackIds: string[]) => void
+  dedupePlaylist: (playlistId: string) => number
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
   enrichLocalTrack: (oldTrack: Track, patch: Partial<Track>) => void
@@ -237,11 +241,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (!tracks.length) return 0
     const current = get().favorites
     const accepted: Track[] = []
-    const checkList = [...current]
+    const index = createTrackMatchIndex(current)
     for (const track of tracks) {
-      if (checkList.some((t) => isSameTrack(t, track))) continue
+      if (index.has(track)) continue
       accepted.push(track)
-      checkList.push(track)
+      index.add(track)
     }
     if (!accepted.length) return 0
     const now = Date.now()
@@ -264,8 +268,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   removeFavorites: (tracks) => {
     if (!tracks.length) return 0
     const current = get().favorites
-    const removed = current.filter((fav) => tracks.some((track) => isSameTrack(fav, track)))
-    if (!removed.length) return 0
+    const removeIndex = createTrackMatchIndex(tracks)
+    const removedSet = new Set<Track>()
+    for (const fav of current) {
+      if (removeIndex.has(fav)) removedSet.add(fav)
+    }
+    if (!removedSet.size) return 0
+    const removed = current.filter((fav) => removedSet.has(fav))
     const now = Date.now()
     const meta = get().syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
@@ -277,11 +286,25 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         track: favoriteTrackSnapshot(item)
       }
     }
-    const favorites = current.filter((fav) => !tracks.some((track) => isSameTrack(fav, track)))
+    const favorites = current.filter((fav) => !removedSet.has(fav))
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
     markFavoriteAction(now)
     return removed.length
+  },
+  dedupeFavorites: () => {
+    const current = get().favorites
+    if (current.length < 2) return 0
+    const duplicateIndices = new Set(findDuplicateTrackIndices(current))
+    if (!duplicateIndices.size) return 0
+    const favorites = current.filter((_, index) => !duplicateIndices.has(index))
+    const meta = get().syncMeta || {}
+    set({
+      favorites,
+      syncMeta: { ...meta, favoriteMeta: reconcileFavoriteMeta(favorites, meta.favoriteMeta) }
+    })
+    persistNow()
+    return duplicateIndices.size
   },
   setLyricOverride: (track, override) => {
     const key = favoriteKey(track)
@@ -424,6 +447,33 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       )
     })
     schedulePersist()
+  },
+  removeFromPlaylistMany: (playlistId, trackIds) => {
+    if (!trackIds.length) return
+    const ids = new Set(trackIds)
+    set({
+      playlists: get().playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, tracks: p.tracks.filter((t) => !ids.has(t.id)), updatedAt: Date.now() }
+          : p
+      )
+    })
+    schedulePersist()
+  },
+  dedupePlaylist: (playlistId) => {
+    const playlists = get().playlists
+    const playlist = playlists.find((p) => p.id === playlistId)
+    if (!playlist || playlist.tracks.length < 2) return 0
+    const duplicateIndices = new Set(findDuplicateTrackIndices(playlist.tracks))
+    if (!duplicateIndices.size) return 0
+    const tracks = playlist.tracks.filter((_, index) => !duplicateIndices.has(index))
+    set({
+      playlists: playlists.map((p) =>
+        p.id === playlistId ? { ...p, tracks, updatedAt: Date.now() } : p
+      )
+    })
+    schedulePersist()
+    return duplicateIndices.size
   },
   importPlaylist: (online) => {
     const now = Date.now()

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Download, FolderPlus, Heart, HeartOff, ListChecks, Play, Search, Shuffle } from 'lucide-react'
+import { Download, FolderPlus, Heart, HeartOff, ListChecks, ListX, Play, Search, Shuffle } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
@@ -13,6 +13,7 @@ export function LikedPage() {
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const removeFavorites = useLibraryStore((s) => s.removeFavorites)
+  const dedupeFavorites = useLibraryStore((s) => s.dedupeFavorites)
   const navigate = useAppStore((s) => s.navigate)
   const openDownloadDialog = useAppStore((s) => s.openDownloadDialog)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
@@ -109,6 +110,19 @@ export function LikedPage() {
             >
               <Download size={17} />
               下载全部
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-lg"
+              disabled={favorites.length < 2}
+              onClick={() => {
+                const removed = dedupeFavorites()
+                if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
+                else toast.info('没有发现重复歌曲')
+              }}
+            >
+              <ListX size={17} />
+              清除重复歌曲
             </button>
           </div>
         </div>

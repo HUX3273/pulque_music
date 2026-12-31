@@ -5,8 +5,7 @@ import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
-import { favoriteKey, isSameTrack } from '@/lib/localSync'
-import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
+import { createTrackMatchIndex, favoriteKey } from '@/lib/localSync'
 import { isMobileApp } from '@/lib/platform'
 
 const PENDING_PREF_KEY = 'qiyin_favorite_auto_download_pending_v1'
@@ -23,6 +22,7 @@ let initialized = false
 let pending: PendingFavorite[] = []
 let pendingKeys = new Set<string>()
 let processing = false
+let rerunRequested = false
 let currentNetwork: { connected: boolean; wifi: boolean } = { connected: true, wifi: false }
 
 function normalizeStatus(status: ConnectionStatus | null | undefined): { connected: boolean; wifi: boolean } {
@@ -60,69 +60,92 @@ async function persistPending(): Promise<void> {
   // 待下载队列只保存在内存中，不再跨会话持久化，避免重进软件重复触发积压下载
 }
 
-function removePending(key: string): void {
-  if (!pendingKeys.has(key)) return
-  pendingKeys.delete(key)
-  pending = pending.filter((item) => item.key !== key)
+function removePendingKeys(keys: Set<string>): void {
+  if (!keys.size) return
+  pending = pending.filter((item) => !keys.has(item.key))
+  for (const key of keys) pendingKeys.delete(key)
 }
 
-function hasActiveOrCompletedDownload(track: Track): boolean {
-  const tasks = useDownloadsStore.getState().tasks
-  if (getDownloadedTrackInfo(track, tasks, useLibraryStore.getState().localTracks)) return true
+function trackIdKey(track: Track): string {
+  return `${track.source || ''}:${String(track.id ?? '')}`
+}
+
+/**
+ * 一次性构建“已在下载队列/已完成/本地已存在”的快速判定器，
+ * 避免批量收藏数百首时对每首歌反复全量扫描任务列表和本地曲库。
+ */
+function buildPresenceChecker(): (track: Track) => boolean {
+  const tasks = useDownloadsStore.getState().tasks || []
+  const localTracks = useLibraryStore.getState().localTracks || []
   const active = new Set(['queued', 'resolving', 'downloading', 'processing'])
-  return tasks.some((task) => {
-    if (!task || !task.track) return false
-    if (!active.has(task.status) && task.status !== 'completed') return false
-    const same =
-      (task.track.source === track.source && task.track.id === track.id) ||
-      (task.resolvedTrack && task.resolvedTrack.source === track.source && task.resolvedTrack.id === track.id)
-    return Boolean(same)
-  })
+  const taskKeys = new Set<string>()
+  for (const task of tasks) {
+    if (!task) continue
+    if (!active.has(task.status) && task.status !== 'completed') continue
+    if (task.track) taskKeys.add(trackIdKey(task.track))
+    if (task.resolvedTrack) taskKeys.add(trackIdKey(task.resolvedTrack))
+  }
+  const localIndex = createTrackMatchIndex(localTracks)
+  return (track: Track) => {
+    if (!track) return true
+    if (taskKeys.has(trackIdKey(track))) return true
+    const online = (track as any).online
+    if (online && online.id != null && taskKeys.has(`${online.source || ''}:${String(online.id)}`)) return true
+    if (localTracks.length && localIndex.has(track)) return true
+    return false
+  }
 }
 
 async function processPending(notify: boolean): Promise<void> {
   if (!initialized || processing || !pending.length) return
-  const status = await getNetworkStatus()
-  currentNetwork = status
-  if (!status.wifi) return
   processing = true
   let started = 0
   try {
-    const batch = [...pending]
+    const status = await getNetworkStatus()
+    currentNetwork = status
+    if (!status.wifi) return
+    const isPresent = buildPresenceChecker()
     const quality = (useSettingsStore.getState().settings.defaultQuality || 320) as DownloadQuality
-    for (const item of batch) {
+    const eligible: Track[] = []
+    const doneKeys = new Set<string>()
+    for (const item of [...pending]) {
       const track = item.track
-      if (!track || track.source === 'local') {
-        removePending(item.key)
+      if (!track || track.source === 'local' || isPresent(track)) {
+        doneKeys.add(item.key)
         continue
       }
-      if (hasActiveOrCompletedDownload(track)) {
-        removePending(item.key)
-        continue
-      }
+      eligible.push(track)
+      doneKeys.add(item.key)
+    }
+    if (eligible.length) {
       try {
-        await useDownloadsStore.getState().add(track, quality)
-        removePending(item.key)
-        started++
+        started = await useDownloadsStore.getState().addMany(eligible, quality)
       } catch {
-        // 单个任务入队失败时保留在待下载队列，下次切回 WiFi / 回到前台时重试
+        // 整批入队失败时保留在待下载队列，下次切回 WiFi / 回到前台时重试
+        return
       }
     }
+    removePendingKeys(doneKeys)
     await persistPending()
     if (notify && started > 0) {
       toast.success(`已自动下载 ${started} 首收藏歌曲`, '当前为 WiFi 环境，已加入下载队列')
     }
   } finally {
     processing = false
+    if (rerunRequested) {
+      rerunRequested = false
+      if (pending.length) void processPending(false)
+    }
   }
 }
 
-async function handleAddedFavorites(tracks: Track[]): Promise<void> {
+async function processAddedFavorites(tracks: Track[]): Promise<void> {
   const candidates = tracks.filter((track) => track && track.source && track.source !== 'local')
   if (!candidates.length) return
+  const isPresent = buildPresenceChecker()
   let queued = 0
   for (const track of candidates) {
-    if (hasActiveOrCompletedDownload(track)) continue
+    if (isPresent(track)) continue
     const key = favoriteKey(track)
     if (pendingKeys.has(key)) continue
     pending.push({ key, track, addedAt: Date.now() })
@@ -134,11 +157,22 @@ async function handleAddedFavorites(tracks: Track[]): Promise<void> {
   const status = await getNetworkStatus()
   currentNetwork = status
   if (status.wifi) {
+    if (processing) {
+      rerunRequested = true
+      return
+    }
     // WiFi 下立即自动下载，不额外弹提示（收藏按钮本身已有提示）
     await processPending(false)
   } else {
     toast.info('已收藏', '当前不是 WiFi 环境，连接 WiFi 后将自动下载到本地')
   }
+}
+
+function handleAddedFavorites(tracks: Track[]): void {
+  // 从收藏点击事件里脱钩，即使一次全选 800 首也不阻塞按钮响应与页面渲染
+  window.setTimeout(() => {
+    void processAddedFavorites(tracks).catch(() => undefined)
+  }, 0)
 }
 
 function bindFavoritesSubscription(): void {
@@ -149,7 +183,8 @@ function bindFavoritesSubscription(): void {
     // 取消收藏的歌曲不再自动下载
     if (pending.length) {
       const before = pending.length
-      pending = pending.filter((item) => nextFavorites.some((fav) => isSameTrack(fav, item.track)))
+      const favoriteIndex = createTrackMatchIndex(nextFavorites)
+      pending = pending.filter((item) => favoriteIndex.has(item.track))
       if (pending.length !== before) {
         pendingKeys = new Set(pending.map((item) => item.key))
         void persistPending()
@@ -165,7 +200,7 @@ function bindFavoriteEvents(): void {
   window.addEventListener(FAVORITE_ADDED_EVENT, (event) => {
     const detail = (event as CustomEvent<{ tracks?: Track[] }>).detail
     const tracks = Array.isArray(detail?.tracks) ? detail!.tracks! : []
-    if (tracks.length) void handleAddedFavorites(tracks).catch(() => undefined)
+    if (tracks.length) handleAddedFavorites(tracks)
   })
 }
 

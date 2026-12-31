@@ -508,12 +508,14 @@ export default function App() {
         }
       }, 1200)
     }
+    const replacedResolved = new Set<string>()
     const offChanged = window.pulque.downloads.onChanged((tasks) => {
       useDownloadsStore.getState().setTasks(tasks)
       const lib = useLibraryStore.getState()
       for (const task of tasks) {
         const resolved = task.resolvedTrack
-        if (resolved && (resolved.source !== task.track.source || resolved.id !== task.track.id)) {
+        if (resolved && (resolved.source !== task.track.source || resolved.id !== task.track.id) && !replacedResolved.has(task.id)) {
+          replacedResolved.add(task.id)
           lib.replaceTrack(task.track, resolved)
         }
         if (task.status === 'completed' && !completedHandled.has(task.id)) {

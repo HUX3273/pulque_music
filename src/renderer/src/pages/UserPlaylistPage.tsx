@@ -43,10 +43,13 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const renamePlaylist = useLibraryStore((s) => s.renamePlaylist)
   const deletePlaylist = useLibraryStore((s) => s.deletePlaylist)
   const removeFromPlaylist = useLibraryStore((s) => s.removeFromPlaylist)
+  const removeFromPlaylistMany = useLibraryStore((s) => s.removeFromPlaylistMany)
+  const dedupePlaylist = useLibraryStore((s) => s.dedupePlaylist)
   const replaceLocalTrack = useLibraryStore((s) => s.replaceLocalTrack)
   const enrichLocalTrack = useLibraryStore((s) => s.enrichLocalTrack)
   const favorites = useLibraryStore((s) => s.favorites)
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
+  const addFavorites = useLibraryStore((s) => s.addFavorites)
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const navigate = useAppStore((s) => s.navigate)
   const back = useAppStore((s) => s.back)
@@ -166,21 +169,15 @@ export function UserPlaylistPage({ id }: { id: string }) {
 
   const batchRemove = () => {
     if (!playlist || !selectedTracks.length) return
-    selectedTracks.forEach((t) => removeFromPlaylist(playlist.id, t.id))
-    toast.success(`已从歌单移除 ${selectedTracks.length} 首歌曲`, playlist.name)
+    const ids = selectedTracks.map((t) => t.id)
+    removeFromPlaylistMany(playlist.id, ids)
+    toast.success(`已从歌单移除 ${ids.length} 首歌曲`, playlist.name)
     exitSelection()
   }
 
   const batchLike = () => {
     if (!selectedTracks.length) return
-    let added = 0
-    selectedTracks.forEach((t) => {
-      const exists = isFavoriteTrack(favorites, t)
-      if (!exists) {
-        toggleFavorite(t)
-        added++
-      }
-    })
+    const added = addFavorites(selectedTracks)
     if (added > 0) toast.success(`已添加 ${added} 首到我喜欢`)
     else toast.info('选中的歌曲都已经在「我喜欢」中')
   }
@@ -307,6 +304,17 @@ export function UserPlaylistPage({ id }: { id: string }) {
           icon: <Download size={16} />,
           disabled: !downloadableAll.length,
           onClick: () => openDownloadDialog(downloadableAll, playlist.name)
+        },
+        {
+          id: 'dedupe',
+          label: '清除重复歌曲',
+          icon: <ListX size={16} />,
+          disabled: tracks.length < 2,
+          onClick: () => {
+            const removed = dedupePlaylist(playlist.id)
+            if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`, playlist.name)
+            else toast.info('没有发现重复歌曲', playlist.name)
+          }
         },
         {
           id: 'share-platform',

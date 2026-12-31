@@ -2,6 +2,7 @@ import type { FavoriteMetaEntry, HistoryEntry, Track, UserPlaylist } from '@shar
 import {
   artistsCompatible,
   durationWithinTolerance,
+  getTitleInfo,
   localTrackQualityScore,
   titlesCompatible
 } from '@shared/localCleanup'
@@ -569,9 +570,93 @@ export function isSameTrack(a: Track, b: Track): boolean {
   return true
 }
 
+export interface TrackMatchIndex {
+  has(track: Track): boolean
+  find(track: Track): Track | null
+  add(track: Track): void
+}
+
+/**
+ * 宽松曲目匹配（isSameTrack）的候选分桶器：
+ * 只有命中同一 id / 文件 / 核心歌名 / 归一化文本桶的曲目才需要真正做 isSameTrack 比较，
+ * 供大歌单批量收藏、收藏态渲染等高频路径使用，避免 O(N×M) 次重型归一化阻塞主线程。
+ */
+function trackMatchKeys(track: Track): string[] {
+  const keys: string[] = []
+  if (!track) return keys
+  if (track.id) keys.push(`id:${track.source || ''}:${track.id}`)
+  if (track.online && (track.online as any).id) {
+    keys.push(`id:${(track.online as any).source || ''}:${String((track.online as any).id)}`)
+  }
+  const addText = (text: string) => {
+    if (!text) return
+    const normalized = normalizeText(text)
+    if (normalized) keys.push(`n:${normalized}`)
+    try {
+      const info = getTitleInfo(text)
+      if (info.base) keys.push(`t:${info.base}|${info.edition}`)
+    } catch {
+      // ignore malformed text
+    }
+  }
+  addText(track.name || '')
+  if (track.source === 'local') {
+    if (track.filePath) keys.push(`f:${track.filePath.replace(/\\/g, '/').toLowerCase()}`)
+    if (track.fileName) keys.push(`f:${String(track.fileName).toLowerCase()}`)
+    const artistText = (track.artist || []).filter(Boolean).join(' ')
+    if (artistText) addText(artistText)
+    for (const artist of track.artist || []) {
+      const n = normalizeText(artist || '')
+      if (n) keys.push(`n:${n}`)
+    }
+  }
+  return keys
+}
+
+export function createTrackMatchIndex(initialTracks: Track[]): TrackMatchIndex {
+  const buckets = new Map<string, Track[]>()
+  const add = (track: Track) => {
+    for (const key of trackMatchKeys(track)) {
+      const list = buckets.get(key)
+      if (list) {
+        if (!list.includes(track)) list.push(track)
+      } else {
+        buckets.set(key, [track])
+      }
+    }
+  }
+  for (const track of initialTracks) add(track)
+  const find = (track: Track): Track | null => {
+    if (!track) return null
+    const checked = new Set<Track>()
+    for (const key of trackMatchKeys(track)) {
+      const list = buckets.get(key)
+      if (!list) continue
+      for (const candidate of list) {
+        if (checked.has(candidate)) continue
+        checked.add(candidate)
+        if (isSameTrack(candidate, track)) return candidate
+      }
+    }
+    return null
+  }
+  return {
+    has: (track) => Boolean(find(track)),
+    find,
+    add
+  }
+}
+
+const favoriteMatchIndexCache = new WeakMap<Track[], TrackMatchIndex>()
+
 export function findFavoriteMatch(favorites: Track[], track: Track | null | undefined): Track | null {
-  if (!track || !Array.isArray(favorites)) return null
-  return favorites.find((fav) => isSameTrack(fav, track)) || null
+  if (!track || !Array.isArray(favorites) || !favorites.length) return null
+  let index = favoriteMatchIndexCache.get(favorites)
+  if (!index) {
+    index = createTrackMatchIndex(favorites)
+    favoriteMatchIndexCache.set(favorites, index)
+  }
+  return index.find(track)
 }
 
 export function isFavoriteTrack(favorites: Track[], track: Track | null | undefined): boolean {

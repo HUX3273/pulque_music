@@ -103,18 +103,14 @@ export function MobileDownloadsPage() {
 
   const batchResume = async () => {
     if (!selectedResumable.length) return
-    for (const task of selectedResumable) {
-      await useDownloadsStore.getState().resume(task.id).catch(() => undefined)
-    }
+    await useDownloadsStore.getState().resumeMany(selectedResumable.map((t) => t.id)).catch(() => undefined)
     toast.success(`已继续 ${selectedResumable.length} 个下载任务`)
     exitSelection()
   }
 
   const batchPause = async () => {
     if (!selectedActive.length) return
-    for (const task of selectedActive) {
-      await useDownloadsStore.getState().pause(task.id).catch(() => undefined)
-    }
+    await useDownloadsStore.getState().pauseMany(selectedActive.map((t) => t.id)).catch(() => undefined)
     toast.success(`已暂停 ${selectedActive.length} 个下载任务`)
     exitSelection()
   }
@@ -123,9 +119,7 @@ export function MobileDownloadsPage() {
     if (!selectedTasks.length) return
     const completedCountInBatch = selectedTasks.filter((t) => t.status === 'completed').length
     const incompleteCount = selectedTasks.length - completedCountInBatch
-    for (const task of selectedTasks) {
-      await useDownloadsStore.getState().remove(task.id, false).catch(() => undefined)
-    }
+    await useDownloadsStore.getState().removeMany(selectedTasks.map((t) => t.id), false).catch(() => undefined)
     const parts = [
       incompleteCount ? `删除 ${incompleteCount} 个未完成任务` : '',
       completedCountInBatch ? `移除 ${completedCountInBatch} 条完成记录（本地文件已保留）` : ''
@@ -196,9 +190,7 @@ export function MobileDownloadsPage() {
     }
     setStarting(true)
     try {
-      for (const task of pausedTasks) {
-        await useDownloadsStore.getState().resume(task.id).catch(() => undefined)
-      }
+      await useDownloadsStore.getState().resumeMany(pausedTasks.map((t) => t.id)).catch(() => undefined)
       toast.success(`已开始 ${pausedTasks.length} 个下载任务`)
     } finally {
       setStarting(false)
@@ -209,9 +201,7 @@ export function MobileDownloadsPage() {
     if (starting || !activeTasks.length) return
     setStarting(true)
     try {
-      for (const task of activeTasks) {
-        await useDownloadsStore.getState().pause(task.id).catch(() => undefined)
-      }
+      await useDownloadsStore.getState().pauseMany(activeTasks.map((t) => t.id)).catch(() => undefined)
       toast.success(`已暂停 ${activeTasks.length} 个下载任务`)
     } finally {
       setStarting(false)
@@ -249,7 +239,7 @@ export function MobileDownloadsPage() {
       useDownloadsStore.getState().resume(task.id).catch((err) => toast.error('继续下载失败', safeError(err)))
       return
     }
-    if (task.status === 'downloading') {
+    if (task.status === 'downloading' || task.status === 'queued' || task.status === 'resolving') {
       useDownloadsStore.getState().pause(task.id).catch((err) => toast.error('暂停失败', safeError(err)))
       return
     }

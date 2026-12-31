@@ -296,6 +296,53 @@ export function areLocalTracksDuplicate(a: Track, b: Track): boolean {
   return true;
 }
 
+/**
+ * 复用本地音乐查重规则为任意曲目列表（歌单/收藏等）查找重复项：
+ * 保留每组重复中的第一首，返回其余重复项在列表中的下标。
+ */
+export function findDuplicateTrackIndices(tracks: Track[]): number[] {
+  const list = tracks || [];
+  const duplicateIndices: number[] = [];
+  const clusterByExactId = new Map<string, number>();
+  const clusters: Track[][] = [];
+  const titleBuckets = new Map<string, number[]>();
+  for (let index = 0; index < list.length; index++) {
+    const track = list[index];
+    if (!track) continue;
+    let clusterIndex = -1;
+    const exactId = track.id != null ? `${track.source || ''}:${String(track.id)}` : '';
+    if (exactId && clusterByExactId.has(exactId)) clusterIndex = clusterByExactId.get(exactId) as number;
+    if (clusterIndex < 0) {
+      const info = getTitleInfo(track.name || '');
+      const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
+      if (bucketKey) {
+        const candidates = titleBuckets.get(bucketKey) || [];
+        for (const ci of candidates) {
+          if (clusters[ci].some((member) => areLocalTracksDuplicate(member, track))) {
+            clusterIndex = ci;
+            break;
+          }
+        }
+      }
+    }
+    if (clusterIndex < 0) {
+      clusterIndex = clusters.length;
+      clusters.push([track]);
+      const info = getTitleInfo(track.name || '');
+      const bucketKey = info.base ? `${info.base}|${info.edition}` : '';
+      if (bucketKey) {
+        const bucket = titleBuckets.get(bucketKey);
+        if (bucket) bucket.push(clusterIndex);
+        else titleBuckets.set(bucketKey, [clusterIndex]);
+      }
+    } else {
+      duplicateIndices.push(index);
+    }
+    if (exactId) clusterByExactId.set(exactId, clusterIndex);
+  }
+  return duplicateIndices;
+}
+
 function addReason(
   reasonsMap: Map<string, LocalCleanupReason[]>,
   suggested: Map<string, boolean>,

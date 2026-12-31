@@ -23,9 +23,12 @@ interface DownloadsState {
   add: (track: Track, quality: DownloadQuality) => Promise<DownloadTask>
   addMany: (tracks: Track[], quality: DownloadQuality) => Promise<number>
   pause: (id: string) => Promise<void>
+  pauseMany: (ids: string[]) => Promise<void>
   resume: (id: string) => Promise<void>
+  resumeMany: (ids: string[]) => Promise<void>
   cancel: (id: string) => Promise<void>
   remove: (id: string, deleteFile?: boolean) => Promise<void>
+  removeMany: (ids: string[], deleteFile?: boolean) => Promise<void>
   clearCompleted: () => Promise<void>
   openFolder: (id: string) => Promise<void>
   openFile: (id: string) => Promise<void>
@@ -53,14 +56,26 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
   pause: async (id) => {
     await window.pulque.downloads.pause(id)
   },
+  pauseMany: async (ids) => {
+    if (!ids.length) return
+    await window.pulque.downloads.pauseMany(ids)
+  },
   resume: async (id) => {
     await window.pulque.downloads.resume(id)
+  },
+  resumeMany: async (ids) => {
+    if (!ids.length) return
+    await window.pulque.downloads.resumeMany(ids)
   },
   cancel: async (id) => {
     await window.pulque.downloads.cancel(id)
   },
   remove: async (id, deleteFile = false) => {
     await window.pulque.downloads.remove(id, deleteFile)
+  },
+  removeMany: async (ids, deleteFile = false) => {
+    if (!ids.length) return
+    await window.pulque.downloads.removeMany(ids, deleteFile)
   },
   clearCompleted: async () => {
     await window.pulque.downloads.clearCompleted()

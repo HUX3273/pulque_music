@@ -711,10 +711,19 @@ function registerIpc(): void {
     downloads.addMany(tracks, quality)
   )
   ipcMain.handle('downloads:pause', (_event, id: string) => downloads.pause(String(id)))
+  ipcMain.handle('downloads:pauseMany', (_event, ids: string[]) =>
+    downloads.pauseMany((ids || []).map((id) => String(id)))
+  )
   ipcMain.handle('downloads:resume', (_event, id: string) => downloads.resume(String(id)))
+  ipcMain.handle('downloads:resumeMany', (_event, ids: string[]) =>
+    downloads.resumeMany((ids || []).map((id) => String(id)))
+  )
   ipcMain.handle('downloads:cancel', (_event, id: string) => downloads.cancel(String(id)))
   ipcMain.handle('downloads:remove', (_event, id: string, deleteFile: boolean) =>
     downloads.remove(String(id), Boolean(deleteFile))
+  )
+  ipcMain.handle('downloads:removeMany', (_event, ids: string[], deleteFile: boolean) =>
+    downloads.removeMany((ids || []).map((id) => String(id)), Boolean(deleteFile))
   )
   ipcMain.handle('downloads:clearCompleted', () => downloads.clearCompleted())
   ipcMain.handle('downloads:openFolder', (_event, id: string) => {

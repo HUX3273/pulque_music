@@ -23,6 +23,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let queueRunning = false
 let pumpAgain = false
+let watchdogTimer: ReturnType<typeof setInterval> | null = null
 const changeListeners = new Set<(tasks: DownloadTask[]) => void>()
 const completeListeners = new Set<(task: DownloadTask) => void>()
 const speedState = new Map<string, { bytes: number; time: number }>()
@@ -59,8 +60,9 @@ function persistNow(): void {
 async function loadTasks(): Promise<void> {
   if (loaded) return
   loaded = true
+  ensureQueueWatchdog()
   try {
-    const { value } = await Preferences.get({ key: STORAGE_KEY })
+    const { value } = await withTimeout(Preferences.get({ key: STORAGE_KEY }), 4000, { value: null })
     if (value) {
       const parsed = JSON.parse(value) as MobileTask[]
       tasks = Array.isArray(parsed) ? parsed : []
@@ -76,6 +78,10 @@ async function loadTasks(): Promise<void> {
       t.tagged = false
       t.error = '上次下载已中断，点击继续'
     }
+  }
+  // 启动时如果还有系统下载任务在跑，立即启动轮询，避免停留在旧状态
+  if (tasks.some((t) => t.nativeId && (ACTIVE.has(t.status) || t.status === 'paused'))) {
+    startPolling()
   }
 }
 
@@ -103,11 +109,36 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   })
 }
 
+function withTimeoutReject<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(message))
+    }, ms)
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+}
+
 async function readSettings(): Promise<any> {
   try {
     const api = (window as any).pulque
     if (!api?.store?.get) return null
-    return await api.store.get('settings')
+    return await withTimeout(api.store.get('settings'), 1500, null)
   } catch {
     return null
   }
@@ -147,8 +178,12 @@ async function pumpQueue(): Promise<void> {
     if (changed) {
       emit()
       schedulePersist()
+    }
+    if (tasks.some((t) => t.nativeId && (ACTIVE.has(t.status) || t.status === 'paused'))) {
       startPolling()
     }
+  } catch {
+    // 队列调度失败不阻断后续 watchdog 重试
   } finally {
     queueRunning = false
     if (pumpAgain) {
@@ -206,7 +241,20 @@ function startPolling(): void {
   if (pollTimer) return
   pollTimer = setInterval(() => {
     reconcile().catch(() => undefined)
+    if (loaded && !queueRunning && tasks.some((t) => t.status === 'queued' && !t.nativeId)) {
+      pumpQueue().catch(() => undefined)
+    }
   }, 900)
+}
+
+function ensureQueueWatchdog(): void {
+  if (watchdogTimer) return
+  // 兜底调度器：即使某次 pumpQueue 因异常/系统回调丢失没有继续排队，也能自动恢复推进
+  watchdogTimer = setInterval(() => {
+    if (!loaded || queueRunning) return
+    if (!tasks.some((t) => t.status === 'queued' && !t.nativeId)) return
+    pumpQueue().catch(() => undefined)
+  }, 2500)
 }
 
 function stopPollingIfIdle(): void {
@@ -263,14 +311,18 @@ async function completeWithTags(task: MobileTask): Promise<void> {
       if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
     }
     // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
-    const res: any = await PulqueNative.embedTags({
-      path: task.filePath,
-      title: track.name,
-      artist: (track.artist || []).join(' / '),
-      album: track.album || '',
-      coverUrl,
-      lyric
-    })
+    const res: any = await withTimeout(
+      PulqueNative.embedTags({
+        path: task.filePath,
+        title: track.name,
+        artist: (track.artist || []).join(' / '),
+        album: track.album || '',
+        coverUrl,
+        lyric
+      }),
+      20000,
+      { warning: '写入标签超时' }
+    )
     task.coverEmbedded = Boolean(wantCover && res?.cover)
     task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
     if (res?.warning) task.tagError = String(res.warning)
@@ -331,6 +383,7 @@ async function reconcile(): Promise<void> {
       continue
     }
     const prevStatus = task.status
+    const prevProgress = task.progress || 0
     if (info.localUri) task.localUri = info.localUri
     if (info.localPath) task.filePath = info.localPath
     if (info.totalBytes > 0) task.totalBytes = info.totalBytes
@@ -352,50 +405,30 @@ async function reconcile(): Promise<void> {
       if (task.totalBytes > 0 && task.speed > 0) {
         task.eta = Math.max(0, (task.totalBytes - task.receivedBytes) / task.speed)
       }
-      if (prevStatus !== 'downloading') changed = true
+      if (prevStatus !== 'downloading' || Math.abs(task.progress - prevProgress) >= 1) changed = true
     } else if (info.status === 'pending') {
+      // 系统 DownloadManager 自己的排队状态：只同步 UI，不取消重排，避免下载刚排上就被反复移除重建
       task.status = 'queued'
       if (!task.queuedSince) task.queuedSince = now
-      if (Date.now() - task.queuedSince > 20_000 && (task.nativeRetries || 0) < 2) {
-        const oldNativeId = task.nativeId
-        task.nativeId = undefined
-        task.queuedSince = undefined
-        task.nativeRetries = (task.nativeRetries || 0) + 1
-        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
-        task.status = 'queued'
-        task.error = undefined
-        task.speed = 0
-        task.eta = undefined
-        changed = true
-      } else if (prevStatus !== 'queued') changed = true
+      task.error = undefined
+      task.speed = 0
+      task.eta = undefined
+      if (prevStatus !== 'queued') changed = true
     } else if (info.status === 'paused') {
-      const reason = info.reason || 0
       if (info.totalBytes > 0 && info.receivedBytes >= info.totalBytes) {
         task.receivedBytes = info.totalBytes
         task.totalBytes = info.totalBytes
         if (!task.tagged && !task.tagging) completeWithTags(task).catch(() => undefined)
         else if (!task.tagging) markCompleted(task)
         changed = true
-      } else if ((task.nativeRetries || 0) < 2) {
-        const oldNativeId = task.nativeId
-        task.nativeId = undefined
-        task.queuedSince = undefined
-        task.nativeRetries = (task.nativeRetries || 0) + 1
-        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
-        task.status = 'queued'
-        task.error = undefined
-        task.progress = 0
-        task.receivedBytes = 0
-        task.totalBytes = 0
-        task.speed = 0
-        task.eta = undefined
-        changed = true
       } else {
-        task.status = 'error'
-        task.error = `系统下载暂停（原因码 ${reason || '未知'}），请重试`
+        // 网络波动/等待重试等系统级暂停由 DownloadManager 自动恢复；用户主动暂停会移除 nativeId 并置为 paused
+        task.status = 'queued'
+        if (!task.queuedSince) task.queuedSince = now
+        task.error = undefined
         task.speed = 0
         task.eta = undefined
-        changed = true
+        if (prevStatus !== 'queued') changed = true
       }
     } else if (info.status === 'successful') {
       task.receivedBytes = info.totalBytes || task.receivedBytes
@@ -441,7 +474,12 @@ async function reconcile(): Promise<void> {
 
 async function runTask(task: MobileTask): Promise<void> {
   try {
-    const resolved = await mobileApi.playUrl(task.track, task.quality, true)
+    // 单个任务解析必须有上限，避免音源接口卡死时占满并发槽导致整个队列一直“排队中”
+    const resolved = await withTimeoutReject(
+      mobileApi.playUrl(task.track, task.quality, true),
+      25000,
+      '解析下载地址超时，点击重试'
+    )
     if (task.status !== 'resolving') return
     if (resolved.trial) throw new Error('该歌曲仅提供试听片段，无法下载完整版')
     task.resolvedTrack = resolved.resolvedTrack
@@ -457,7 +495,11 @@ async function runTask(task: MobileTask): Promise<void> {
             ? 'https://www.kuwo.cn/'
             : 'https://music.163.com/')
     }
-    const enqueued = await PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers })
+    const enqueued = await withTimeoutReject(
+      PulqueNative.enqueueDownload({ url: resolved.url, fileName: `${base}${ext}`, headers }),
+      10000,
+      '创建系统下载任务超时，请重试'
+    )
     if (task.status !== 'resolving') {
       PulqueNative.removeDownload({ id: enqueued.id }).catch(() => undefined)
       pumpQueue().catch(() => undefined)
@@ -491,6 +533,44 @@ async function runTask(task: MobileTask): Promise<void> {
   }
 }
 
+function taskKey(track: Track, quality: DownloadQuality): string {
+  return `${track.source || ''}|${track.id || ''}|${quality}`
+}
+
+function newMobileTask(track: Track, quality: DownloadQuality, createdAt: number): MobileTask {
+  return {
+    id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    track: { ...track, artist: [...(track.artist || [])], url_id: track.url_id || track.id, lyric_id: track.lyric_id || track.id },
+    quality,
+    status: 'queued',
+    progress: 0,
+    receivedBytes: 0,
+    totalBytes: 0,
+    speed: 0,
+    createdAt
+  }
+}
+
+/** 重置任务为可重新解析状态，返回需要从系统下载管理器移除的旧 id */
+function resetTaskForQueue(task: MobileTask): number | undefined {
+  const oldNativeId = task.nativeId
+  task.nativeId = undefined
+  task.queuedSince = undefined
+  task.nativeRetries = 0
+  task.status = 'queued'
+  task.error = undefined
+  task.progress = 0
+  task.receivedBytes = 0
+  task.totalBytes = 0
+  task.speed = 0
+  task.eta = undefined
+  task.retriedFresh = false
+  task.notifiedComplete = false
+  task.tagged = false
+  task.tagging = false
+  return oldNativeId
+}
+
 export const mobileDownloads = {
   async list(): Promise<DownloadTask[]> {
     await loadTasks()
@@ -502,9 +582,8 @@ export const mobileDownloads = {
   async add(track: Track, quality: DownloadQuality): Promise<DownloadTask> {
     await loadTasks()
     if (track.source === 'local') throw new Error('本地歌曲无需下载')
-    const existing = tasks.find(
-      (t) => t.track.id === track.id && t.quality === quality && (t.status === 'completed' || ACTIVE.has(t.status) || t.status === 'paused' || t.status === 'error')
-    )
+    const key = taskKey(track, quality)
+    const existing = tasks.find((t) => taskKey(t.track, t.quality) === key)
     if (existing) {
       if (existing.status === 'completed') return cloneTask(existing)
       if (existing.status === 'paused' || existing.status === 'error') {
@@ -513,17 +592,7 @@ export const mobileDownloads = {
       }
       return cloneTask(existing)
     }
-    const task: MobileTask = {
-      id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      track: { ...track, artist: [...(track.artist || [])], url_id: track.url_id || track.id, lyric_id: track.lyric_id || track.id },
-      quality,
-      status: 'queued',
-      progress: 0,
-      receivedBytes: 0,
-      totalBytes: 0,
-      speed: 0,
-      createdAt: Date.now()
-    }
+    const task = newMobileTask(track, quality, Date.now())
     tasks.unshift(task)
     emit()
     schedulePersist()
@@ -533,97 +602,150 @@ export const mobileDownloads = {
 
   async addMany(tracks: Track[], quality: DownloadQuality): Promise<number> {
     await loadTasks()
+    const now = Date.now()
+    const existingByKey = new Map<string, MobileTask>()
+    for (const t of tasks) existingByKey.set(taskKey(t.track, t.quality), t)
+    const seen = new Set<string>()
+    const created: MobileTask[] = []
+    const oldNativeIds: number[] = []
     let count = 0
-    for (const track of tracks) {
-      try {
-        if (track.source === 'local') continue
-        const existing = tasks.find(
-          (t) => t.track.id === track.id && t.quality === quality && t.status !== 'error' && t.status !== 'paused'
-        )
-        if (existing) continue
-        await this.add(track, quality)
-        count++
-      } catch {
-        // skip
+    for (const track of tracks || []) {
+      if (!track || track.source === 'local') continue
+      const key = taskKey(track, quality)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const existing = existingByKey.get(key)
+      if (existing) {
+        if (existing.status === 'paused' || existing.status === 'error') {
+          const oldId = resetTaskForQueue(existing)
+          if (oldId) oldNativeIds.push(oldId)
+          count++
+        }
+        continue
       }
+      const task = newMobileTask(track, quality, now)
+      created.push(task)
+      existingByKey.set(key, task)
+      count++
+    }
+    if (created.length) tasks.unshift(...created)
+    if (count > 0) {
+      // 整批只通知一次、只落盘一次、只唤醒一次队列，避免大歌单逐首 emit 卡死主线程
+      emit()
+      schedulePersist()
+      ensureQueueWatchdog()
+      pumpQueue().catch(() => undefined)
+    }
+    if (oldNativeIds.length) {
+      Promise.allSettled(oldNativeIds.map((id) => PulqueNative.removeDownload({ id }).catch(() => undefined))).catch(() => undefined)
     }
     return count
   },
 
   async pause(id: string): Promise<void> {
+    await this.pauseMany([id])
+  },
+
+  async pauseMany(ids: string[]): Promise<void> {
     await loadTasks()
-    const task = tasks.find((t) => t.id === id)
-    if (!task) return
-    if (task.nativeId) {
-      await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
-      task.nativeId = undefined
+    const set = new Set(ids)
+    const oldNativeIds: number[] = []
+    let changed = false
+    for (const task of tasks) {
+      if (!set.has(task.id) || !ACTIVE.has(task.status)) continue
+      if (task.nativeId) {
+        oldNativeIds.push(task.nativeId)
+        task.nativeId = undefined
+      }
+      task.status = 'paused'
+      task.speed = 0
+      task.eta = undefined
+      task.error = undefined
+      changed = true
     }
-    task.status = 'paused'
-    task.speed = 0
-    task.eta = undefined
-    task.error = undefined
+    if (!changed) return
     emit()
     schedulePersist()
     stopPollingIfIdle()
     pumpQueue().catch(() => undefined)
+    if (oldNativeIds.length) {
+      await Promise.allSettled(oldNativeIds.map((id) => PulqueNative.removeDownload({ id }).catch(() => undefined)))
+    }
   },
 
   async resume(id: string): Promise<void> {
+    await this.resumeMany([id])
+  },
+
+  async resumeMany(ids: string[]): Promise<void> {
     await loadTasks()
-    const task = tasks.find((t) => t.id === id)
-    if (!task) return
-    const resumable = task.status === 'paused' || task.status === 'error' || (task.status === 'queued' && !task.nativeId) || task.status === 'queued'
-    if (!resumable) return
-    if (task.nativeId) {
-      const oldNativeId = task.nativeId
-      task.nativeId = undefined
-      await PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
+    const set = new Set(ids)
+    const oldNativeIds: number[] = []
+    let changed = false
+    for (const task of tasks) {
+      if (!set.has(task.id)) continue
+      // 已在系统下载队列里的任务不重复重建；仅恢复用户暂停/失败/本地等待中的任务
+      const resumable =
+        task.status === 'paused' ||
+        task.status === 'error' ||
+        (task.status === 'queued' && !task.nativeId)
+      if (!resumable) continue
+      const oldId = resetTaskForQueue(task)
+      if (oldId) oldNativeIds.push(oldId)
+      changed = true
     }
-    task.queuedSince = undefined
-    task.nativeRetries = 0
-    task.status = 'queued'
-    task.error = undefined
-    task.progress = 0
-    task.receivedBytes = 0
-    task.totalBytes = 0
-    task.speed = 0
-    task.eta = undefined
-    task.nativeId = undefined
-    task.retriedFresh = false
-    task.notifiedComplete = false
-    task.tagged = false
-    task.tagging = false
+    if (!changed) return
     emit()
     schedulePersist()
+    ensureQueueWatchdog()
     pumpQueue().catch(() => undefined)
+    if (oldNativeIds.length) {
+      await Promise.allSettled(oldNativeIds.map((id) => PulqueNative.removeDownload({ id }).catch(() => undefined)))
+    }
   },
 
   async cancel(id: string): Promise<void> {
     await loadTasks()
     const task = tasks.find((t) => t.id === id)
     if (!task) return
-    if (task.nativeId) await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
+    const nativeId = task.nativeId
     tasks = tasks.filter((t) => t.id !== id)
     emit()
     schedulePersist()
     stopPollingIfIdle()
     pumpQueue().catch(() => undefined)
+    if (nativeId) await PulqueNative.removeDownload({ id: nativeId }).catch(() => undefined)
   },
 
   async remove(id: string, deleteFile = false): Promise<void> {
+    await this.removeMany([id], deleteFile)
+  },
+
+  async removeMany(ids: string[], deleteFile = false): Promise<void> {
     await loadTasks()
-    const task = tasks.find((t) => t.id === id)
-    if (!task) return
-    if (task.nativeId) await PulqueNative.removeDownload({ id: task.nativeId }).catch(() => undefined)
-    const shouldDelete = deleteFile || task.status !== 'completed'
-    if (shouldDelete) {
-      await PulqueNative.deleteFile({ path: task.filePath, uri: task.localUri }).catch(() => undefined)
+    const set = new Set(ids)
+    const targetIds = new Set<string>()
+    const oldNativeIds: number[] = []
+    const deletePaths: Array<{ path?: string; uri?: string }> = []
+    for (const task of tasks) {
+      if (!set.has(task.id)) continue
+      targetIds.add(task.id)
+      if (task.nativeId) oldNativeIds.push(task.nativeId)
+      const shouldDelete = deleteFile || task.status !== 'completed'
+      if (shouldDelete && (task.filePath || task.localUri)) {
+        deletePaths.push({ path: task.filePath, uri: task.localUri })
+      }
     }
-    tasks = tasks.filter((t) => t.id !== id)
+    if (!targetIds.size) return
+    tasks = tasks.filter((t) => !targetIds.has(t.id))
     emit()
     schedulePersist()
     stopPollingIfIdle()
     pumpQueue().catch(() => undefined)
+    const cleanups: Promise<unknown>[] = []
+    for (const id of oldNativeIds) cleanups.push(PulqueNative.removeDownload({ id }).catch(() => undefined))
+    for (const p of deletePaths) cleanups.push(PulqueNative.deleteFile(p).catch(() => undefined))
+    if (cleanups.length) await Promise.allSettled(cleanups)
   },
 
   async clearCompleted(): Promise<void> {
