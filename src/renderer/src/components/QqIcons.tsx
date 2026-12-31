@@ -514,3 +514,58 @@ export function QqTrash(props: IconProps) {
     </svg>
   )
 }
+
+/** 播放页操作栏音效/桌面歌词波形图标 */
+export function QqWave(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4 10.2v3.6M7.4 7.2v9.6M10.8 4.8v14.4M14.2 8.2v7.6M17.6 6.4v11.2M21 10.6v2.8" strokeWidth="2" />
+    </svg>
+  )
+}
+
+/** 不喜欢（带斜线的心） */
+export function QqHeartOff(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M12 20.2S4.6 15.7 4.6 10.3A4.2 4.2 0 0 1 12 7.8a4.2 4.2 0 0 1 7.4 2.5c0 5.4-7.4 9.9-7.4 9.9Z" />
+      <path d="M5 4.8l14 14.4" strokeWidth="1.8" />
+    </svg>
+  )
+}
+
+/** 歌词页右上角 2x2 圆角网格（歌曲信息/更多） */
+export function QqGrid(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <rect x="4.2" y="4.2" width="6.2" height="6.2" rx="2.1" fill="currentColor" stroke="none" />
+      <rect x="13.6" y="4.2" width="6.2" height="6.2" rx="2.1" fill="currentColor" stroke="none" />
+      <rect x="4.2" y="13.6" width="6.2" height="6.2" rx="2.1" fill="currentColor" stroke="none" />
+      <rect x="13.6" y="13.6" width="6.2" height="6.2" rx="2.1" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** 右上角分享/外跳图标（圆角方框 + 右上箭头） */
+export function QqShareOut(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M13.2 5.4h5.4v5.4M18.3 5.7l-6.4 6.4" strokeWidth="2" />
+      <path d="M10.2 6.4H6.6a2 2 0 0 0-2 2v8.9a2 2 0 0 0 2 2h8.9a2 2 0 0 0 2-2v-3.4" />
+    </svg>
+  )
+}
+
+/** 歌词页底部播放队列入口（列表 + 星光） */
+export function QqQueueSparkle(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.6 6.4h12.2M4.6 12h9.2M4.6 17.6h7.4" strokeWidth="2" />
+      <path
+        d="M17.4 11.2l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  )
+}

@@ -15,6 +15,8 @@ interface LyricsViewProps {
   loading?: boolean
   emptyText?: string
   emptyAction?: ReactNode
+  /** 歌词头部（如播放页的歌曲标题/专辑信息），随歌词一起滚动 */
+  header?: ReactNode
   className?: string
   scrollRatio?: number
   showTranslation?: boolean
@@ -58,6 +60,7 @@ export function LyricsView({
   loading = false,
   emptyText = '暂无歌词',
   emptyAction,
+  header,
   className,
   scrollRatio = 0.5,
   showTranslation = true,
@@ -133,25 +136,41 @@ export function LyricsView({
   if (!parsed || !parsed.lines.length) {
     return (
       <div className={cn('lyrics-view', `lyrics-${variant}`, 'lyrics-empty', className)} style={rootStyle}>
-        <div className="lyrics-empty-icon">
-          {variant === 'full' ? <MicVocal size={30} /> : <Music2 size={24} />}
+        {header}
+        <div className="lyrics-empty-inner">
+          <div className="lyrics-empty-icon">
+            {variant === 'full' ? <MicVocal size={30} /> : <Music2 size={24} />}
+          </div>
+          <p>{emptyText}</p>
+          <span>静下心来，享受旋律</span>
+          {emptyAction}
         </div>
-        <p>{emptyText}</p>
-        <span>静下心来，享受旋律</span>
-        {emptyAction}
       </div>
     )
   }
 
+  const onlyInstrumental =
+    !parsed.synced &&
+    parsed.lines.length === 1 &&
+    /^纯音乐[，,]?\s*请欣赏[。.!！]?$/.test(String(parsed.lines[0]?.text || '').trim())
+
   if (!parsed.synced) {
     return (
       <div ref={containerRef} className={cn('lyrics-view', `lyrics-${variant}`, 'lyrics-static', className)} style={rootStyle}>
-        {parsed.lines.map((line, i) => (
-          <div key={i} className="lyric-static-block">
-            <p className="lyric-static-line">{line.text}</p>
-            {showTranslation && line.translation && <p className="lyric-static-translation">{line.translation}</p>}
+        {header}
+        {onlyInstrumental ? (
+          <div className="lyrics-instrumental">
+            <Music2 size={variant === 'full' ? 30 : 24} />
+            <p>{parsed.lines[0].text}</p>
           </div>
-        ))}
+        ) : (
+          parsed.lines.map((line, i) => (
+            <div key={i} className="lyric-static-block">
+              <p className="lyric-static-line">{line.text}</p>
+              {showTranslation && line.translation && <p className="lyric-static-translation">{line.translation}</p>}
+            </div>
+          ))
+        )}
       </div>
     )
   }
@@ -159,6 +178,7 @@ export function LyricsView({
   return (
     <div ref={containerRef} className={cn('lyrics-view', `lyrics-${variant}`, className)} style={rootStyle}>
       <div className="lyrics-inner">
+        {header}
         {activeIndex < 0 && (
           <div className="lyric-line lyric-intro">
             <span className="lyric-text">♪ 前奏</span>

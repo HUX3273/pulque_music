@@ -45,6 +45,13 @@ const api = {
     get: (ns: string) => ipcRenderer.invoke('store:get', ns),
     set: (ns: string, value: unknown) => ipcRenderer.invoke('store:set', ns, value)
   },
+  coverCache: {
+    cache: (options: { key: string; url?: string; dataBase64?: string; mime?: string }) =>
+      ipcRenderer.invoke('coverCache:cache', options),
+    delete: (options: { key?: string; filePath?: string }) => ipcRenderer.invoke('coverCache:delete', options),
+    stats: () => ipcRenderer.invoke('coverCache:stats'),
+    clear: () => ipcRenderer.invoke('coverCache:clear')
+  },
   api: {
     search: (keyword: string, source: ApiSource, page: number, limit: number) =>
       ipcRenderer.invoke('api:search', keyword, source, page, limit),

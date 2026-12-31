@@ -1,19 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Check } from 'lucide-react'
 import type { DownloadQuality } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
-import { useAppStore } from '@/store/app'
+import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
-import { useLyricsStore } from '@/store/lyrics'
+import { clearLyricsCache, getLyricsCacheStats, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
-import { cn, formatDateTime, safeError } from '@/lib/utils'
+import { cn, formatBytes, formatDateTime, safeError } from '@/lib/utils'
 import { maskCloudPhone } from '@shared/cloudPhone'
-import { fileToAvatarDataUrl } from '@/lib/avatar'
+import { clearAllCoverCache, getCoverCacheStats, useCoverCacheVersion } from '@/lib/coverCache'
+import { useBackLayer } from '@/lib/backLayers'
+import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
-import { QqCamera, QqChevronRight, QqClose, QqCloud, QqRefresh } from '@/components/QqIcons'
+import { CloudSyncSettingsSubpage, ProfileSettingsSubpage } from '@/components/MobileSettingsSubpage'
+import { QqChevronRight, QqClose } from '@/components/QqIcons'
 
 const DESKTOP_LYRIC_COLORS: { value: string; label: string; desc: string }[] = [
   { value: '#ffffff', label: '经典白', desc: '百搭清晰，默认配色' },
@@ -54,6 +57,35 @@ function BottomSheet({
   footer?: ReactNode
 }) {
   if (!open) return null
+  return (
+    <BottomSheetPanel onClose={onClose} title={title} subtitle={subtitle} footer={footer}>
+      {children}
+    </BottomSheetPanel>
+  )
+}
+
+function BottomSheetPanel({
+  onClose,
+  title,
+  subtitle,
+  children,
+  footer
+}: {
+  onClose: () => void
+  title: string
+  subtitle?: ReactNode
+  children: ReactNode
+  footer?: ReactNode
+}) {
+  const sheetRef = useRef<HTMLDivElement | null>(null)
+  useBackLayer(true, onClose)
+  useHorizontalSwipe(sheetRef, {
+    canNext: false,
+    canPrev: true,
+    onNext: () => undefined,
+    onPrev: onClose,
+    ignoreSelector: 'input, textarea, select'
+  })
   return createPortal(
     <div
       className="qq-sheet-backdrop"
@@ -61,7 +93,7 @@ function BottomSheet({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="qq-sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="qq-sheet" ref={sheetRef} role="dialog" aria-modal="true" aria-label={title}>
         <div className="qq-sheet-grabber" />
         <div className="qq-sheet-head">
           <div className="qq-sheet-head-text">
@@ -152,26 +184,30 @@ export function MobileSettingsPage() {
   const settings = useSettingsStore((s) => s.settings)
   const update = useSettingsStore((s) => s.update)
   const reset = useSettingsStore((s) => s.reset)
-  const openLogin = useAppStore((s) => s.openLogin)
+  const favorites = useLibraryStore((s) => s.favorites)
+  const playlists = useLibraryStore((s) => s.playlists)
+  const localTracks = useLibraryStore((s) => s.localTracks)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
   const desktopLyricLocked = usePlayerStore((s) => s.desktopLyricLocked)
   const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
   const setDesktopLyricLocked = usePlayerStore((s) => s.setDesktopLyricLocked)
   const syncStatus = useSyncStore((s) => s.status)
-  const syncing = useSyncStore((s) => s.syncing)
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
-  const syncNow = useSyncStore((s) => s.syncNow)
 
   const [version, setVersion] = useState('1.7.6')
   const [profileOpen, setProfileOpen] = useState(false)
+  const [cloudOpen, setCloudOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
   const [lyricColorOpen, setLyricColorOpen] = useState(false)
   const [confirmSheet, setConfirmSheet] = useState<ConfirmSheetState | null>(null)
   const [mfUrlOpen, setMfUrlOpen] = useState(false)
   const [mfUrlValue, setMfUrlValue] = useState('')
   const [mfUrlError, setMfUrlError] = useState('')
-  const profileAvatarRef = useRef<HTMLInputElement | null>(null)
-  const lyricCacheCount = useLyricsStore((s) => Object.keys(s.cache).length)
+  const coverCacheVersion = useCoverCacheVersion()
+  const coverStats = useMemo(() => getCoverCacheStats(), [coverCacheVersion])
+  // 歌词加载/清除会更新 store，用它驱动持久化缓存统计重新读取
+  const lyricRuntimeCount = useLyricsStore((s) => Object.keys(s.cache).length)
+  const lyricStats = useMemo(() => getLyricsCacheStats(), [lyricRuntimeCount])
   const enabledSources = {
     netease: true,
     joox: true,
@@ -186,7 +222,6 @@ export function MobileSettingsPage() {
   const displayName = (settings.displayName || '').trim()
   const accountName = syncStatus?.configured ? maskCloudPhone(syncStatus.config.username) : ''
   const shownName = displayName || accountName || 'PQ音乐用户'
-  const initial = shownName.slice(0, 1).toUpperCase()
 
   useEffect(() => {
     loadSyncStatus().catch(() => undefined)
@@ -195,16 +230,6 @@ export function MobileSettingsPage() {
       .then((info) => setVersion(String(info.version || '1.7.6')))
       .catch(() => undefined)
   }, [loadSyncStatus])
-
-  const handleAvatarFile = (file: File | undefined) => {
-    if (!file) return
-    fileToAvatarDataUrl(file)
-      .then((dataUrl) => {
-        update({ avatar: dataUrl })
-        toast.success('头像已更新', '会随云同步到其他设备')
-      })
-      .catch((err) => toast.error('头像处理失败', safeError(err)))
-  }
 
   const checkUpdate = () => {
     window.dispatchEvent(new CustomEvent('pulque:open-update'))
@@ -216,6 +241,25 @@ export function MobileSettingsPage() {
       toast.success('接口缓存已清除', '下次请求会重新获取最新数据')
     } catch (err) {
       toast.error('清除缓存失败', safeError(err))
+    }
+  }
+
+  const clearCoverCache = async () => {
+    const before = coverStats.bytes
+    try {
+      await clearAllCoverCache()
+      toast.success('封面缓存已清除', before > 0 ? `已释放 ${formatBytes(before)}，手动封面设置保留` : '下次显示封面时会自动重新缓存')
+    } catch (err) {
+      toast.error('清除封面缓存失败', safeError(err))
+    }
+  }
+
+  const clearLyricCache = async () => {
+    try {
+      await clearLyricsCache()
+      toast.success('歌词缓存已清除', '下次播放时会重新匹配并缓存歌词')
+    } catch (err) {
+      toast.error('清除歌词缓存失败', safeError(err))
     }
   }
 
@@ -249,15 +293,6 @@ export function MobileSettingsPage() {
   }))
   const qualityLabelOf = (value: number) => QUALITY_OPTIONS.find((q) => q.value === value)?.short || QUALITY_OPTIONS[0].short
 
-  const syncNowFromProfile = async () => {
-    try {
-      const res = await syncNow('merge')
-      toast.success('云同步完成', res.message)
-    } catch (err) {
-      toast.error('云同步失败', safeError(err))
-    }
-  }
-
   const requestFileAccess = () => {
     const fn = (window.pulque.local as any)?.requestAllFilesAccess
     if (typeof fn === 'function') {
@@ -275,19 +310,19 @@ export function MobileSettingsPage() {
       <div className="qq-set-group">
         <SetRow
           title="个人资料"
-          sub={`${shownName}${settings.avatar ? ' · 已设置头像' : ''} · 修改头像、用户名与云账号`}
-          right={<QqChevronRight size={22} />}
+          sub={`${shownName} · ${settings.avatar ? '已设置头像' : '默认头像'} · ${syncStatus?.configured ? `云账号 ${accountName}` : '未登录云账号'}`}
+          right={<><span className="qq-set-value">{favorites.length} 喜欢</span><QqChevronRight size={22} /></>}
           onClick={() => setProfileOpen(true)}
         />
         <SetRow
           title="云同步"
           sub={
             syncStatus?.configured
-              ? `已开启 · ${accountName} · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}`
-              : '账号 + 密码一键登录，跨设备同步歌单、收藏、头像与设置'
+              ? `${accountName} · ${playlists.length} 个歌单 / ${favorites.length} 首喜欢 · 上次同步 ${syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}`
+              : '未登录 · 账号 + 密码一键登录，跨设备同步歌单、收藏、封面与设置'
           }
-          right={<QqChevronRight size={22} />}
-          onClick={openLogin}
+          right={<><span className={cn('qq-set-status-pill', syncStatus?.configured && 'online')}>{syncStatus?.configured ? '已开启' : '未登录'}</span><QqChevronRight size={22} /></>}
+          onClick={() => setCloudOpen(true)}
         />
       </div>
 
@@ -330,7 +365,7 @@ export function MobileSettingsPage() {
         />
         <SetRow
           title="歌词字号"
-          sub="播放页歌词的显示大小"
+          sub={`当前「${({ 16: '小', 21: '标准', 25: '大', 30: '特大' } as Record<number, string>)[settings.lyricsFontSize || 21] || '标准'}」 · 调整播放页歌词的显示大小`}
           right={<><span className="qq-set-value">{({ 16: '小', 21: '标准', 25: '大', 30: '特大' } as Record<number, string>)[settings.lyricsFontSize || 21] || '标准'}</span><QqChevronRight size={22} /></>}
           onClick={() =>
             setPicker({
@@ -352,21 +387,58 @@ export function MobileSettingsPage() {
           sub="跟随当前播放行自动滚动，关闭后可手动滑动查看"
           right={<Switch checked={settings.lyricsAutoScroll !== false} onChange={(v) => update({ lyricsAutoScroll: v })} />}
         />
+      </div>
+
+      <div className="qq-set-group-label">缓存与存储</div>
+      <div className="qq-set-group">
+        <SetRow
+          title="封面缓存"
+          sub={
+            coverStats.files
+              ? `已缓存 ${coverStats.files} 张封面 · 占用 ${formatBytes(coverStats.bytes)} · 离线也能直接显示`
+              : '暂无封面缓存 · 播放与浏览时自动缓存，离线也能直接显示'
+          }
+          right={<><span className="qq-set-value">{coverStats.bytes ? formatBytes(coverStats.bytes) : '0 KB'}</span><QqChevronRight size={22} /></>}
+          onClick={() =>
+            setConfirmSheet({
+              title: '清除封面缓存？',
+              message: coverStats.files
+                ? `将删除 ${coverStats.files} 张已缓存封面（占用 ${formatBytes(coverStats.bytes)}），下次显示时会重新缓存；手动封面设置与本地内嵌封面不受影响。`
+                : '当前暂无封面缓存；清除不会影响手动封面设置与本地内嵌封面。',
+              confirmText: '清除缓存',
+              onConfirm: clearCoverCache
+            })
+          }
+        />
         <SetRow
           title="清除歌词缓存"
-          sub={lyricCacheCount ? `已缓存 ${lyricCacheCount} 首歌词` : '暂无歌词缓存'}
-          right={<QqChevronRight size={22} />}
+          sub={
+            lyricStats.count
+              ? `已缓存 ${lyricStats.count} 首歌词 · 占用 ${formatBytes(lyricStats.bytes)}`
+              : '暂无歌词缓存 · 播放时会自动匹配并缓存歌词'
+          }
+          right={<><span className="qq-set-value">{lyricStats.bytes ? formatBytes(lyricStats.bytes) : '0 KB'}</span><QqChevronRight size={22} /></>}
           onClick={() =>
             setConfirmSheet({
               title: '清除歌词缓存？',
-              message: lyricCacheCount
-                ? `将清除已缓存的 ${lyricCacheCount} 首歌词，下次播放时会重新匹配歌词。`
+              message: lyricStats.count
+                ? `将清除已缓存的 ${lyricStats.count} 首歌词（占用 ${formatBytes(lyricStats.bytes)}），下次播放时会重新匹配歌词；手动匹配歌词不受影响。`
                 : '当前暂无歌词缓存，清除后下次播放会重新匹配歌词。',
               confirmText: '清除缓存',
-              onConfirm: () => {
-                useLyricsStore.setState({ cache: {}, errors: {}, loading: {} })
-                toast.success('歌词缓存已清除')
-              }
+              onConfirm: clearLyricCache
+            })
+          }
+        />
+        <SetRow
+          title="清除接口缓存"
+          sub="歌单、搜索、榜单与播放地址等接口数据，下次请求会自动刷新"
+          right={<QqChevronRight size={22} />}
+          onClick={() =>
+            setConfirmSheet({
+              title: '清除接口缓存？',
+              message: '将清除歌单、搜索、榜单与播放地址等接口缓存，下次请求会重新获取最新数据；不会影响歌词缓存、封面缓存、歌单、收藏与本地文件。',
+              confirmText: '清除缓存',
+              onConfirm: clearCache
             })
           }
         />
@@ -459,7 +531,7 @@ export function MobileSettingsPage() {
       <div className="qq-set-group">
         <SetRow
           title="播放音质"
-          sub="无损不可用时自动回退并提示"
+          sub={`当前：${qualityLabelOf(settings.playQuality)} · 无损不可用时自动回退并提示`}
           right={<><span className="qq-set-value">{qualityLabelOf(settings.playQuality)}</span><QqChevronRight size={22} /></>}
           onClick={() =>
             setPicker({
@@ -473,7 +545,7 @@ export function MobileSettingsPage() {
         />
         <SetRow
           title="下载音质"
-          sub="下载时默认选中的音质"
+          sub={`当前：${qualityLabelOf(settings.defaultQuality)} · 新下载任务默认使用`}
           right={<><span className="qq-set-value">{qualityLabelOf(settings.defaultQuality)}</span><QqChevronRight size={22} /></>}
           onClick={() =>
             setPicker({
@@ -487,7 +559,7 @@ export function MobileSettingsPage() {
         />
         <SetRow
           title="同时下载数量"
-          sub="同时进行的下载任务数"
+          sub={`当前最多同时进行 ${settings.downloadConcurrency} 个下载任务`}
           right={<><span className="qq-set-value">{settings.downloadConcurrency} 个任务</span><QqChevronRight size={22} /></>}
           onClick={() =>
             setPicker({
@@ -554,19 +626,6 @@ export function MobileSettingsPage() {
           right={<Switch checked={settings.reduceMotion} onChange={(v) => update({ reduceMotion: v })} />}
         />
         <SetRow
-          title="清除接口缓存"
-          sub="清除歌单、歌词、封面与播放地址缓存"
-          right={<QqChevronRight size={22} />}
-          onClick={() =>
-            setConfirmSheet({
-              title: '清除接口缓存？',
-              message: '将清除歌单、歌词、封面与播放地址缓存，下次请求会重新获取最新数据；不会影响歌单、收藏与本地文件。',
-              confirmText: '清除缓存',
-              onConfirm: clearCache
-            })
-          }
-        />
-        <SetRow
           title="恢复默认设置"
           sub="歌单、喜欢列表与本地曲库不会受影响"
           right={<QqChevronRight size={22} />}
@@ -602,88 +661,15 @@ export function MobileSettingsPage() {
 
       <div className="qq-set-footer">PQ音乐 Pulque Music · v{version}</div>
 
-      <BottomSheet
+      <ProfileSettingsSubpage
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        title="个人资料"
-        subtitle={syncStatus?.configured ? '头像、用户名与云账号信息会随云同步到其他设备' : '登录云账号后可跨设备同步头像与自定义用户名'}
-        footer={
-          <>
-            <button type="button" className="qq-sheet-btn secondary" onClick={() => setProfileOpen(false)}>关闭</button>
-            <button
-              type="button"
-              className="qq-sheet-btn primary"
-              onClick={() => {
-                setProfileOpen(false)
-                openLogin()
-              }}
-            >
-              云账号管理
-            </button>
-          </>
-        }
-      >
-        <div className="qq-profile-edit">
-          <div className="qq-profile-edit-head">
-            <button type="button" className="qq-profile-edit-avatar" onClick={() => profileAvatarRef.current?.click()} aria-label="更换头像">
-              {settings.avatar ? <img src={settings.avatar} alt="头像" /> : initial}
-              <span><QqCamera size={12} /></span>
-            </button>
-            <div className="qq-profile-edit-info">
-              <strong>{shownName}</strong>
-              <span>
-                <QqCloud size={13} />
-                {syncStatus?.configured ? `PQ 云 · ${maskCloudPhone(syncStatus.config.username)} · 已登录` : '尚未登录云账号'}
-              </span>
-            </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => profileAvatarRef.current?.click()}>
-              更换头像
-            </button>
-          </div>
-          <input
-            ref={profileAvatarRef}
-            type="file"
-            accept="image/*"
-            className="qq-avatar-input"
-            onChange={(e) => {
-              handleAvatarFile(e.target.files?.[0])
-              e.target.value = ''
-            }}
-          />
-          {settings.avatar && (
-            <button type="button" className="btn btn-ghost btn-sm qq-profile-avatar-remove" onClick={() => update({ avatar: '' })}>
-              移除头像
-            </button>
-          )}
-
-          <label className="qq-profile-field">
-            <span>自定义用户名</span>
-            <input
-              value={settings.displayName || ''}
-              onChange={(e) => update({ displayName: e.target.value.slice(0, 24) })}
-              placeholder={accountName || '例如：小谱'}
-              maxLength={24}
-            />
-            <em>显示在侧边栏、登录账号与我的页面，留空则显示云账号名，最多 24 个字符</em>
-          </label>
-
-          {syncStatus?.configured && (
-            <div className="qq-profile-sync-row">
-              <div>
-                <strong>云同步已开启</strong>
-                <span>
-                  {maskCloudPhone(syncStatus.config.username)} · 上次同步{' '}
-                  {syncStatus.config.lastSyncAt ? formatDateTime(syncStatus.config.lastSyncAt) : '尚未同步'}
-                </span>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => syncNowFromProfile().catch(() => undefined)} disabled={syncing}>
-                <QqRefresh size={14} />
-                {syncing ? '同步中…' : '立即同步'}
-              </button>
-            </div>
-          )}
-        </div>
-      </BottomSheet>
+        onOpenCloud={() => {
+          setProfileOpen(false)
+          setCloudOpen(true)
+        }}
+      />
+      <CloudSyncSettingsSubpage open={cloudOpen} onClose={() => setCloudOpen(false)} />
 
       <BottomSheet
         open={lyricColorOpen}

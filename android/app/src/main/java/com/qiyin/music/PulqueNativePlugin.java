@@ -45,6 +45,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
@@ -1496,6 +1497,241 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());
+        }
+    }
+
+    private File coverCacheDir() {
+        File dir = new File(getContext().getFilesDir(), "cover-cache");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private static String sha256Hex(String input) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static String sniffImageMime(byte[] bytes, String fallback) {
+        if (bytes.length >= 3 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8 && (bytes[2] & 0xff) == 0xff) {
+            return "image/jpeg";
+        }
+        if (bytes.length >= 8 && (bytes[0] & 0xff) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47) {
+            return "image/png";
+        }
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        if (bytes.length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') {
+            return "image/gif";
+        }
+        String fb = fallback == null ? "" : fallback.toLowerCase();
+        if (fb.contains("png")) return "image/png";
+        if (fb.contains("webp")) return "image/webp";
+        if (fb.contains("gif")) return "image/gif";
+        return "image/jpeg";
+    }
+
+    private static String extForImageMime(String mime) {
+        if ("image/png".equals(mime)) return "png";
+        if ("image/webp".equals(mime)) return "webp";
+        if ("image/gif".equals(mime)) return "gif";
+        return "jpg";
+    }
+
+    @PluginMethod
+    public void cacheCover(PluginCall call) {
+        try {
+            String key = call.getString("key");
+            if (key == null || key.trim().isEmpty()) {
+                call.reject("缺少封面缓存键");
+                return;
+            }
+            String dataBase64 = call.getString("dataBase64");
+            String url = call.getString("url");
+            String declaredMime = call.getString("mime", "image/jpeg");
+            byte[] bytes;
+            if (dataBase64 != null && !dataBase64.isEmpty()) {
+                bytes = Base64.decode(dataBase64, Base64.DEFAULT);
+            } else if (url != null && !url.isEmpty()) {
+                OkHttpClient client = new OkHttpClient.Builder()
+                        .connectTimeout(12, TimeUnit.SECONDS)
+                        .readTimeout(20, TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build();
+                Request.Builder rb = new Request.Builder()
+                        .url(url)
+                        .header("User-Agent", UA)
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+                try {
+                    String host = Uri.parse(url).getHost();
+                    if (host != null) {
+                        String h = host.toLowerCase();
+                        if (h.endsWith("126.net")) rb.header("Referer", "https://music.163.com/");
+                        else if (h.contains("joox.com")) rb.header("Referer", "https://www.joox.com/");
+                        else if (h.contains("kuwo.cn")) rb.header("Referer", "https://www.kuwo.cn/");
+                        else if (h.contains("kugou.com")) rb.header("Referer", "https://www.kugou.com/");
+                        else if (h.contains("gtimg.cn") || h.endsWith("qq.com")) rb.header("Referer", "https://y.qq.com/");
+                    }
+                } catch (Exception ignored) {
+                }
+                Response response = client.newCall(rb.build()).execute();
+                if (!response.isSuccessful() || response.body() == null) {
+                    int code = response.code();
+                    response.close();
+                    call.reject("封面下载失败 (" + code + ")");
+                    return;
+                }
+                InputStream input = response.body().byteStream();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = input.read(buf)) > 0) {
+                    total += n;
+                    if (total > 8 * 1024 * 1024) {
+                        input.close();
+                        response.close();
+                        call.reject("封面文件过大");
+                        return;
+                    }
+                    bos.write(buf, 0, n);
+                }
+                input.close();
+                response.close();
+                bytes = bos.toByteArray();
+            } else {
+                call.reject("缺少封面地址");
+                return;
+            }
+            if (bytes.length == 0 || bytes.length > 8 * 1024 * 1024) {
+                call.reject("封面数据无效或过大");
+                return;
+            }
+            String mime = sniffImageMime(bytes, declaredMime);
+            String ext = extForImageMime(mime);
+            File dir = coverCacheDir();
+            String hash = sha256Hex(key.trim()).substring(0, 32);
+            File[] existing = dir.listFiles();
+            if (existing != null) {
+                for (File f : existing) {
+                    if (f.getName().startsWith(hash + ".")) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+            File target = new File(dir, hash + "." + ext);
+            File tmp = new File(dir, hash + "." + ext + ".tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(bytes);
+            fos.flush();
+            try {
+                fos.getFD().sync();
+            } catch (Exception ignored) {
+            }
+            fos.close();
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            if (!tmp.renameTo(target)) {
+                FileOutputStream copy = new FileOutputStream(target);
+                copy.write(bytes);
+                copy.close();
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", target.getAbsolutePath());
+            ret.put("bytes", target.length());
+            ret.put("mime", mime);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("封面缓存失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void deleteCachedCover(PluginCall call) {
+        try {
+            File dir = coverCacheDir().getCanonicalFile();
+            String filePath = call.getString("filePath");
+            String key = call.getString("key");
+            boolean deleted = false;
+            if (filePath != null && !filePath.isEmpty()) {
+                try {
+                    File target = new File(filePath).getCanonicalFile();
+                    if (target.getPath().startsWith(dir.getPath() + File.separator) && target.isFile()) {
+                        deleted = target.delete();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (key != null && !key.isEmpty()) {
+                String prefix = sha256Hex(key.trim()).substring(0, 32) + ".";
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f.getName().startsWith(prefix) && f.delete()) deleted = true;
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("deleted", deleted);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("删除封面缓存失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void coverCacheStats(PluginCall call) {
+        int count = 0;
+        long bytes = 0;
+        try {
+            File dir = coverCacheDir();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile() && !f.getName().endsWith(".tmp")) {
+                        count++;
+                        bytes += f.length();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("count", count);
+        ret.put("bytes", bytes);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearCoverCache(PluginCall call) {
+        try {
+            File dir = coverCacheDir();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    try {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("清除封面缓存失败：" + e.getMessage());
         }
     }
 

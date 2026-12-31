@@ -18,6 +18,7 @@ import {
   seededShuffle,
   trackIdentity
 } from '@/lib/recommendMix'
+import { MOTION_EASE, MOTION_SETTLE_MS, PAGE_EDGE_RESISTANCE, resolvePagerTarget } from '@/lib/motion'
 import { ShuageFeed } from '@/components/ShuageFeed'
 import { MobileSquarePage } from './MobileSquarePage'
 
@@ -577,7 +578,7 @@ export function MobileHomePage() {
     const track = trackRef.current
     const width = pagerRef.current?.clientWidth || window.innerWidth || 412
     if (track) {
-      track.style.transition = 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
+      track.style.transition = `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}`
       track.style.transform = `translate3d(${-target * width}px, 0, 0)`
     }
   }
@@ -635,7 +636,6 @@ export function MobileHomePage() {
     let lastDx = 0
     let raf = 0
     let pendingDx = 0
-    let samples: { x: number; t: number }[] = []
 
     const paintDrag = () => {
       raf = 0
@@ -645,7 +645,7 @@ export function MobileHomePage() {
       const idx = indexRef.current
       let shift = pendingDx
       const atEdge = (idx === 0 && shift > 0) || (idx === HOME_TABS.length - 1 && shift < 0)
-      if (atEdge) shift *= 0.26
+      if (atEdge) shift *= PAGE_EDGE_RESISTANCE
       track.style.transform = `translate3d(${-idx * width + shift}px, 0, 0)`
       const pos = Math.max(0, Math.min(HOME_TABS.length - 1, idx - shift / Math.max(1, width)))
       paintTabs(pos)
@@ -660,7 +660,6 @@ export function MobileHomePage() {
       locked = null
       lastDx = 0
       pendingDx = 0
-      samples = [{ x: t.clientX, t: Date.now() }]
       ensureMounted(indexRef.current - 1)
       ensureMounted(indexRef.current + 1)
     }
@@ -690,8 +689,6 @@ export function MobileHomePage() {
       if (e.cancelable) e.preventDefault()
       lastDx = dx
       pendingDx = dx
-      samples.push({ x: t.clientX, t: Date.now() })
-      if (samples.length > 6) samples.shift()
       if (!raf) raf = window.requestAnimationFrame(paintDrag)
     }
 
@@ -721,7 +718,7 @@ export function MobileHomePage() {
             locked = null
             lastDx = 0
             const idx = indexRef.current
-            const target = Math.max(0, Math.min(HOME_TABS.length - 1, idx + (dx < 0 ? 1 : -1)))
+            const target = resolvePagerTarget(idx, HOME_TABS.length, dx, dt, width)
             resetTabStyles()
             animateTo(target)
             if (target !== idx) {
@@ -742,18 +739,9 @@ export function MobileHomePage() {
       const idx = indexRef.current
       const dx = lastDx
       lastDx = 0
-      const now = Date.now()
-      const first = samples.find((s) => now - s.t <= 120) || samples[0]
-      const last = samples[samples.length - 1]
-      const dt = Math.max(1, last.t - first.t)
-      const v = (last.x - first.x) / dt
-      let target = idx
-      if (commit && Math.abs(dx) > 0) {
-        const fast = Math.abs(v) > 0.42 && Math.abs(dx) > 20 && Math.sign(v) === Math.sign(dx)
-        const far = Math.abs(dx) > width * 0.22
-        if (fast || far) target = idx + (dx < 0 ? 1 : -1)
-      }
-      target = Math.max(0, Math.min(HOME_TABS.length - 1, target))
+      const dt = Math.max(1, Date.now() - st.t)
+      // 复用模块化滑动判定：宽度 18% / 最小 64px 距离阈值，或速度 >0.45px/ms 且 >36px 的甩动
+      const target = commit ? resolvePagerTarget(idx, HOME_TABS.length, dx, Math.max(1, dt), width) : idx
       resetTabStyles()
       animateTo(target)
       if (target !== idx) {

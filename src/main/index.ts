@@ -31,6 +31,7 @@ import { DownloadManager } from './downloader'
 import { LocalLibrary } from './local'
 import { registerPulqueProtocol } from './media'
 import { SyncService } from './sync'
+import { CoverDiskCache } from './coverCache'
 
 if (process.env.QIYIN_USER_DATA) {
   try {
@@ -83,6 +84,7 @@ let store: JsonStore
 let api: MusicApi
 let downloads: DownloadManager
 let localLib: LocalLibrary
+let coverCache: CoverDiskCache
 let syncService: SyncService
 let settings: Settings
 let isQuitting = false
@@ -683,6 +685,14 @@ function registerIpc(): void {
     api.clearCache()
     return true
   })
+  ipcMain.handle('coverCache:cache', (_event, options: { key: string; url?: string; dataBase64?: string; mime?: string }) =>
+    coverCache.cache(options)
+  )
+  ipcMain.handle('coverCache:delete', (_event, options: { key?: string; filePath?: string }) =>
+    coverCache.delete(options || {})
+  )
+  ipcMain.handle('coverCache:stats', () => coverCache.stats())
+  ipcMain.handle('coverCache:clear', () => coverCache.clear())
   ipcMain.handle(
     'api:fetchJson',
     (_event, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }, timeoutMs?: number) =>
@@ -982,6 +992,7 @@ app.whenReady().then(() => {
   store.set('settings', settings)
   api = new MusicApi(path.join(app.getPath('userData'), 'cache', 'api'), () => settings.apiBase, () => settings)
   localLib = new LocalLibrary(path.join(app.getPath('userData'), 'cache'))
+  coverCache = new CoverDiskCache(app.getPath('userData'))
   syncService = new SyncService(store)
   downloads = new DownloadManager(api, store, () => settings)
 

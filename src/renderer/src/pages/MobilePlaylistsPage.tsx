@@ -11,6 +11,7 @@ import { Modal } from '@/components/Modal'
 import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
 import { PlaylistPlatformShareModal } from '@/components/PlaylistPlatformShareModal'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { SwipePager } from '@/components/SwipePager'
 import {
   QqAddPlaylist,
   QqChevronRight,
@@ -192,7 +193,15 @@ export function MobilePlaylistsPage() {
         }
       />
 
-      {tab === 'created' ? (
+      <SwipePager
+        autoHeight
+        index={tab === 'created' ? 0 : 1}
+        count={2}
+        onIndexChange={(i) => setTab(i === 0 ? 'created' : 'collected')}
+        ignoreSelector="input, textarea"
+        className="qq-plpage-pager"
+      >
+      <div className="qq-plpage-pane" role="tabpanel" aria-label="自建歌单">
         <>
           <div className="qq-plpage-search">
             <QqSearch size={18} />
@@ -303,14 +312,16 @@ export function MobilePlaylistsPage() {
             )}
           </div>
         </>
-      ) : (
+      </div>
+      <div className="qq-plpage-pane" role="tabpanel" aria-label="收藏歌单">
         <div className="qq-sub-empty qq-plpage-collected">
           <QqAddPlaylist size={44} />
           <strong>暂无收藏歌单</strong>
           <span>去歌单广场发现更多好音乐</span>
           <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
         </div>
-      )}
+      </div>
+      </SwipePager>
 
       <Modal
         open={createOpen}

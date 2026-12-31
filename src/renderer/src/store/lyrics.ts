@@ -166,6 +166,43 @@ function savePersistedLyric(key: string, parsed: ParsedLyrics): void {
   }
 }
 
+/** 真实持久化歌词缓存占用（首数 + JSON UTF-8 字节数），供设置页展示。 */
+export function getLyricsCacheStats(): { count: number; bytes: number } {
+  let count = 0
+  let bytes = 0
+  for (const entry of Object.values(persistedLyrics)) {
+    if (!entry?.parsed || !Array.isArray(entry.parsed.lines) || !entry.parsed.lines.length) continue
+    count += 1
+    try {
+      const json = JSON.stringify(entry)
+      bytes += typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length * 2
+    } catch {
+      // ignore malformed entry
+    }
+  }
+  return { count, bytes }
+}
+
+/** 彻底清除歌词缓存：内存状态、持久化偏好与旧版 localStorage 缓存。 */
+export async function clearLyricsCache(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  persistedLyrics = {}
+  try {
+    localStorage.removeItem(LEGACY_LYRIC_KEY)
+  } catch {
+    // ignore
+  }
+  useLyricsStore.setState({ cache: {}, loading: {}, errors: {} })
+  try {
+    await Preferences.remove({ key: LYRIC_PREF_KEY })
+  } catch {
+    // ignore
+  }
+}
+
 function instrumentalParsed(): ParsedLyrics {
   return parseLyrics(INSTRUMENTAL_LYRICS_TEXT)
 }

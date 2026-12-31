@@ -3,9 +3,7 @@ import type { Track } from '@shared/types'
 import {
   CheckCircle2,
   FileText,
-  Heart,
   ListPlus,
-  MessageCircle,
   MicVocal,
   Play,
   Search,
@@ -26,11 +24,12 @@ import { getLyricWindow } from '@/lib/lrc'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
-import { formatCount } from '@/lib/utils'
 import { useTrackCommentCount } from '@/lib/commentCount'
 import { songIdentityKey } from '@shared/cover'
+import { resolveCoverPlan, runCoverCacheTask } from '@/lib/coverCache'
 import { Cover } from './Cover'
 import { QqDownload } from './QqIcons'
+import { CommentActionButton, FavoriteActionButton, trackFavoriteCount } from './mobile'
 
 interface ShuageFeedProps {
   tabs?: string[]
@@ -128,8 +127,7 @@ function FeedPage({
   const bgPic = track.pic || ''
   const coverKey = `${track.source}:${track.id}:${bgPic}`
   const feeTag = Number(track.fee || 0) === 1 ? 'VIP' : Number(track.fee || 0) === 4 ? '付费' : Number(track.fee || 0) === 8 ? '限免' : ''
-  const popularity = Number((track as any).popularity || 0)
-  const favCountLabel = popularity > 0 ? formatCount(popularity) : ''
+  const favoriteCount = trackFavoriteCount(track)
   return (
     <div className={`shuage-page ${role}`} ref={pageRef} aria-hidden={!interactive}>
       <div className="shuage-bg">
@@ -152,16 +150,18 @@ function FeedPage({
       <div className="shuage-info">
         <div className="shuage-title-row">
           <h1>{track.name}</h1>
-          <button
-            type="button"
+          <FavoriteActionButton
             className={`shuage-heart${fav ? ' active' : ''}`}
+            filled={fav}
+            size={84}
+            strokeWidth={1.9}
+            iconClassName="shuage-heart-icon"
+            count={favoriteCount}
+            badgeClassName="shuage-heart-count"
             onClick={interactive ? onHeart : undefined}
             tabIndex={interactive ? 0 : -1}
-            aria-label={fav ? '取消喜欢' : '喜欢'}
-          >
-            <Heart className="shuage-heart-icon" size={84} strokeWidth={1.9} fill={fav ? 'currentColor' : 'none'} />
-            {favCountLabel ? <em className="shuage-heart-count">{favCountLabel}</em> : null}
-          </button>
+            label={fav ? '取消喜欢' : '喜欢'}
+          />
         </div>
         <div className="shuage-artist-row">
           <p className="shuage-artist">{(track.artist || []).join(' / ') || '未知歌手'}</p>
@@ -208,10 +208,16 @@ function FeedPage({
         >
           {downloaded ? <CheckCircle2 size={56} strokeWidth={1.8} /> : <QqDownload size={56} />}
         </button>
-        <button type="button" className="shuage-action" onClick={onComments} tabIndex={interactive ? 0 : -1} aria-label="评论">
-          <MessageCircle size={54} strokeWidth={1.8} />
-          {commentCount != null && commentCount > 0 ? <em className="shuage-badge">{formatCount(commentCount)}</em> : null}
-        </button>
+        <CommentActionButton
+          className="shuage-action"
+          count={commentCount}
+          size={54}
+          strokeWidth={1.8}
+          badgeClassName="shuage-badge"
+          onClick={onComments}
+          tabIndex={interactive ? 0 : -1}
+          label="评论"
+        />
         <button type="button" className="shuage-action more" onClick={onMore} tabIndex={interactive ? 0 : -1} aria-label="更多">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <circle cx="12" cy="5" r="1.9" />
@@ -409,8 +415,14 @@ export function ShuageFeed({
     }
     useLyricsStore.getState().fetch(nextTrack).catch(() => undefined)
     if (nextTrack.pic) {
-      const img = new Image()
-      img.src = nextTrack.pic
+      const overrides = useLibraryStore.getState().coverOverrides || {}
+      const plan = resolveCoverPlan(nextTrack, nextTrack.pic, overrides[songIdentityKey(nextTrack)]?.url)
+      for (const task of plan.tasks) runCoverCacheTask(task).catch(() => undefined)
+      const preloadUrl = plan.items[0]?.url
+      if (preloadUrl) {
+        const img = new Image()
+        img.src = preloadUrl
+      }
     }
   }, [nextTrack?.source, nextTrack?.id])
 
@@ -421,7 +433,9 @@ export function ShuageFeed({
     const overrides = useLibraryStore.getState().coverOverrides || {}
     for (const t of list) {
       try {
-        const u = overrides[songIdentityKey(t)]?.url || t.pic
+        const plan = resolveCoverPlan(t, t.pic, overrides[songIdentityKey(t)]?.url)
+        for (const task of plan.tasks) runCoverCacheTask(task).catch(() => undefined)
+        const u = plan.items[0]?.url
         if (!u) continue
         const img = new Image()
         img.decoding = 'async'

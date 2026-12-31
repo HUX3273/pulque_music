@@ -59,6 +59,8 @@ const MobileLibraryPage = lazy(() => import('@/pages/MobileLibraryPage').then((m
 const MobileAiLabPage = lazy(() => import('@/pages/MobileAiLabPage').then((m) => ({ default: m.MobileAiLabPage })))
 import { isFavoriteTrack } from '@/lib/localSync'
 import { installSearchPersonalization } from '@/lib/searchPersonalization'
+import { closeTopBackLayer } from '@/lib/backLayers'
+import { coverCacheKey, reconcileCoverOverrides, resolveCoverPlan, subscribeCoverKey } from '@/lib/coverCache'
 
 installSearchPersonalization()
 
@@ -135,6 +137,10 @@ export default function App() {
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
 
   const parsedLyrics = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
+
+  useEffect(() => {
+    reconcileCoverOverrides(coverOverrides)
+  }, [coverOverrides])
 
   useEffect(() => {
     if (!currentTrack) return
@@ -253,6 +259,7 @@ export default function App() {
         player.closeFullPlayer()
         return
       }
+      if (closeTopBackLayer()) return
       if (app.historyIndex > 0) {
         app.back()
         return
@@ -423,9 +430,14 @@ export default function App() {
     document.title = currentTrack
       ? `${currentTrack.name} - ${currentTrack.artist.join(' / ')} · PQ音乐`
       : 'PQ音乐'
-    const overrideCover = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)]?.url || '' : ''
-    const effectiveCover = overrideCover || currentTrack?.pic || ''
-    if ('mediaSession' in navigator) {
+    const applyMediaSession = () => {
+      if (!('mediaSession' in navigator)) return
+      const overrideCover = currentTrack
+        ? useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
+        : ''
+      const effectiveCover = currentTrack
+        ? resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || currentTrack.pic || ''
+        : ''
       try {
         if (currentTrack) {
           navigator.mediaSession.metadata = new MediaMetadata({
@@ -433,7 +445,7 @@ export default function App() {
             artist: currentTrack.artist.join(' / '),
             album: currentTrack.album || '',
             artwork:
-              effectiveCover && /^(https?:\/\/|data:image\/)/i.test(effectiveCover)
+              effectiveCover && /^(https?:\/\/|data:image\/|pulque:\/\/cover\/|qiyin:\/\/cover\/|https?:\/\/localhost\/_capacitor_file_\/)/i.test(effectiveCover)
                 ? [{ src: effectiveCover, sizes: '500x500', type: 'image/jpeg' }]
                 : []
           })
@@ -443,6 +455,23 @@ export default function App() {
       } catch {
         // ignore
       }
+    }
+    applyMediaSession()
+    // 封面缓存完成/切换时用订阅+rAF 更新系统媒体信息，避免整个 App 随缓存版本重渲染
+    let raf = 0
+    const key = currentTrack ? coverCacheKey(currentTrack) : ''
+    const unsub = key
+      ? subscribeCoverKey(key, () => {
+          if (raf) return
+          raf = window.requestAnimationFrame(() => {
+            raf = 0
+            applyMediaSession()
+          })
+        })
+      : undefined
+    return () => {
+      unsub?.()
+      if (raf) window.cancelAnimationFrame(raf)
     }
   }, [currentTrack, isPlaying, queueLength, coverOverrides])
 
@@ -459,18 +488,37 @@ export default function App() {
     // 首帧渲染期间主线程繁忙，startForegroundService 极易 5 秒超时导致启动崩溃
     if (!playbackEngagedRef.current) return
     const isFavorite = isFavoriteTrack(favorites, currentTrack)
-    const overrideCover = coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
-    const effectiveCover = overrideCover || currentTrack.pic || ''
-    playback.updateState?.({
-      title: currentTrack.name,
-      artist: currentTrack.artist.join(' / ') || '未知歌手',
-      album: currentTrack.album || '',
-      cover: effectiveCover,
-      isPlaying,
-      isFavorite,
-      duration: duration || currentTrack.duration || 0,
-      position: usePlayerStore.getState().currentTime || 0
-    })
+    const applyPlaybackState = () => {
+      const overrideCover = useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url || ''
+      const effectiveCover =
+        resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || currentTrack.pic || ''
+      playback.updateState?.({
+        title: currentTrack.name,
+        artist: currentTrack.artist.join(' / ') || '未知歌手',
+        album: currentTrack.album || '',
+        cover: effectiveCover,
+        isPlaying,
+        isFavorite,
+        duration: duration || currentTrack.duration || 0,
+        position: usePlayerStore.getState().currentTime || 0
+      })
+    }
+    applyPlaybackState()
+    let raf = 0
+    const key = coverCacheKey(currentTrack)
+    const unsub = key
+      ? subscribeCoverKey(key, () => {
+          if (raf) return
+          raf = window.requestAnimationFrame(() => {
+            raf = 0
+            applyPlaybackState()
+          })
+        })
+      : undefined
+    return () => {
+      unsub?.()
+      if (raf) window.cancelAnimationFrame(raf)
+    }
   }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides])
 
   useEffect(() => {

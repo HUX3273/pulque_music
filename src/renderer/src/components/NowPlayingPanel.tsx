@@ -24,6 +24,7 @@ import { useAppStore } from '@/store/app'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { extractPalette, fallbackPalette, type Palette } from '@/lib/color'
+import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 import { openTrackMenu } from '@/lib/menus'
 import { cn, formatDuration, formatTime, sourceLabel } from '@/lib/utils'
 import { qualityLabel } from '@shared/quality'
@@ -59,6 +60,7 @@ export function NowPlayingPanel() {
   const [palette, setPalette] = useState<Palette>(() =>
     currentTrack ? fallbackPalette(currentTrack.name) : { primary: 'rgb(31 143 122)', secondary: 'rgb(18 60 74)', accent: 'rgb(46 230 182)' }
   )
+  const resolvedCover = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const queueListRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -82,13 +84,13 @@ export function NowPlayingPanel() {
       return
     }
     let alive = true
-    extractPalette(currentTrack.pic, currentTrack.name || 'pulque').then((p) => {
+    extractPalette(resolvedCover || currentTrack.pic, currentTrack.name || 'pulque').then((p) => {
       if (alive) setPalette(p)
     })
     return () => {
       alive = false
     }
-  }, [currentTrack?.pic, currentTrack?.name])
+  }, [currentTrack?.pic, currentTrack?.name, resolvedCover])
 
   useEffect(() => {
     if (currentTrack) useLyricsStore.getState().fetch(currentTrack).catch(() => undefined)
@@ -313,7 +315,7 @@ export function NowPlayingPanel() {
                         <div className="queue-index">
                           {active ? <AudioLines size={15} className={isPlaying ? 'eq-anim' : ''} /> : index + 1}
                         </div>
-                        <Cover src={track.pic} seed={track.name} size={36} radius={8} />
+                        <Cover src={track.pic} seed={track.name} track={track} size={36} radius={8} />
                         <div className="queue-text">
                           <div className="queue-title">{track.name}</div>
                           <div className="queue-artist">{track.artist.join(' / ')}</div>

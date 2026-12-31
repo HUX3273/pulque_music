@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { MOTION_EASE, swipeCommitDirection } from '@/lib/motion'
 
 interface HorizontalSwipeOptions {
   enabled?: boolean
@@ -28,12 +29,19 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     let dx = 0
     let raf = 0
     let resetTimer = 0
+    let commitTimer = 0
+    let width = 0
     let samples: { x: number; t: number }[] = []
 
+    const measure = () => {
+      width = el.clientWidth || window.innerWidth || 400
+      return width
+    }
+
     const apply = (x: number) => {
-      const width = el.clientWidth || window.innerWidth || 400
-      el.style.transform = `translate3d(${x}px, 0, 0)`
-      el.style.opacity = String(1 - Math.min(0.18, (Math.abs(x) / Math.max(1, width)) * 0.18))
+      const w = width || measure()
+      el.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`
+      el.style.opacity = String(1 - Math.min(0.18, (Math.abs(x) / Math.max(1, w)) * 0.18))
     }
     const schedule = () => {
       if (raf) return
@@ -44,7 +52,7 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     }
     const reset = () => {
       if (resetTimer) window.clearTimeout(resetTimer)
-      el.style.transition = 'transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease'
+      el.style.transition = `transform 0.3s ${MOTION_EASE}, opacity 0.24s ease`
       el.style.transform = 'translate3d(0, 0, 0)'
       el.style.opacity = '1'
       resetTimer = window.setTimeout(() => {
@@ -67,6 +75,7 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       locked = null
       dx = 0
       samples = [{ x: t.clientX, t: Date.now() }]
+      measure()
       el.style.transition = 'none'
       el.style.willChange = 'transform, opacity'
     }
@@ -112,26 +121,31 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       }
       locked = null
       const opts = optsRef.current
-      const width = el.clientWidth || window.innerWidth || 400
+      const w = width || measure()
       const now = Date.now()
       const first = samples.find((s) => now - s.t <= 120) || samples[0]
       const last = samples[samples.length - 1]
       const dt = Math.max(1, last.t - first.t)
-      const v = (last.x - first.x) / dt
       const movingNext = dx < 0
       const allowed = movingNext ? opts.canNext : opts.canPrev
-      const fast = Math.abs(v) > 0.42 && Math.abs(dx) > 20 && Math.sign(v) === Math.sign(dx)
-      const far = Math.abs(dx) > width * 0.22
-      if (commit && allowed && Math.abs(dx) > 0 && (far || fast)) {
-        el.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease'
-        el.style.transform = `translate3d(${movingNext ? -width : width}px, 0, 0)`
+      const direction = swipeCommitDirection(dx, dt, {
+        farDistance: w * 0.22,
+        fastVelocity: 0.42,
+        fastMinDistance: 20
+      })
+      if (commit && allowed && direction !== 0) {
+        el.style.transition = `transform 0.22s ${MOTION_EASE}, opacity 0.2s ease`
+        el.style.transform = `translate3d(${movingNext ? -w : w}px, 0, 0)`
         el.style.opacity = '0.4'
-        window.setTimeout(() => {
+        if (commitTimer) window.clearTimeout(commitTimer)
+        commitTimer = window.setTimeout(() => {
+          commitTimer = 0
           if (movingNext) opts.onNext()
           else opts.onPrev()
           el.style.transition = 'none'
           el.style.transform = 'translate3d(0, 0, 0)'
           el.style.opacity = '1'
+          if (resetTimer) window.clearTimeout(resetTimer)
           resetTimer = window.setTimeout(() => {
             el.style.transition = ''
             el.style.willChange = ''
@@ -153,6 +167,7 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     return () => {
       if (raf) window.cancelAnimationFrame(raf)
       if (resetTimer) window.clearTimeout(resetTimer)
+      if (commitTimer) window.clearTimeout(commitTimer)
       el.removeEventListener('touchstart', onStart)
       el.removeEventListener('touchmove', onMove)
       el.removeEventListener('touchend', onEnd)

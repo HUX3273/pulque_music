@@ -12,6 +12,7 @@ import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { MarqueeText } from '@/components/MarqueeText'
 import { Modal } from '@/components/Modal'
+import { SwipePager } from '@/components/SwipePager'
 import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 import { recordRecentPlaylist, useRecentPlaylists } from '@/lib/recentPlaylists'
 
@@ -475,7 +476,15 @@ export function MobileLibraryPage() {
           </div>
         </div>
 
-        {tab === 'created' ? (
+        <SwipePager
+          autoHeight
+          index={tab === 'created' ? 0 : 1}
+          count={2}
+          onIndexChange={(i) => setTab(i === 0 ? 'created' : 'collected')}
+          ignoreSelector="input, textarea"
+          className="qq-pl-pager"
+        >
+        <div className="qq-pl-pane" role="tabpanel" aria-label="自建歌单">
           <div className={`qq-pl-list${settling ? ' settling' : ''}`} ref={listRef}>
             {playlists.map((pl) => {
               const isDragging = dragId === pl.id
@@ -533,14 +542,16 @@ export function MobileLibraryPage() {
               </button>
             )}
           </div>
-        ) : (
+        </div>
+        <div className="qq-pl-pane" role="tabpanel" aria-label="收藏歌单">
           <div className="qq-pl-empty qq-collected-empty">
             <span><QqQueue size={22} /></span>
             <strong>暂无收藏歌单</strong>
             <em>去歌单广场发现更多好音乐</em>
             <button type="button" className="qq-empty-btn" onClick={() => navigate({ name: 'square' })}>去歌单广场</button>
           </div>
-        )}
+        </div>
+        </SwipePager>
       </section>
 
       <Modal

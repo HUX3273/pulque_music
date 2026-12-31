@@ -302,6 +302,21 @@ export function installMobileShim(): void {
         }
       }
     },
+    coverCache: {
+      cache: async (options: { key: string; url?: string; dataBase64?: string; mime?: string }) => {
+        const res = await PulqueNative.cacheCover(options)
+        return {
+          ok: Boolean(res?.ok),
+          filePath: res?.path || '',
+          localUrl: res?.path ? Capacitor.convertFileSrc(res.path) : '',
+          bytes: Number(res?.bytes) || 0,
+          mime: res?.mime || options.mime || 'image/jpeg'
+        }
+      },
+      delete: (options: { key?: string; filePath?: string }) => PulqueNative.deleteCachedCover(options),
+      stats: () => PulqueNative.coverCacheStats(),
+      clear: () => PulqueNative.clearCoverCache()
+    },
     api: {
       hydrateCache: () => callApi('hydrateCache'),
       search: (keyword: string, source: any, page: number, limit: number) =>
@@ -344,8 +359,9 @@ export function installMobileShim(): void {
       musicFreeDiagnostics: () => callApi('musicFreeDiagnostics'),
       fetchJson: (url: string, init?: any, timeoutMs?: number) => callApi('fetchJson', url, init, timeoutMs),
       clearCache: () => {
-        callApi('clearCache').catch(() => undefined)
-        return true
+        return callApi('clearCache')
+          .then(() => true)
+          .catch(() => true)
       }
     },
     downloads: {

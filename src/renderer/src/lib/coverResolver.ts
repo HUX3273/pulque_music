@@ -64,6 +64,23 @@ export function rememberBestCover(track: Pick<Track, 'source' | 'id' | 'name' | 
   scheduleSave()
 }
 
+/** 清除封面缓存时同步清空多源最佳封面的内存与持久映射。 */
+export function clearBestCoverCacheMemory(): void {
+  mem.clear()
+  lsMap = {}
+  pending.clear()
+  lsLoaded = true
+  if (saveTimer && typeof window !== 'undefined') {
+    window.clearTimeout(saveTimer)
+    saveTimer = 0
+  }
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(LS_KEY)
+  } catch {
+    // ignore
+  }
+}
+
 export function resolveBestCover(track: Track): Promise<string | null> {
   if (!track) return Promise.resolve(null)
   const key = coverTrackKey(track)

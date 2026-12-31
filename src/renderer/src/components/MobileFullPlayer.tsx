@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
-import { Check, CheckCircle2, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { Check, CheckCircle2, FolderPlus, Gauge, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Trash2 } from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
@@ -15,20 +15,22 @@ import { safeError } from '@/lib/utils'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
-import { cn, formatCount, formatTime, sourceLabel } from '@/lib/utils'
+import { cn, formatTime, sourceLabel } from '@/lib/utils'
 import { useTrackCommentCount } from '@/lib/commentCount'
+import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@/lib/motion'
+import { useCoverTint } from '@/lib/coverTint'
+import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 import { Cover } from './Cover'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
+import { CommentActionButton, FavoriteActionButton, trackFavoriteCount } from './mobile'
 import { shareText } from '@/lib/share'
 import {
   QqChevronDown,
   QqClose,
-  QqComment,
   QqDownload,
-  QqGauge,
-  QqHeart,
-  QqLyrics,
+  QqGrid,
+  QqHeartOff,
   QqMoon,
   QqMore,
   QqNext,
@@ -36,9 +38,12 @@ import {
   QqPlay,
   QqPrev,
   QqQueue,
+  QqQueueSparkle,
   QqRepeat,
-  QqShare,
-  QqShuffle
+  QqSearch,
+  QqShareOut,
+  QqShuffle,
+  QqWave
 } from './QqIcons'
 
 const RATES = [0.75, 1, 1.25, 1.5]
@@ -48,21 +53,6 @@ const SLEEP_OPTIONS = [
   { minutes: 60, label: '60 分钟' },
   { minutes: 120, label: '120 分钟' }
 ]
-
-function dragVisual(view: 'cover' | 'lyrics', x: number, width: number) {
-  const progress = view === 'cover' ? Math.max(0, Math.min(1, -x / width)) : Math.max(0, Math.min(1, x / width))
-  return {
-    pager: `translate3d(calc(${view === 'cover' ? '0%' : '-100%'} + ${x}px), 0, 0)`,
-    cover: {
-      opacity: view === 'cover' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
-      transform: `scale(${view === 'cover' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
-    } as CSSProperties,
-    lyrics: {
-      opacity: view === 'lyrics' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
-      transform: `scale(${view === 'lyrics' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
-    } as CSSProperties
-  }
-}
 
 /** 播放队列单独 memo：父级随 currentTime 高频重渲染时，几百首歌的队列列表不跟着全量重建。 */
 const MobileQueueList = memo(function MobileQueueList({
@@ -199,6 +189,7 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
   showTranslation,
   fontSize,
   autoScroll,
+  header,
   onRematch
 }: {
   parsed: ParsedLyrics | null
@@ -208,6 +199,7 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
   showTranslation: boolean
   fontSize: number
   autoScroll: boolean
+  header?: ReactNode
   onRematch: (track: Track) => void
 }) {
   const seek = usePlayerStore((s) => s.seek)
@@ -232,45 +224,13 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
             </button>
           ) : undefined
         }
-        scrollRatio={0.17}
+        header={header}
+        scrollRatio={0.30}
         showTranslation={showTranslation}
         fontSize={fontSize}
         autoScroll={autoScroll}
       />
     </div>
-  )
-})
-
-const SleepTimerButton = memo(function SleepTimerButton({
-  className,
-  endAt,
-  afterTrack,
-  onClick,
-  children
-}: {
-  className?: string
-  endAt: number | null
-  afterTrack: boolean
-  onClick: () => void
-  children: ReactNode
-}) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    if (!endAt) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [endAt])
-  const label = afterTrack
-    ? '播完暂停'
-    : endAt
-      ? `定时 ${formatTime(Math.ceil(Math.max(0, endAt - now) / 1000))}`
-      : '定时'
-  return (
-    <button type="button" className={className} onClick={onClick} aria-label="睡眠定时" title={label}>
-      {children}
-      {endAt && !afterTrack ? <i className="mobile-full-action-dot" /> : null}
-    </button>
   )
 })
 
@@ -328,9 +288,28 @@ export function MobileFullPlayer() {
   const [coverCandidates, setCoverCandidates] = useState<CoverCandidate[]>([])
   const coverQueryRef = useRef(0)
   const coverOverride = currentTrack ? coverOverrides?.[songIdentityKey(currentTrack)] : undefined
+  const resolvedCoverUrl = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
+  const bgTint = useCoverTint(resolvedCoverUrl, currentTrack?.name || 'pulque')
   const dragXRef = useRef(0)
   const dragRafRef = useRef(0)
+  const suppressClickRef = useRef(false)
+  const clickResetTimerRef = useRef<number | null>(null)
   const [draggingView, setDraggingView] = useState(false)
+  const suspendClickAfterSwipe = () => {
+    suppressClickRef.current = true
+    if (clickResetTimerRef.current) {
+      window.clearTimeout(clickResetTimerRef.current)
+      clickResetTimerRef.current = null
+    }
+  }
+  const releaseClickAfterSwipe = () => {
+    if (clickResetTimerRef.current) window.clearTimeout(clickResetTimerRef.current)
+    // 给 touchend 之后同步派发的 click 留一帧拦截窗口，随后自动恢复点击
+    clickResetTimerRef.current = window.setTimeout(() => {
+      clickResetTimerRef.current = null
+      suppressClickRef.current = false
+    }, 120)
+  }
   const playerRef = useRef<HTMLDivElement | null>(null)
   const pagerRef = useRef<HTMLDivElement | null>(null)
   const coverPageRef = useRef<HTMLDivElement | null>(null)
@@ -445,7 +424,7 @@ export function MobileFullPlayer() {
     let start: { x: number; y: number; t: number; locked: 'h' | 'v' | null } | null = null
     let raf = 0
     const applyDrag = (x: number) => {
-      const visual = dragVisual(viewRef.current, x, window.innerWidth || 400)
+      const visual = getFullPageDragVisual(viewRef.current, x, window.innerWidth || 400)
       if (pagerRef.current) pagerRef.current.style.transform = visual.pager
       if (coverPageRef.current) {
         coverPageRef.current.style.opacity = String(visual.cover.opacity)
@@ -486,19 +465,14 @@ export function MobileFullPlayer() {
       if (!start.locked) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
         start.locked = Math.abs(dx) >= Math.abs(dy) * 1.15 ? 'h' : 'v'
-        if (start.locked === 'h') setDraggingView(true)
+        if (start.locked === 'h') {
+          suspendClickAfterSwipe()
+          setDraggingView(true)
+        }
       }
       if (start.locked !== 'h') return
       const width = window.innerWidth || 400
-      let next = dx
-      if (viewRef.current === 'cover') {
-        if (next > 0) next *= 0.28
-        next = Math.max(-width * 0.94, Math.min(width * 0.28, next))
-      } else {
-        if (next < 0) next *= 0.28
-        next = Math.min(width * 0.94, Math.max(-width * 0.28, next))
-      }
-      dragXRef.current = next
+      dragXRef.current = dampFullPageDrag(viewRef.current, dx, width)
       scheduleDrag()
     }
     const onEnd = (e: TouchEvent) => {
@@ -516,16 +490,21 @@ export function MobileFullPlayer() {
       dragXRef.current = 0
       setDraggingView(false)
       if (st.locked !== 'h') return
+      // 松手后的 click 不应穿透到歌词行（避免横滑后误触发歌词跳转/按钮点击）
+      releaseClickAfterSwipe()
       const width = window.innerWidth || 400
-      const threshold = Math.max(64, width * 0.18)
-      const fast = Math.abs(dx) / Math.max(1, dt) > 0.45 && Math.abs(dx) > 36
+      const direction = swipeCommitDirection(dx, dt, {
+        farDistance: Math.max(64, width * 0.18),
+        fastVelocity: 0.45,
+        fastMinDistance: 36
+      })
       if (viewRef.current === 'cover') {
-        if (dx < -threshold || (dx < -36 && fast)) {
+        if (direction === 1) {
           setView('lyrics')
           return
         }
         if (st.x <= 48 && dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.4) closeFullPlayer()
-      } else if (dx > threshold || (dx > 36 && fast)) {
+      } else if (direction === -1) {
         setView('cover')
       }
     }
@@ -537,6 +516,7 @@ export function MobileFullPlayer() {
       }
       dragXRef.current = 0
       setDraggingView(false)
+      releaseClickAfterSwipe()
     }
     el.addEventListener('touchstart', onStart, { passive: true })
     el.addEventListener('touchmove', onMove, { passive: true })
@@ -544,6 +524,10 @@ export function MobileFullPlayer() {
     el.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
       if (raf) window.cancelAnimationFrame(raf)
+      if (clickResetTimerRef.current) {
+        window.clearTimeout(clickResetTimerRef.current)
+        clickResetTimerRef.current = null
+      }
       el.removeEventListener('touchstart', onStart)
       el.removeEventListener('touchmove', onMove)
       el.removeEventListener('touchend', onEnd)
@@ -558,6 +542,7 @@ export function MobileFullPlayer() {
   const commentCount = useTrackCommentCount(currentTrack)
 
   const isFav = currentTrack ? isFavoriteTrack(favorites, currentTrack) : false
+  const favoriteCount = trackFavoriteCount(currentTrack)
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const downloadedInfo = getDownloadedTrackInfo(currentTrack, downloadTasks, localTracks)
   const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
@@ -610,8 +595,22 @@ export function MobileFullPlayer() {
         icon: <MicVocal size={16} />,
         onClick: () => openLyricMatch(track)
       },
+      {
+        id: 'player-lyric-trans',
+        label: '歌词翻译',
+        icon: <Languages size={16} />,
+        right: showLyricTranslation ? '已开启' : '已关闭',
+        onClick: toggleLyricTranslation
+      },
       { id: 'player-sep-2', separator: true },
       { id: 'player-group-play', heading: '播放与歌单' },
+      {
+        id: 'player-sleep',
+        label: '睡眠定时',
+        icon: <QqMoon size={16} />,
+        right: sleepActive ? (sleepTimerAfterTrack ? '播完暂停' : '已开启') : '关闭',
+        onClick: () => setSheet('sleep')
+      },
       {
         id: 'player-rate',
         label: '播放倍速',
@@ -642,6 +641,20 @@ export function MobileFullPlayer() {
     if (!currentTrack) return
     const added = toggleFavorite(currentTrack)
     toast.success(added ? '已添加到我喜欢' : '已取消喜欢', currentTrack.name)
+  }
+
+  const openSimilarSearch = () => {
+    if (!currentTrack) return
+    const query = [currentTrack.name, currentTrack.artist?.[0]].filter(Boolean).join(' ')
+    closeFullPlayer()
+    navigate({ name: 'search', query })
+  }
+
+  const handleDislike = () => {
+    if (!currentTrack) return
+    const trackName = currentTrack.name
+    toast.info('已减少此类推荐', trackName)
+    next().catch(() => undefined)
   }
 
   const openArtistHome = async (artistIndex = 0) => {
@@ -764,7 +777,7 @@ export function MobileFullPlayer() {
   const saveCover = async () => {
     if (!currentTrack) return
     const overrideUrl = useLibraryStore.getState().coverOverrides?.[songIdentityKey(currentTrack)]?.url
-    const pic = overrideUrl || currentTrack.pic
+    const pic = resolvedCoverUrl || overrideUrl || currentTrack.pic
     if (!pic) {
       toast.error('暂无封面', '当前歌曲没有可保存的封面图片')
       return
@@ -977,7 +990,12 @@ export function MobileFullPlayer() {
   }
 
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 400 : 400
-  const visual = dragVisual(view, dragXRef.current, viewportWidth)
+  const visual = getFullPageDragVisual(view, dragXRef.current, viewportWidth)
+  const bgTintStyle = {
+    '--bg-tint-a': bgTint.a,
+    '--bg-tint-b': bgTint.b,
+    '--bg-tint-c': bgTint.c
+  } as CSSProperties
   const coverPageStyle: CSSProperties = visual.cover
   const lyricsPageStyle: CSSProperties = visual.lyrics
 
@@ -988,9 +1006,15 @@ export function MobileFullPlayer() {
   return createPortal(
     <div
       ref={playerRef}
-      className={cn('mobile-full-player', fullPlayerClosing && 'closing', draggingView && 'dragging')}
+      className={cn('mobile-full-player', fullPlayerClosing && 'closing', draggingView && 'dragging', view === 'lyrics' && 'lyrics-active')}
+      onClickCapture={(e) => {
+        if (!suppressClickRef.current) return
+        e.preventDefault()
+        e.stopPropagation()
+        suppressClickRef.current = false
+      }}
     >
-      <div className="mobile-full-bg">
+      <div className="mobile-full-bg" style={bgTintStyle}>
         {currentTrack && (
           <Cover
             key={`${currentTrack.source}:${currentTrack.id}`}
@@ -1000,33 +1024,31 @@ export function MobileFullPlayer() {
             className="mobile-full-bg-cover"
           />
         )}
+        <div className="mobile-full-bg-aurora" aria-hidden="true">
+          <span className="mobile-full-aura mobile-full-aura-a" />
+          <span className="mobile-full-aura mobile-full-aura-b" />
+          <span className="mobile-full-aura mobile-full-aura-c" />
+          <span className="mobile-full-bg-sheen" />
+          <span className="mobile-full-bg-glow" />
+        </div>
       </div>
       <div className="mobile-full-shade" />
 
       <div className="mobile-full-top">
-        <button type="button" className="mobile-full-top-btn" onClick={() => closeFullPlayer()} aria-label="收起">
+        <button type="button" className="mobile-full-top-btn mobile-full-top-back" onClick={() => closeFullPlayer()} aria-label="收起">
           <QqChevronDown size={28} />
         </button>
         <button type="button" className="mobile-full-dots" onClick={() => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))} aria-label="切换封面/歌词">
+          <span className="mobile-full-dot-ghost" aria-hidden="true" />
           <span className={cn(view === 'cover' && 'active')} />
           <span className={cn(view === 'lyrics' && 'active')} />
         </button>
         <div className="mobile-full-top-actions">
-          <button
-            type="button"
-            className={cn('mobile-full-top-btn', desktopLyricVisible && 'dl-active')}
-            onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
-            aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-            aria-pressed={desktopLyricVisible}
-            title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-          >
-            <QqLyrics size={23} />
+          <button type="button" className="mobile-full-top-btn" onClick={onMore} aria-label="更多操作" disabled={!currentTrack}>
+            <QqGrid size={23} />
           </button>
           <button type="button" className="mobile-full-top-btn" onClick={shareTrack} aria-label="分享" disabled={!currentTrack}>
-            <QqShare size={22} />
-          </button>
-          <button type="button" className="mobile-full-top-btn" onClick={onMore} aria-label="更多操作" disabled={!currentTrack}>
-            <QqMore size={24} />
+            <QqShareOut size={23} />
           </button>
         </div>
       </div>
@@ -1060,12 +1082,35 @@ export function MobileFullPlayer() {
                 <div className="mobile-full-title-text">
                   <h1><MarqueeText text={currentTrack.name} /></h1>
                 </div>
-                <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
-                  <QqHeart size={28} filled={isFav} />
-                </button>
+                <div className="mobile-full-heart-group">
+                  <button type="button" className="mobile-full-dislike" onClick={handleDislike} aria-label="不感兴趣" title="不感兴趣">
+                    <QqHeartOff size={27} />
+                  </button>
+                  <FavoriteActionButton
+                    className={cn('mobile-full-heart', isFav && 'active')}
+                    filled={isFav}
+                    size={28}
+                    strokeWidth={1.75}
+                    count={favoriteCount}
+                    badgeClassName="mobile-full-heart-count"
+                    onClick={toggleFav}
+                    label={isFav ? '取消喜欢' : '喜欢'}
+                  />
+                </div>
               </div>
               <div className="mobile-full-artist-row">
                 {renderArtistLinks('mobile-full-artist-name')}
+                {artistNames.length > 0 && (
+                  <button
+                    type="button"
+                    className="mobile-full-artist-follow"
+                    onClick={() => openArtistHome(0).catch(() => undefined)}
+                    aria-label={`查看歌手 ${artistNames[0]} 的主页`}
+                    title="歌手主页"
+                  >
+                    <span aria-hidden="true">+</span>
+                  </button>
+                )}
                 {tagList.map((tag) => (
                   <span key={tag} className="mobile-full-pill">{tag}</span>
                 ))}
@@ -1080,6 +1125,26 @@ export function MobileFullPlayer() {
 
             <div className="mobile-full-bottom">
               <div className="mobile-full-actions">
+                <button
+                  type="button"
+                  className="mobile-full-action mobile-full-search-btn"
+                  onClick={openSimilarSearch}
+                  aria-label="搜索相似歌曲"
+                  title="搜索相似歌曲"
+                >
+                  <QqSearch size={25} />
+                </button>
+                <button
+                  type="button"
+                  className={cn('mobile-full-action mobile-full-dl-btn', desktopLyricVisible && 'active')}
+                  onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
+                  aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                  aria-pressed={desktopLyricVisible}
+                  title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                >
+                  <QqWave size={25} />
+                  <em className="mobile-full-action-sup">{desktopLyricVisible ? 'On' : 'Off'}</em>
+                </button>
                 {downloadedInfo ? (
                   <button
                     type="button"
@@ -1095,31 +1160,18 @@ export function MobileFullPlayer() {
                     <QqDownload size={24} />
                   </button>
                 )}
-                <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
-                  <QqComment size={24} />
-                  {commentCount != null && commentCount > 0 ? (
-                    <em className="mobile-full-comment-badge">{formatCount(commentCount)}</em>
-                  ) : null}
+                <CommentActionButton
+                  className="mobile-full-action mobile-full-comment-btn"
+                  count={commentCount}
+                  size={24}
+                  strokeWidth={1.8}
+                  badgeClassName="mobile-full-comment-badge"
+                  onClick={() => openComments(currentTrack)}
+                  label="评论"
+                />
+                <button type="button" className="mobile-full-action" onClick={onMore} aria-label="更多操作" title="更多操作">
+                  <QqMore size={24} />
                 </button>
-                <button
-                  type="button"
-                  className={cn('mobile-full-action mobile-full-trans-btn', showLyricTranslation && 'active')}
-                  onClick={toggleLyricTranslation}
-                  aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
-                  aria-pressed={showLyricTranslation}
-                  title={showLyricTranslation ? '歌词翻译：开' : '歌词翻译：关'}
-                >
-                  <Languages size={24} />
-                  <em className="mobile-full-trans-tag">译</em>
-                </button>
-                <SleepTimerButton
-                  className={cn('mobile-full-action', sleepActive && 'active')}
-                  endAt={sleepTimerEndAt}
-                  afterTrack={sleepTimerAfterTrack}
-                  onClick={() => setSheet('sleep')}
-                >
-                  <QqMoon size={24} />
-                </SleepTimerButton>
               </div>
 
               <MobileProgressBar />
@@ -1141,10 +1193,6 @@ export function MobileFullPlayer() {
                   <QqQueue size={24} />
                 </button>
               </div>
-              <div className="mobile-full-footnote">
-                <Sparkles size={13} />
-                <span>{playSource?.source === 'local' ? '本地文件优先播放' : `正在播放 · ${sourceText}${qualityLabel ? ` · ${qualityLabel}` : ''}`}</span>
-              </div>
             </div>
           </div>
 
@@ -1155,9 +1203,18 @@ export function MobileFullPlayer() {
                   <h1><MarqueeText text={currentTrack.name} /></h1>
                   {renderArtistLinks('mobile-full-lyrics-artist')}
                 </div>
-                <button type="button" className={cn('mobile-full-heart', isFav && 'active')} onClick={toggleFav} aria-label={isFav ? '取消喜欢' : '喜欢'}>
-                  <QqHeart size={28} filled={isFav} />
-                </button>
+                <div className="mobile-full-heart-group mobile-full-heart-group-lyrics">
+                  <FavoriteActionButton
+                    className={cn('mobile-full-heart', isFav && 'active')}
+                    filled={isFav}
+                    size={28}
+                    strokeWidth={1.75}
+                    count={favoriteCount}
+                    badgeClassName="mobile-full-heart-count"
+                    onClick={toggleFav}
+                    label={isFav ? '取消喜欢' : '喜欢'}
+                  />
+                </div>
               </div>
               <MobileLyricsLive
                 parsed={parsed}
@@ -1167,42 +1224,56 @@ export function MobileFullPlayer() {
                 showTranslation={showLyricTranslation}
                 fontSize={lyricsFontSize}
                 autoScroll={lyricsAutoScroll}
+                header={
+                  <div className="mobile-lyric-hero">
+                    <h2>
+                      {currentTrack.name}
+                      {artistNames.length ? ` - ${artistNames.join(' / ')}` : ''}
+                    </h2>
+                    {currentTrack.album ? <p>专辑：{currentTrack.album}</p> : null}
+                  </div>
+                }
                 onRematch={openLyricMatch}
               />
             </div>
 
             <div className="mobile-full-bottom mobile-full-bottom-lyrics">
-              <div className="mobile-full-lyrics-actions">
-                <SleepTimerButton
-                  className={cn('mobile-full-action', sleepActive && 'active')}
-                  endAt={sleepTimerEndAt}
-                  afterTrack={sleepTimerAfterTrack}
-                  onClick={() => setSheet('sleep')}
+              <div className="qq-lyrics-dock">
+                <CommentActionButton
+                  className="qq-dock-btn qq-dock-comment"
+                  count={commentCount}
+                  size={28}
+                  strokeWidth={1.7}
+                  badgeClassName="qq-dock-count"
+                  onClick={() => openComments(currentTrack)}
+                  label="评论"
+                />
+                <button
+                  type="button"
+                  className={cn('qq-dock-btn qq-dock-circle', desktopLyricVisible && 'active')}
+                  onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
+                  aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                  aria-pressed={desktopLyricVisible}
+                  title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
                 >
-                  <QqMoon size={24} />
-                </SleepTimerButton>
-                <button type="button" className="mobile-full-action" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
-                  <QqQueue size={24} />
-                </button>
-                <button type="button" className="mobile-full-action" onClick={() => openComments(currentTrack)} aria-label="评论" title="评论">
-                  <QqComment size={24} />
-                  {commentCount != null && commentCount > 0 ? (
-                    <em className="mobile-full-comment-badge">{formatCount(commentCount)}</em>
-                  ) : null}
+                  <span className="qq-dock-glyph">伴</span>
+                  <em className="qq-dock-sup">{desktopLyricVisible ? 'on' : 'off'}</em>
                 </button>
                 <button
                   type="button"
-                  className={cn('mobile-full-action mobile-full-trans-btn', showLyricTranslation && 'active')}
+                  className={cn('qq-dock-btn qq-dock-square', showLyricTranslation && 'active')}
                   onClick={toggleLyricTranslation}
                   aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
                   aria-pressed={showLyricTranslation}
                   title={showLyricTranslation ? '歌词翻译：开' : '歌词翻译：关'}
                 >
-                  <Languages size={24} />
-                  <em className="mobile-full-trans-tag">译</em>
+                  <span className="qq-dock-glyph">词</span>
+                </button>
+                <button type="button" className="qq-dock-btn qq-dock-queue" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
+                  <QqQueueSparkle size={28} />
                 </button>
                 <button type="button" className="mobile-full-play mobile-full-play-lyrics" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
-                  {busy ? <Loader2 size={30} className="spin" /> : isPlaying ? <QqPause size={30} /> : <QqPlay size={30} />}
+                  {busy ? <Loader2 size={28} className="spin" /> : isPlaying ? <QqPause size={28} /> : <QqPlay size={28} />}
                 </button>
               </div>
             </div>
@@ -1316,7 +1387,7 @@ export function MobileFullPlayer() {
                   className={cn('mobile-source-item mobile-cover-item mobile-cover-default', !coverOverride?.url && 'active')}
                   onClick={() => selectCover(null)}
                 >
-                  <Cover src={currentTrack.pic} seed={currentTrack.name} size={46} radius={10} />
+                  <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} size={46} radius={10} />
                   <div className="mobile-source-meta">
                     <div>音源封面</div>
                     <span>

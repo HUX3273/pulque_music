@@ -59,6 +59,10 @@ export interface PulqueNativePlugin {
   probeAudio(options: { url: string; headers?: Record<string, string> }): Promise<{ status: number; contentType?: string; contentLength?: string; contentRange?: string; bytesBase64?: string }>
   embedTags(options: { path: string; title: string; artist: string; album?: string; coverUrl?: string; lyric?: string }): Promise<{ cover?: boolean; lyric?: boolean; warning?: string }>
   saveImage(options: { url?: string; filePath?: string; base64?: string; mime?: string; fileName?: string }): Promise<{ ok: boolean; path?: string; size?: number }>
+  cacheCover(options: { key: string; url?: string; dataBase64?: string; mime?: string }): Promise<{ ok: boolean; path: string; bytes: number; mime: string }>
+  deleteCachedCover(options: { key?: string; filePath?: string }): Promise<{ deleted: boolean }>
+  coverCacheStats(): Promise<{ count: number; bytes: number }>
+  clearCoverCache(): Promise<{ ok: boolean }>
   webdavRequest(options: {
     url: string
     method: string

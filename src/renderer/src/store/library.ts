@@ -3,6 +3,7 @@ import type { CoverOverride, HistoryEntry, LibraryData, LyricOverride, OnlinePla
 import { songIdentityKey } from '@shared/cover'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
+import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
 import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
@@ -261,6 +262,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     set({ coverOverrides: current })
     persistNow()
+    // 立即删除旧的手动封面缓存并自动缓存用户选择的新封面（还原音源封面时清掉手动缓存）
+    setManualCover(track, override?.url || null).catch(() => undefined)
   },
   setSourceOverride: (oldTrack, newTrack) => {
     const key = songIdentityKey(oldTrack)

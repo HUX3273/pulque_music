@@ -5757,7 +5757,7 @@
 .qq-profile-sync-row > * + * { margin-left: 10px; }
 .qq-profile-sync-row > div > * + * { margin-top: 3px; }
 
-/* Long title marquee */
+/* Long title marquee — 合成线程动画，仅溢出且可见的元素提升为合成层 */
 .qq-marquee {
   position: relative;
   width: 100%;
@@ -5767,7 +5767,15 @@
 .qq-marquee-inner {
   display: inline-block;
   white-space: nowrap;
+  backface-visibility: hidden;
+}
+.qq-marquee.is-scrolling .qq-marquee-inner {
   will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qq-marquee.is-scrolling .qq-marquee-inner {
+    will-change: auto;
+  }
 }
 .mobile-full-title-text h1 .qq-marquee,
 .mobile-full-lyrics-head .mobile-full-title-text h1 .qq-marquee {
@@ -14942,4 +14950,1896 @@
   font-weight: 700;
   color: #f6c7a8;
   text-shadow: 0 0 16px rgba(246, 199, 168, 0.18);
+}
+
+/* ==========================================================================
+ * 1.7.19 播放页 / 歌词页 1:1 复刻 QQ 音乐参考图 + 移动端复用组件基础样式
+ * - 复用组件：SocialActions（评论/收藏数量）、motion.ts（跟手滑动判定）
+ * - 注意：全屏播放器通过 portal 挂载到 body，不在 .mobile-shell 内，
+ *   这里所有选择器均以 .mobile-full-player 为根，避免样式丢失。
+ * ========================================================================== */
+.social-action-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.social-action-btn:disabled {
+  opacity: 0.4;
+}
+.social-count-badge {
+  position: absolute;
+  font-style: normal;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.social-heart-pop {
+  animation: socialHeartPop 0.34s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+@keyframes socialHeartPop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.26); }
+  68% { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
+
+/* 顶部栏：左侧收起，中间三点指示（封面=中间激活，歌词=右侧激活），右侧网格/分享 */
+.mobile-full-player .mobile-full-top {
+  padding: 10px 16px 0;
+}
+.mobile-full-player .mobile-full-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mobile-full-player .mobile-full-top-btn {
+  width: 42px;
+  height: 42px;
+  color: rgba(255, 255, 255, 0.94);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.mobile-full-player .mobile-full-top-btn:active {
+  transform: scale(0.86);
+  opacity: 0.68;
+}
+.mobile-full-player .mobile-full-dots {
+  top: 10px;
+  height: 42px;
+  gap: 5px;
+}
+.mobile-full-player .mobile-full-dots span {
+  width: 5px;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.38);
+  transition: width 0.22s ease, background 0.22s ease, transform 0.22s ease;
+}
+.mobile-full-player .mobile-full-dots span.mobile-full-dot-ghost {
+  opacity: 0.55;
+}
+.mobile-full-player .mobile-full-dots span.active {
+  width: 17px;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.96);
+}
+
+/* 全局背景：更接近参考图的通透氛围，不把封面压成纯黑 */
+.mobile-full-player {
+  background: #0b0907;
+}
+.mobile-full-player .mobile-full-shade {
+  background: linear-gradient(180deg, rgba(24, 18, 12, 0.08) 0%, rgba(18, 13, 9, 0.28) 46%, rgba(10, 8, 6, 0.72) 100%);
+}
+.mobile-full-player .mobile-full-bg img {
+  filter: blur(26px) saturate(1.2) brightness(0.64);
+  transform: scale(1.08);
+}
+
+/* 封面页布局：方形封面 + 两行信息 + 单行歌词预览 */
+.mobile-full-player .mobile-full-cover-mode {
+  align-items: stretch;
+  padding: 0 22px;
+}
+.mobile-full-player .mobile-full-cover-wrap {
+  width: min(82vw, 342px);
+  height: min(82vw, 342px);
+  margin: 18px auto 0;
+}
+.mobile-full-player .mobile-full-cover {
+  border-radius: 18px !important;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.3);
+}
+.mobile-full-player .mobile-full-title-row {
+  align-items: center;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 0 2px;
+}
+.mobile-full-player .mobile-full-title-text h1 {
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+  color: #fff;
+}
+.mobile-full-player .mobile-full-heart-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-top: -2px;
+}
+.mobile-full-player .mobile-full-dislike {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.mobile-full-player .mobile-full-dislike:active {
+  transform: scale(0.86);
+  opacity: 0.62;
+}
+.mobile-full-player .mobile-full-heart {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  margin: 0 8px 0 0;
+  color: rgba(255, 255, 255, 0.92);
+  transition: color 0.2s ease, transform 0.16s ease;
+}
+.mobile-full-player .mobile-full-heart:active {
+  transform: scale(0.86);
+}
+.mobile-full-player .mobile-full-heart.active {
+  color: #ff4d6d;
+}
+.mobile-full-player .mobile-full-heart-count {
+  top: 1px;
+  right: -8px;
+  font-size: 10px;
+  font-weight: 650;
+  color: rgba(255, 255, 255, 0.86);
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.mobile-full-player .mobile-full-artist-row {
+  align-items: center;
+  margin-top: 10px;
+  padding: 0 2px;
+  gap: 0;
+}
+.mobile-full-player .mobile-full-artist-links {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  max-width: 64%;
+  gap: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+.mobile-full-player .mobile-full-artist-links::-webkit-scrollbar {
+  display: none;
+}
+.mobile-full-player .mobile-artist-link-item {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.mobile-full-player .mobile-artist-link-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.18s ease, opacity 0.18s ease, transform 0.16s ease;
+}
+.mobile-full-player .mobile-artist-link-btn:active {
+  opacity: 0.55;
+  transform: scale(0.97);
+}
+.mobile-full-player .mobile-artist-link-btn:disabled {
+  opacity: 0.5;
+}
+.mobile-full-player .mobile-artist-sep {
+  flex: 0 0 auto;
+  margin: 0 0.38em;
+  opacity: 0.48;
+}
+.mobile-full-player .mobile-full-artist-name {
+  flex: 0 1 auto;
+  max-width: 62%;
+  margin-right: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+}
+.mobile-full-player .mobile-full-artist-follow {
+  width: 21px;
+  height: 21px;
+  flex: 0 0 21px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  margin: 0 9px 0 0;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.16s ease, background 0.18s ease;
+}
+.mobile-full-player .mobile-full-artist-follow:active {
+  transform: scale(0.86);
+  background: rgba(255, 255, 255, 0.16);
+}
+.mobile-full-player .mobile-full-artist-follow span {
+  display: block;
+  margin-top: -1px;
+}
+.mobile-full-player .mobile-full-pill {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 5px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.mobile-full-player .mobile-full-lyric-preview {
+  max-width: 94%;
+  padding-top: 18px;
+  gap: 3px;
+}
+.mobile-full-player .mobile-full-lyric-preview span {
+  font-size: 15px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.48);
+  letter-spacing: 0.01em;
+}
+.mobile-full-player .mobile-full-lyric-preview em {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.34);
+}
+
+/* 封面页底部：五枚操作按钮 + 进度条 + 五枚播放控制 */
+.mobile-full-player .mobile-full-bottom {
+  padding: 6px 22px 16px;
+}
+.mobile-full-player .mobile-full-actions {
+  justify-content: space-between;
+  padding: 0 2px;
+  margin-bottom: 22px;
+}
+.mobile-full-player .mobile-full-action {
+  width: 46px;
+  height: 44px;
+  color: rgba(255, 255, 255, 0.84);
+  transition: transform 0.16s ease, color 0.18s ease;
+}
+.mobile-full-player .mobile-full-action:active {
+  transform: scale(0.86);
+}
+.mobile-full-player .mobile-full-action svg {
+  color: rgba(255, 255, 255, 0.84);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.25));
+}
+.mobile-full-player .mobile-full-action.active,
+.mobile-full-player .mobile-full-action.active svg {
+  color: #fff;
+}
+.mobile-full-player .mobile-full-action-sup {
+  position: absolute;
+  top: 2px;
+  right: -2px;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+}
+.mobile-full-player .mobile-full-action.downloaded svg {
+  color: #fff;
+}
+/* 覆盖 1.7.18 红色胶囊角标：播放页评论数量与刷歌页一致为纯文字角标 */
+.mobile-full-player .mobile-full-action .mobile-full-comment-badge {
+  position: absolute;
+  top: 1px;
+  right: -2px;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.86);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  text-align: left;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.38);
+}
+.mobile-full-player .mobile-full-progress {
+  gap: 7px;
+}
+.mobile-full-player .mobile-full-progress .range-slider {
+  height: 20px;
+}
+.mobile-full-player .mobile-full-progress .range-slider::-webkit-slider-runnable-track {
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.95) var(--progress),
+    rgba(255, 255, 255, 0.24) var(--progress),
+    rgba(255, 255, 255, 0.24) 100%
+  );
+}
+.mobile-full-player .mobile-full-progress .range-slider::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -5px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+.mobile-full-player .mobile-full-times span {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.58);
+  letter-spacing: 0.01em;
+}
+.mobile-full-player .mobile-full-controls {
+  margin-top: 20px;
+  padding: 0 4px;
+}
+.mobile-full-player .mobile-full-side-btn {
+  width: 42px;
+  height: 42px;
+  color: rgba(255, 255, 255, 0.82);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.mobile-full-player .mobile-full-side-btn:active,
+.mobile-full-player .mobile-full-skip:active {
+  transform: scale(0.86);
+  opacity: 0.75;
+}
+.mobile-full-player .mobile-full-skip {
+  width: 52px;
+  height: 52px;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.mobile-full-player .mobile-full-play {
+  width: 68px;
+  height: 68px;
+  border: 1.8px solid rgba(255, 255, 255, 0.92);
+  background: transparent;
+  color: #fff;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+}
+.mobile-full-player .mobile-full-play:active {
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* 歌词页头部：歌曲名 + 歌手 + 右侧不喜欢/喜欢（带收藏数量） */
+.mobile-full-player .mobile-full-lyrics-mode {
+  padding: 0 26px;
+}
+.mobile-full-player .mobile-full-lyrics-head {
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 4px;
+}
+.mobile-full-player .mobile-full-lyrics-head .mobile-full-title-text h1 {
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: #fff;
+}
+.mobile-full-player .mobile-full-lyrics-head .mobile-full-title-text .mobile-full-artist-links.mobile-full-lyrics-artist {
+  display: flex;
+  align-items: center;
+  width: auto;
+  max-width: 100%;
+  margin-top: 5px;
+  font-size: 15px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.66);
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+.mobile-full-player .mobile-full-lyrics-head .mobile-full-title-text .mobile-full-artist-links.mobile-full-lyrics-artist::-webkit-scrollbar {
+  display: none;
+}
+.mobile-full-player .mobile-full-heart-group-lyrics {
+  margin-top: -2px;
+}
+
+/* 歌词主体：移除 1.7.18 上下暗色矩形遮罩（图一 bug 根因），改用干净的裁剪边界 */
+.mobile-full-player .mobile-full-lyrics-body {
+  position: relative;
+  margin-top: 0;
+}
+.mobile-full-player .mobile-full-lyrics-body::before,
+.mobile-full-player .mobile-full-lyrics-body::after {
+  display: none !important;
+  content: none !important;
+  height: 0 !important;
+  background: none !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-view.lyrics-full {
+  height: 100%;
+  padding: 0;
+  mask-image: none;
+  -webkit-mask-image: none;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  contain: layout paint style;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-view.lyrics-full::-webkit-scrollbar {
+  display: none;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-inner {
+  padding: 12px 0 62%;
+  gap: 0;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line {
+  padding: 10px 0;
+  border-radius: 0;
+  gap: 4px;
+  text-align: left;
+  transition: opacity 0.22s ease;
+  contain: layout style;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line:hover {
+  background: transparent;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line:active .lyric-text {
+  opacity: 0.7;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-text {
+  font-size: var(--lyric-font-size, 19px);
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: 0.005em;
+  color: rgba(255, 255, 255, 0.64);
+  transition: color 0.24s ease, opacity 0.24s ease;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.past .lyric-text {
+  color: rgba(255, 255, 255, 0.32);
+  opacity: 1;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text {
+  font-size: var(--lyric-font-size, 19px);
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 0 18px rgba(255, 255, 255, 0.14);
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.lyric-intro .lyric-text {
+  color: rgba(255, 255, 255, 0.44);
+  font-style: normal;
+  font-weight: 600;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-translation {
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.44);
+  text-align: left;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-translation {
+  color: rgba(255, 255, 255, 0.72);
+}
+.mobile-full-player .mobile-lyric-hero {
+  padding: 18px 0 30px;
+}
+.mobile-full-player .mobile-lyric-hero h2 {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  color: #f8f4ee;
+  overflow-wrap: anywhere;
+}
+.mobile-full-player .mobile-lyric-hero p {
+  margin: 14px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.52);
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-static {
+  padding: 0;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-instrumental {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 70px 0;
+  color: rgba(255, 255, 255, 0.55);
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-instrumental p {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.84);
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  text-align: left;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-empty-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 40px;
+}
+.mobile-full-player .mobile-full-lyric-rematch {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 歌词页底部工具条：评论 / 桌面歌词(off) / 翻译(词) / 队列 / 白色播放按钮 */
+.mobile-full-player .mobile-full-bottom-lyrics {
+  padding: 10px 22px 14px;
+}
+.mobile-full-player .qq-lyrics-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 64px;
+}
+.mobile-full-player .qq-dock-btn {
+  position: relative;
+  width: 44px;
+  height: 52px;
+  flex: 0 0 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.16s ease, color 0.18s ease, opacity 0.18s ease;
+}
+.mobile-full-player .qq-dock-btn:active {
+  transform: scale(0.84);
+  opacity: 0.72;
+}
+.mobile-full-player .qq-dock-btn svg {
+  color: rgba(255, 255, 255, 0.88);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.28));
+}
+.mobile-full-player .qq-dock-btn.active {
+  color: #fff;
+}
+.mobile-full-player .qq-dock-count {
+  position: absolute;
+  top: 4px;
+  right: -4px;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.mobile-full-player .qq-dock-glyph {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.88);
+}
+.mobile-full-player .qq-dock-circle {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  margin: 0 2px;
+  border: 1.4px solid rgba(255, 255, 255, 0.82);
+  border-radius: 50%;
+}
+.mobile-full-player .qq-dock-circle.active {
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.mobile-full-player .qq-dock-square {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  margin: 0 3px;
+  border: 1.4px solid rgba(255, 255, 255, 0.78);
+  border-radius: 11px;
+}
+.mobile-full-player .qq-dock-square.active {
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.mobile-full-player .qq-dock-sup {
+  position: absolute;
+  top: -1px;
+  right: -7px;
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: rgba(255, 255, 255, 0.8);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+  text-transform: lowercase;
+}
+.mobile-full-player .mobile-full-play.mobile-full-play-lyrics {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  margin-left: auto;
+  border: none;
+  background: #fff;
+  color: #16110d;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+.mobile-full-player .mobile-full-play.mobile-full-play-lyrics:active {
+  transform: scale(0.92);
+  background: #fff;
+}
+
+/* 歌词页入场微动效：只动子元素 transform/opacity，不触发整页重排 */
+.mobile-full-player.lyrics-active .mobile-full-page-lyrics .mobile-full-lyrics-head {
+  animation: mobileLyricHeadIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mobile-full-player.lyrics-active .mobile-full-page-lyrics .mobile-lyric-hero {
+  animation: mobileLyricHeroIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mobile-full-player.lyrics-active .mobile-full-page-lyrics .qq-lyrics-dock {
+  animation: mobileLyricDockIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes mobileLyricHeadIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mobileLyricHeroIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mobileLyricDockIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-full-player.lyrics-active .mobile-full-page-lyrics .mobile-full-lyrics-head,
+  .mobile-full-player.lyrics-active .mobile-full-page-lyrics .mobile-lyric-hero,
+  .mobile-full-player.lyrics-active .mobile-full-page-lyrics .qq-lyrics-dock,
+  .social-heart-pop {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+ * 1.7.19 内嵌 tab 子页横向分页（SwipePager autoHeight）
+ * 用于「我的收藏」「我的」「自建歌单」「歌手主页」等页面内并列子页：
+ * 容器高度跟随当前 tab 内容，相邻 tab 在拖动时同屏露出，复用播放页跟手滑动动效。
+ * ========================================================================== */
+.swipe-pager.swipe-pager-auto {
+  height: 0;
+  overflow: hidden;
+  transition: height 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  touch-action: pan-y;
+  contain: layout style;
+}
+.swipe-pager-auto .swipe-pager-track {
+  align-items: flex-start;
+  height: auto;
+}
+.swipe-pager-auto .swipe-pager-track > * {
+  height: auto;
+  align-self: flex-start;
+  overflow: visible;
+}
+.swipe-pager-auto .swipe-pager-track > *:last-child {
+  padding-bottom: 1px;
+}
+
+/* ==========================================================================
+ * 1.7.19 播放页 / 歌词页 QQ 音乐风格动态背景（流光氛围）
+ * 设计原则：模糊封面只栅格化一次并保持静态；动态层全部是预渲染的径向渐变
+ * 光斑，只做 transform / opacity 合成动画（will-change 独立图层），不触发布局
+ * 重排，也不在动画元素上使用 blur/backdrop-filter，保证中低端安卓流畅与低耗。
+ * 色板由封面主色提取（跨域失败时按曲名哈希兜底）。
+ * ========================================================================== */
+.mobile-full-player .mobile-full-bg {
+  overflow: hidden;
+  contain: strict;
+  background: #0b0907;
+}
+.mobile-full-player .mobile-full-bg > .cover.mobile-full-bg-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.mobile-full-player .mobile-full-bg-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(26px) saturate(1.3) brightness(0.58);
+  transform: scale(1.16);
+  opacity: 0.92;
+  animation: mobileBgCoverBreath 10s ease-in-out infinite alternate !important;
+  will-change: opacity;
+  backface-visibility: hidden;
+}
+.mobile-full-bg-aurora {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.mobile-full-aura {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform;
+  backface-visibility: hidden;
+  transform: translate3d(0, 0, 0);
+  contain: paint;
+}
+.mobile-full-aura-a {
+  left: -34vw;
+  top: -20vh;
+  width: 96vw;
+  height: 96vw;
+  background: radial-gradient(circle at 50% 50%, var(--bg-tint-a, #6ea8ff) 0%, transparent 66%);
+  opacity: 0.62;
+  animation: mobileAuraA 21s cubic-bezier(0.45, 0, 0.55, 1) -3s infinite alternate;
+}
+.mobile-full-aura-b {
+  right: -38vw;
+  bottom: -16vh;
+  width: 104vw;
+  height: 104vw;
+  background: radial-gradient(circle at 50% 50%, var(--bg-tint-b, #ff8ecf) 0%, transparent 68%);
+  opacity: 0.56;
+  animation: mobileAuraB 25s cubic-bezier(0.45, 0, 0.55, 1) -8s infinite alternate;
+}
+.mobile-full-aura-c {
+  left: 8vw;
+  top: 30vh;
+  width: 84vw;
+  height: 84vw;
+  background: radial-gradient(circle at 50% 50%, var(--bg-tint-c, #8a7dff) 0%, transparent 70%);
+  opacity: 0.42;
+  animation: mobileAuraC 17s cubic-bezier(0.45, 0, 0.55, 1) -5s infinite alternate;
+  will-change: transform, opacity;
+}
+.mobile-full-bg-sheen {
+  position: absolute;
+  inset: -12%;
+  display: block;
+  background: linear-gradient(112deg, transparent 30%, rgba(255, 255, 255, 0.14) 46%, rgba(255, 255, 255, 0.03) 53%, transparent 66%);
+  opacity: 0.5;
+  pointer-events: none;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  animation: mobileBgSheen 13s ease-in-out -4s infinite alternate;
+}
+@keyframes mobileBgCoverBreath {
+  from { opacity: 0.84; }
+  to { opacity: 1; }
+}
+@keyframes mobileAuraA {
+  0% { transform: translate3d(-10%, -8%, 0) scale(0.9) rotate(0deg); }
+  50% { transform: translate3d(18%, 20%, 0) scale(1.12) rotate(14deg); }
+  100% { transform: translate3d(54%, 50%, 0) scale(1.02) rotate(26deg); }
+}
+@keyframes mobileAuraB {
+  0% { transform: translate3d(8%, 8%, 0) scale(1.04) rotate(0deg); }
+  50% { transform: translate3d(-18%, -16%, 0) scale(0.92) rotate(-12deg); }
+  100% { transform: translate3d(-52%, -44%, 0) scale(1.14) rotate(-24deg); }
+}
+@keyframes mobileAuraC {
+  0% { transform: translate3d(-8%, 10%, 0) scale(0.86); opacity: 0.28; }
+  55% { transform: translate3d(14%, -14%, 0) scale(1.16); opacity: 0.48; }
+  100% { transform: translate3d(26%, 8%, 0) scale(0.98); opacity: 0.34; }
+}
+@keyframes mobileBgSheen {
+  0% { transform: translate3d(-28%, -2%, 0); opacity: 0.32; }
+  50% { opacity: 0.58; }
+  100% { transform: translate3d(28%, 2%, 0); opacity: 0.36; }
+}
+/* 横滑拖拽时暂停背景光斑动画，把 GPU 帧预算留给页面跟手位移 */
+.mobile-full-player.dragging .mobile-full-bg-aurora *,
+.mobile-full-player.dragging .mobile-full-bg-cover img {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-full-player .mobile-full-bg-cover img,
+  .mobile-full-aura,
+  .mobile-full-bg-sheen {
+    animation: none !important;
+  }
+}
+
+/* ==================================================================
+   1.7.19 设置页子页面（个人资料 / 云同步） · 简约高级重构
+   ================================================================== */
+.qq-settings-subpage {
+  --u: calc(100vw / 1264);
+  position: fixed;
+  inset: 0;
+  z-index: 280;
+  color: #f5f5f7;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+.qq-settings-subpage-scrim {
+  position: absolute;
+  inset: 0;
+  background: #050506;
+}
+.qq-settings-subpage-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 46% at 50% -8%, rgba(30, 215, 96, 0.14), transparent 62%),
+    radial-gradient(80% 36% at 100% 22%, rgba(90, 200, 250, 0.07), transparent 70%),
+    #09090b;
+  box-shadow: calc(var(--u) * -24) 0 calc(var(--u) * 80) rgba(0, 0, 0, 0.6);
+  will-change: transform;
+  contain: layout paint style;
+  animation: qqSubpageIn 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  touch-action: pan-y;
+}
+@keyframes qqSubpageIn {
+  from { transform: translate3d(4%, 0, 0); opacity: 0.72; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+.qq-settings-subpage-ambient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: calc(var(--u) * 34) calc(var(--u) * 34);
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.8), transparent 46%);
+  -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.8), transparent 46%);
+}
+.qq-settings-subpage-head {
+  position: relative;
+  z-index: 4;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  height: calc(var(--u) * 132 + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) calc(var(--u) * 24) 0;
+  background: linear-gradient(180deg, rgba(9, 9, 11, 0.98), rgba(9, 9, 11, 0.86) 72%, rgba(9, 9, 11, 0));
+  contain: layout paint;
+}
+.qq-settings-subpage-back {
+  width: calc(var(--u) * 86);
+  height: calc(var(--u) * 86);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.055);
+  color: #f5f5f7;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+  flex-shrink: 0;
+}
+.qq-settings-subpage-back:active {
+  transform: scale(0.9);
+  background: rgba(255, 255, 255, 0.1);
+}
+.qq-settings-subpage-back svg {
+  width: calc(var(--u) * 42);
+  height: calc(var(--u) * 42);
+}
+.qq-settings-subpage-heading {
+  position: absolute;
+  left: calc(var(--u) * 130);
+  right: calc(var(--u) * 130);
+  top: env(safe-area-inset-top);
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.qq-settings-subpage-heading h2 {
+  margin: 0;
+  font-size: calc(var(--u) * 44);
+  line-height: 1.1;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #f7f7f9;
+}
+.qq-settings-subpage-heading p {
+  margin: calc(var(--u) * 7) 0 0;
+  font-size: calc(var(--u) * 23);
+  line-height: 1.2;
+  color: #8e8e93;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.qq-settings-subpage-head-right {
+  margin-left: auto;
+  min-width: calc(var(--u) * 86);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.qq-settings-subpage-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 23);
+  color: #8e8e93;
+  white-space: nowrap;
+}
+.qq-settings-subpage-saved svg {
+  color: #1ed760;
+  width: calc(var(--u) * 22);
+  height: calc(var(--u) * 22);
+}
+.qq-settings-subpage-scroll {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(var(--u) * 14) calc(var(--u) * 40) calc(var(--u) * 140 + env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+.qq-settings-subpage-scroll::-webkit-scrollbar { display: none; }
+.qq-settings-section-label {
+  padding: calc(var(--u) * 36) calc(var(--u) * 22) calc(var(--u) * 14);
+  font-size: calc(var(--u) * 26);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #8e8e93;
+}
+.qq-settings-field-card {
+  padding: calc(var(--u) * 26) calc(var(--u) * 30) calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 34);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.032));
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 calc(var(--u) * 16) calc(var(--u) * 40) rgba(0, 0, 0, 0.18);
+}
+.qq-settings-field {
+  display: block;
+}
+.qq-settings-field > span {
+  display: block;
+  font-size: calc(var(--u) * 24);
+  color: #8e8e93;
+  font-weight: 600;
+}
+.qq-settings-field-input-row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 14);
+  margin-top: calc(var(--u) * 6);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding-bottom: calc(var(--u) * 10);
+  transition: border-color 0.2s ease;
+}
+.qq-settings-field-input-row:focus-within {
+  border-bottom-color: rgba(30, 215, 96, 0.65);
+}
+.qq-settings-field-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: calc(var(--u) * 64);
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f7f7f9;
+  font-size: calc(var(--u) * 40);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  padding: 0;
+}
+.qq-settings-field-input-row input::placeholder {
+  color: #55555c;
+  font-weight: 600;
+}
+.qq-settings-field-input-row em {
+  font-style: normal;
+  font-size: calc(var(--u) * 22);
+  color: #636366;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.qq-settings-field-hint {
+  margin: calc(var(--u) * 16) 0 0;
+  font-size: calc(var(--u) * 23);
+  line-height: 1.55;
+  color: #8e8e93;
+}
+.qq-settings-footnote {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 8);
+  margin: calc(var(--u) * 34) calc(var(--u) * 16) 0;
+  padding: 0;
+  font-size: calc(var(--u) * 23);
+  line-height: 1.55;
+  color: #636366;
+  text-align: center;
+}
+.qq-settings-footnote svg {
+  flex-shrink: 0;
+}
+
+/* 个人资料 hero */
+.qq-profile-hero {
+  position: relative;
+  padding: calc(var(--u) * 28) calc(var(--u) * 20) calc(var(--u) * 16);
+  text-align: center;
+}
+.qq-profile-hero-glow {
+  position: absolute;
+  top: calc(var(--u) * -120);
+  left: 50%;
+  width: calc(var(--u) * 620);
+  height: calc(var(--u) * 420);
+  transform: translateX(-50%);
+  background: radial-gradient(closest-side, rgba(30, 215, 96, 0.24), rgba(30, 215, 96, 0) 74%);
+  pointer-events: none;
+  filter: blur(calc(var(--u) * 4));
+}
+.qq-profile-hero-avatar {
+  position: relative;
+  z-index: 1;
+  width: calc(var(--u) * 216);
+  height: calc(var(--u) * 216);
+  padding: calc(var(--u) * 7);
+  border: none;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, #1ed760, #5ac8fa 28%, #a78bfa 52%, #ff8fa3 76%, #1ed760);
+  box-shadow: 0 calc(var(--u) * 22) calc(var(--u) * 54) rgba(0, 0, 0, 0.4), 0 0 calc(var(--u) * 60) rgba(30, 215, 96, 0.14);
+  cursor: pointer;
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+.qq-profile-hero-avatar:active { transform: scale(0.96); }
+.qq-profile-hero-avatar-ring {
+  position: absolute;
+  inset: calc(var(--u) * -22);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(30, 215, 96, 0.26), transparent 72%);
+  filter: blur(calc(var(--u) * 10));
+  z-index: -1;
+  pointer-events: none;
+}
+.qq-profile-hero-avatar img,
+.qq-profile-hero-initial {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  border: calc(var(--u) * 4) solid #09090b;
+  background: linear-gradient(160deg, #27292f, #141519);
+  color: #f5f5f7;
+  font-size: calc(var(--u) * 74);
+  font-weight: 800;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.qq-profile-hero-camera {
+  position: absolute;
+  right: calc(var(--u) * -2);
+  bottom: calc(var(--u) * 8);
+  width: calc(var(--u) * 60);
+  height: calc(var(--u) * 60);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #1ed760;
+  color: #052e16;
+  border: calc(var(--u) * 5) solid #09090b;
+  box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 18) rgba(0, 0, 0, 0.4);
+}
+.qq-profile-hero-camera svg {
+  width: calc(var(--u) * 26);
+  height: calc(var(--u) * 26);
+}
+.qq-profile-hero h3 {
+  position: relative;
+  z-index: 1;
+  margin: calc(var(--u) * 26) 0 calc(var(--u) * 12);
+  font-size: calc(var(--u) * 46);
+  line-height: 1.15;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #f7f7f9;
+}
+.qq-profile-hero-pill {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 8);
+  padding: calc(var(--u) * 11) calc(var(--u) * 24);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1a8;
+  font-size: calc(var(--u) * 24);
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.qq-profile-hero-pill:active { transform: scale(0.96); }
+.qq-profile-hero-pill svg {
+  width: calc(var(--u) * 25);
+  height: calc(var(--u) * 25);
+}
+.qq-profile-hero-pill.online {
+  color: #1ed760;
+  background: rgba(30, 215, 96, 0.1);
+  border-color: rgba(30, 215, 96, 0.22);
+}
+.qq-profile-hero-avatar-actions {
+  margin-top: calc(var(--u) * 22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 14);
+}
+.qq-profile-mini-btn {
+  height: calc(var(--u) * 66);
+  padding: 0 calc(var(--u) * 30);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.075);
+  color: #f5f5f7;
+  font-size: calc(var(--u) * 25);
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.qq-profile-mini-btn:active { transform: scale(0.95); background: rgba(255, 255, 255, 0.12); }
+.qq-profile-mini-btn.ghost {
+  color: #8e8e93;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.06);
+}
+.qq-profile-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0;
+  padding: calc(var(--u) * 24) 0;
+  border-radius: calc(var(--u) * 34);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(255, 255, 255, 0.065);
+}
+.qq-profile-stats > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 5);
+  position: relative;
+}
+.qq-profile-stats > div + div::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 16%;
+  bottom: 16%;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.07);
+}
+.qq-profile-stats strong {
+  font-size: calc(var(--u) * 42);
+  font-weight: 800;
+  line-height: 1.1;
+  color: #f7f7f9;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qq-profile-stats span {
+  font-size: calc(var(--u) * 23);
+  color: #8e8e93;
+}
+.qq-settings-link-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 20);
+  padding: calc(var(--u) * 27) calc(var(--u) * 28);
+  border-radius: calc(var(--u) * 32);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.032));
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+  font: inherit;
+}
+.qq-settings-link-card:active { transform: scale(0.985); background: rgba(255, 255, 255, 0.075); }
+.qq-settings-link-card.static { cursor: default; }
+.qq-settings-link-card.static:active { transform: none; background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.032)); }
+.qq-set-art {
+  width: calc(var(--u) * 76);
+  height: calc(var(--u) * 76);
+  border-radius: calc(var(--u) * 24);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.qq-set-art svg { width: calc(var(--u) * 38); height: calc(var(--u) * 38); }
+.qq-set-art-green { background: rgba(30, 215, 96, 0.13); color: #1ed760; }
+.qq-set-art-blue { background: rgba(90, 200, 250, 0.13); color: #5ac8fa; }
+.qq-settings-link-text {
+  flex: 1;
+  min-width: 0;
+}
+.qq-settings-link-text strong {
+  display: block;
+  font-size: calc(var(--u) * 34);
+  font-weight: 700;
+  color: #f7f7f9;
+  line-height: 1.25;
+}
+.qq-settings-link-text span {
+  display: block;
+  margin-top: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 24);
+  line-height: 1.4;
+  color: #8e8e93;
+}
+.qq-settings-link-arrow {
+  flex-shrink: 0;
+  color: #636366;
+  width: calc(var(--u) * 36) !important;
+  height: calc(var(--u) * 36) !important;
+}
+.qq-settings-status-dot {
+  width: calc(var(--u) * 13);
+  height: calc(var(--u) * 13);
+  border-radius: 50%;
+  background: #55555c;
+  flex-shrink: 0;
+}
+.qq-settings-status-dot.online {
+  background: #1ed760;
+  box-shadow: 0 0 calc(var(--u) * 12) rgba(30, 215, 96, 0.8);
+}
+
+/* 云同步 */
+.qq-cloud-head-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 8);
+  padding: calc(var(--u) * 9) calc(var(--u) * 18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  color: #8e8e93;
+  font-size: calc(var(--u) * 22);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.qq-cloud-head-pill > span {
+  width: calc(var(--u) * 10);
+  height: calc(var(--u) * 10);
+  border-radius: 50%;
+  background: #636366;
+}
+.qq-cloud-head-pill.online {
+  color: #1ed760;
+  background: rgba(30, 215, 96, 0.1);
+  border-color: rgba(30, 215, 96, 0.2);
+}
+.qq-cloud-head-pill.online > span {
+  background: #1ed760;
+  box-shadow: 0 0 calc(var(--u) * 10) rgba(30, 215, 96, 0.9);
+}
+.qq-cloud-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 16);
+  padding: calc(var(--u) * 120) 0;
+  color: #8e8e93;
+  font-size: calc(var(--u) * 27);
+}
+.qq-spin { animation: qqSpin 0.9s linear infinite; }
+@keyframes qqSpin { to { transform: rotate(360deg); } }
+.qq-cloud-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 24);
+  padding: calc(var(--u) * 32) calc(var(--u) * 32);
+  border-radius: calc(var(--u) * 38);
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(30, 215, 96, 0.19), rgba(90, 200, 250, 0.075) 55%, rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(30, 215, 96, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 calc(var(--u) * 18) calc(var(--u) * 48) rgba(0, 0, 0, 0.22);
+}
+.qq-cloud-hero-glow {
+  position: absolute;
+  right: calc(var(--u) * -60);
+  top: calc(var(--u) * -90);
+  width: calc(var(--u) * 360);
+  height: calc(var(--u) * 360);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(30, 215, 96, 0.32), transparent 72%);
+  pointer-events: none;
+}
+.qq-cloud-hero-orb {
+  position: relative;
+  width: calc(var(--u) * 108);
+  height: calc(var(--u) * 108);
+  border-radius: calc(var(--u) * 32);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: #1ed760;
+  background: linear-gradient(160deg, rgba(13, 34, 21, 0.9), rgba(7, 17, 11, 0.92));
+  border: 1px solid rgba(30, 215, 96, 0.24);
+  box-shadow: 0 calc(var(--u) * 12) calc(var(--u) * 28) rgba(0, 0, 0, 0.3);
+}
+.qq-cloud-hero-orb svg { width: calc(var(--u) * 52); height: calc(var(--u) * 52); }
+.qq-cloud-hero-text {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+.qq-cloud-hero-kicker {
+  display: block;
+  font-size: calc(var(--u) * 19);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: rgba(255, 255, 255, 0.48);
+}
+.qq-cloud-hero-text h3 {
+  margin: calc(var(--u) * 8) 0 calc(var(--u) * 8);
+  font-size: calc(var(--u) * 42);
+  font-weight: 800;
+  line-height: 1.15;
+  color: #f7f7f9;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qq-cloud-hero-text p {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 9);
+  margin: 0;
+  font-size: calc(var(--u) * 24);
+  color: #b9f7cd;
+  font-weight: 600;
+}
+.qq-cloud-live-dot {
+  width: calc(var(--u) * 10);
+  height: calc(var(--u) * 10);
+  border-radius: 50%;
+  background: #1ed760;
+  box-shadow: 0 0 calc(var(--u) * 10) rgba(30, 215, 96, 0.9);
+  flex-shrink: 0;
+}
+.qq-cloud-primary-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 20);
+  margin-top: calc(var(--u) * 22);
+  padding: calc(var(--u) * 26) calc(var(--u) * 30);
+  border-radius: calc(var(--u) * 32);
+  border: none;
+  text-align: left;
+  color: #052e16;
+  background: linear-gradient(135deg, #2bf06c, #12c857);
+  box-shadow: 0 calc(var(--u) * 16) calc(var(--u) * 42) rgba(30, 215, 96, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 0.16s ease, filter 0.16s ease;
+}
+.qq-cloud-primary-btn:active { transform: scale(0.985); filter: brightness(0.96); }
+.qq-cloud-primary-btn.busy { opacity: 0.82; }
+.qq-cloud-primary-btn > svg { flex-shrink: 0; width: calc(var(--u) * 44); height: calc(var(--u) * 44); }
+.qq-cloud-primary-btn > span { min-width: 0; flex: 1; }
+.qq-cloud-primary-btn strong {
+  display: block;
+  font-size: calc(var(--u) * 32);
+  font-weight: 800;
+  line-height: 1.2;
+  color: #042a13;
+}
+.qq-cloud-primary-btn em {
+  display: block;
+  margin-top: calc(var(--u) * 4);
+  font-style: normal;
+  font-size: calc(var(--u) * 23);
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgba(4, 42, 19, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qq-cloud-error {
+  margin-top: calc(var(--u) * 20);
+  padding: calc(var(--u) * 20) calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 24);
+  background: rgba(255, 59, 92, 0.11);
+  border: 1px solid rgba(255, 59, 92, 0.24);
+  color: #ff8fa3;
+  font-size: calc(var(--u) * 25);
+  line-height: 1.5;
+  font-weight: 500;
+}
+.qq-cloud-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--u) * 14);
+  margin-top: calc(var(--u) * 20);
+}
+.qq-cloud-metric {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 14);
+  min-width: 0;
+  padding: calc(var(--u) * 20) calc(var(--u) * 18);
+  border-radius: calc(var(--u) * 28);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+}
+.qq-cloud-metric-icon {
+  width: calc(var(--u) * 54);
+  height: calc(var(--u) * 54);
+  border-radius: calc(var(--u) * 17);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1a8;
+}
+.qq-cloud-metric-icon svg { width: calc(var(--u) * 28); height: calc(var(--u) * 28); }
+.qq-cloud-metric > div { min-width: 0; flex: 1; }
+.qq-cloud-metric > div span {
+  display: block;
+  font-size: calc(var(--u) * 22);
+  color: #8e8e93;
+  line-height: 1.2;
+}
+.qq-cloud-metric > div strong {
+  display: block;
+  margin-top: calc(var(--u) * 5);
+  font-size: calc(var(--u) * 24);
+  font-weight: 700;
+  color: #f5f5f7;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qq-cloud-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: calc(var(--u) * 10);
+  padding: 0 calc(var(--u) * 2);
+}
+.qq-cloud-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 4);
+  min-width: 0;
+  padding: calc(var(--u) * 12) calc(var(--u) * 6);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  color: #d4d4d8;
+  font-size: calc(var(--u) * 22);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.qq-cloud-chip svg {
+  color: #1ed760;
+  width: calc(var(--u) * 22);
+  height: calc(var(--u) * 22);
+  flex-shrink: 0;
+}
+.qq-cloud-actions {
+  display: grid;
+  gap: calc(var(--u) * 12);
+  margin-top: calc(var(--u) * 24);
+}
+.qq-cloud-action-btn {
+  height: calc(var(--u) * 92);
+  border-radius: calc(var(--u) * 28);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: rgba(255, 255, 255, 0.045);
+  color: #f5f5f7;
+  font-size: calc(var(--u) * 29);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 10);
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.qq-cloud-action-btn:active { transform: scale(0.985); background: rgba(255, 255, 255, 0.075); }
+.qq-cloud-action-btn svg { width: calc(var(--u) * 32); height: calc(var(--u) * 32); }
+.qq-cloud-action-btn.danger {
+  color: #ff6b81;
+  background: rgba(255, 59, 92, 0.065);
+  border-color: rgba(255, 59, 92, 0.17);
+}
+.qq-cloud-action-btn:disabled { opacity: 0.5; }
+.qq-cloud-confirm {
+  margin-top: calc(var(--u) * 18);
+  padding: calc(var(--u) * 24) calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 28);
+  background: rgba(255, 59, 92, 0.085);
+  border: 1px solid rgba(255, 59, 92, 0.2);
+  animation: qqConfirmIn 0.22s ease;
+}
+@keyframes qqConfirmIn {
+  from { opacity: 0; transform: translateY(calc(var(--u) * -8)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.qq-cloud-confirm strong {
+  display: block;
+  font-size: calc(var(--u) * 29);
+  font-weight: 700;
+  color: #f7f7f9;
+}
+.qq-cloud-confirm > div > span {
+  display: block;
+  margin-top: calc(var(--u) * 8);
+  font-size: calc(var(--u) * 24);
+  line-height: 1.5;
+  color: #a1a1a8;
+}
+.qq-cloud-confirm-actions {
+  display: flex;
+  gap: calc(var(--u) * 12);
+  margin-top: calc(var(--u) * 20);
+}
+.qq-cloud-confirm-actions button {
+  flex: 1;
+  height: calc(var(--u) * 78);
+  border-radius: calc(var(--u) * 22);
+  border: none;
+  font-size: calc(var(--u) * 27);
+  font-weight: 700;
+  cursor: pointer;
+}
+.qq-cloud-confirm-cancel { background: rgba(255, 255, 255, 0.08); color: #d4d4d8; }
+.qq-cloud-confirm-ok { background: #ff3b5c; color: #fff; }
+.qq-cloud-confirm-actions button:active { transform: scale(0.97); }
+
+/* 登录态 hero */
+.qq-cloud-login-hero {
+  text-align: center;
+  padding: calc(var(--u) * 26) calc(var(--u) * 30) calc(var(--u) * 8);
+}
+.qq-cloud-login-orb {
+  position: relative;
+  width: calc(var(--u) * 186);
+  height: calc(var(--u) * 186);
+  margin: 0 auto calc(var(--u) * 28);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #1ed760;
+  background: radial-gradient(circle at 34% 24%, rgba(30, 215, 96, 0.27), rgba(30, 215, 96, 0.045) 58%, rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(30, 215, 96, 0.22);
+  box-shadow: 0 calc(var(--u) * 28) calc(var(--u) * 70) rgba(30, 215, 96, 0.16), inset 0 calc(var(--u) * 2) 0 rgba(255, 255, 255, 0.09);
+}
+.qq-cloud-login-orb svg { width: calc(var(--u) * 82); height: calc(var(--u) * 82); }
+.qq-cloud-login-ring {
+  position: absolute;
+  inset: calc(var(--u) * -14);
+  border-radius: 50%;
+  border: 1px solid rgba(30, 215, 96, 0.15);
+}
+.qq-cloud-login-hero h3 {
+  margin: 0 0 calc(var(--u) * 12);
+  font-size: calc(var(--u) * 50);
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #f7f7f9;
+}
+.qq-cloud-login-hero p {
+  margin: 0 auto;
+  max-width: calc(var(--u) * 780);
+  font-size: calc(var(--u) * 26);
+  line-height: 1.58;
+  color: #8e8e93;
+}
+.qq-cloud-form {
+  margin-top: calc(var(--u) * 34);
+}
+.qq-cloud-field {
+  display: block;
+  margin-top: calc(var(--u) * 26);
+}
+.qq-cloud-field > span {
+  display: block;
+  margin-left: calc(var(--u) * 20);
+  font-size: calc(var(--u) * 25);
+  font-weight: 600;
+  color: #a1a1a8;
+}
+.qq-cloud-field-box {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 16);
+  height: calc(var(--u) * 104);
+  margin-top: calc(var(--u) * 12);
+  padding: 0 calc(var(--u) * 24);
+  border-radius: calc(var(--u) * 30);
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.qq-cloud-field-box:focus-within {
+  border-color: rgba(30, 215, 96, 0.55);
+  box-shadow: 0 0 0 calc(var(--u) * 5) rgba(30, 215, 96, 0.07);
+}
+.qq-cloud-field-box > svg {
+  flex-shrink: 0;
+  width: calc(var(--u) * 36);
+  height: calc(var(--u) * 36);
+  color: #8e8e93;
+}
+.qq-cloud-field-box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #f7f7f9;
+  font-size: calc(var(--u) * 32);
+  font-weight: 500;
+  padding: 0;
+}
+.qq-cloud-field-box input::placeholder {
+  color: #5c5c63;
+  font-weight: 400;
+}
+.qq-cloud-eye {
+  width: calc(var(--u) * 64);
+  height: calc(var(--u) * 64);
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: #8e8e93;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.qq-cloud-eye:active { background: rgba(255, 255, 255, 0.06); }
+.qq-cloud-eye svg { width: calc(var(--u) * 36); height: calc(var(--u) * 36); }
+.qq-cloud-submit-btn {
+  width: 100%;
+  height: calc(var(--u) * 104);
+  margin-top: calc(var(--u) * 30);
+  border-radius: calc(var(--u) * 32);
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 12);
+  background: linear-gradient(135deg, #2bf06c, #12c857);
+  color: #052e16;
+  font-size: calc(var(--u) * 33);
+  font-weight: 800;
+  box-shadow: 0 calc(var(--u) * 16) calc(var(--u) * 44) rgba(30, 215, 96, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.qq-cloud-submit-btn:active { transform: scale(0.985); filter: brightness(0.96); }
+.qq-cloud-submit-btn.busy { opacity: 0.82; }
+.qq-cloud-submit-btn svg { width: calc(var(--u) * 38); height: calc(var(--u) * 38); }
+.qq-cloud-security-card {
+  display: flex;
+  gap: calc(var(--u) * 18);
+  margin-top: calc(var(--u) * 34);
+  padding: calc(var(--u) * 26);
+  border-radius: calc(var(--u) * 30);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.qq-cloud-security-icon {
+  width: calc(var(--u) * 64);
+  height: calc(var(--u) * 64);
+  border-radius: calc(var(--u) * 20);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(30, 215, 96, 0.12);
+  color: #1ed760;
+}
+.qq-cloud-security-icon svg { width: calc(var(--u) * 34); height: calc(var(--u) * 34); }
+.qq-cloud-security-card strong {
+  display: block;
+  font-size: calc(var(--u) * 28);
+  font-weight: 700;
+  color: #f5f5f7;
+}
+.qq-cloud-security-card p {
+  margin: calc(var(--u) * 8) 0 0;
+  font-size: calc(var(--u) * 23);
+  line-height: 1.58;
+  color: #8e8e93;
+}
+.qq-cloud-feature-list {
+  margin-top: calc(var(--u) * 22);
+  padding: calc(var(--u) * 8) calc(var(--u) * 22);
+  border-radius: calc(var(--u) * 30);
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid rgba(255, 255, 255, 0.045);
+}
+.qq-cloud-feature-item {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 18);
+  padding: calc(var(--u) * 20) calc(var(--u) * 4);
+}
+.qq-cloud-feature-item + .qq-cloud-feature-item {
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
+}
+.qq-cloud-feature-item > span {
+  width: calc(var(--u) * 64);
+  height: calc(var(--u) * 64);
+  border-radius: calc(var(--u) * 20);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.055);
+  color: #a1a1a8;
+}
+.qq-cloud-feature-item > span svg { width: calc(var(--u) * 33); height: calc(var(--u) * 33); }
+.qq-cloud-feature-item strong {
+  display: block;
+  font-size: calc(var(--u) * 28);
+  font-weight: 650;
+  color: #ececf0;
+  line-height: 1.25;
+}
+.qq-cloud-feature-item em {
+  display: block;
+  margin-top: calc(var(--u) * 5);
+  font-style: normal;
+  font-size: calc(var(--u) * 23);
+  color: #8e8e93;
+  line-height: 1.35;
+}
+.qq-set-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--u) * 44);
+  padding: 0 calc(var(--u) * 15);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #a1a1a8;
+  font-size: calc(var(--u) * 21);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.qq-set-status-pill.online {
+  background: rgba(30, 215, 96, 0.12);
+  color: #1ed760;
+}
+@media (prefers-reduced-motion: reduce) {
+  .qq-settings-subpage-panel,
+  .qq-cloud-confirm {
+    animation: none !important;
+  }
+  .qq-spin { animation-duration: 2s; }
+}
+
+/* 1.7.19 settings polish: 不透明顶栏避免滚动文字透出；长副标题两行优雅省略 */
+.qq-setpage .qq-sub-header {
+  background: #09090b;
+}
+.qq-setpage .qq-set-row-text span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

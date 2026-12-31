@@ -18,6 +18,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
+import { SwipePager } from '@/components/SwipePager'
 import { isFavoriteTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
@@ -865,10 +866,22 @@ export function MobileArtistPage({ id }: { id: string }) {
             </div>
           </div>
 
-          {tab === 'songs' && renderSongs()}
-          {tab === 'albums' && renderAlbums()}
-          {tab === 'wiki' && renderWiki()}
-          {tab === 'videos' && renderVideos()}
+          <SwipePager
+            autoHeight
+            index={Math.max(0, tabs.findIndex((t) => t.id === tab))}
+            count={tabs.length}
+            onIndexChange={(i) => {
+              const next = tabs[i]
+              if (next && next.id !== tab) changeTab(next.id)
+            }}
+            ignoreSelector="input, textarea, .qqa-albums-track, .qqa-weights"
+            className="qqa-pager"
+          >
+            <div className="qqa-pane" role="tabpanel" aria-label="百科">{renderWiki()}</div>
+            <div className="qqa-pane" role="tabpanel" aria-label="歌曲">{renderSongs()}</div>
+            <div className="qqa-pane" role="tabpanel" aria-label="专辑">{renderAlbums()}</div>
+            <div className="qqa-pane" role="tabpanel" aria-label="视频">{renderVideos()}</div>
+          </SwipePager>
         </div>
       )}
 

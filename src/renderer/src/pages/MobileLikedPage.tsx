@@ -11,6 +11,7 @@ import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
+import { SwipePager } from '@/components/SwipePager'
 import { favoriteKey, isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
@@ -311,7 +312,18 @@ export function MobileLikedPage() {
         </div>
       )}
 
-      {tab === 'songs' && (
+      <SwipePager
+        autoHeight
+        index={Math.max(0, tabs.findIndex((t) => t.key === tab))}
+        count={tabs.length}
+        onIndexChange={(i) => {
+          const next = tabs[i]
+          if (next && next.key !== tab) setTab(next.key)
+        }}
+        ignoreSelector="input, textarea"
+        className="qq-liked-pager"
+      >
+      <div className="qq-liked-pane" role="tabpanel" aria-label="歌曲">
         <>
           <div className="qq-ref-toolbar">
             <button
@@ -418,9 +430,9 @@ export function MobileLikedPage() {
             </div>
           )}
         </>
-      )}
+      </div>
 
-      {tab === 'albums' && (
+      <div className="qq-liked-pane" role="tabpanel" aria-label="专辑">
         <div className="qq-group-list">
           {albums.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏专辑</strong><span>收藏歌曲后会自动按专辑归类</span></div>}
           {albums.map((al) => (
@@ -439,9 +451,9 @@ export function MobileLikedPage() {
             </button>
           ))}
         </div>
-      )}
+      </div>
 
-      {tab === 'artists' && (
+      <div className="qq-liked-pane" role="tabpanel" aria-label="歌手">
         <div className="qq-group-list">
           {artists.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏歌手</strong><span>收藏歌曲后会自动按歌手归类</span></div>}
           {artists.map((ar) => (
@@ -460,9 +472,9 @@ export function MobileLikedPage() {
             </button>
           ))}
         </div>
-      )}
+      </div>
 
-      {tab === 'playlists' && (
+      <div className="qq-liked-pane" role="tabpanel" aria-label="歌单">
         <div className="qq-group-list">
           {playlists.length === 0 && (
             <div className="qq-sub-empty">
@@ -487,15 +499,16 @@ export function MobileLikedPage() {
             </button>
           ))}
         </div>
-      )}
+      </div>
 
-      {tab === 'videos' && (
+      <div className="qq-liked-pane" role="tabpanel" aria-label="视频">
         <div className="qq-sub-empty">
           <QqPlay size={42} />
           <strong>暂无收藏视频</strong>
           <span>收藏的 MV 与视频会出现在这里</span>
         </div>
-      )}
+      </div>
+      </SwipePager>
 
       {currentTrack && <LocatePlayingButton onClick={locatePlaying} />}
       <MobileSortSheet

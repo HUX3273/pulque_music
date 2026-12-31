@@ -1,5 +1,14 @@
 import { useEffect, useRef } from 'react'
 
+/**
+ * 长文本横向跑马灯。
+ *
+ * 关键点：动画由 Web Animations API 在合成线程/GPU 上执行（仅 transform + 固定 keyframes），
+ * 主线程不再每帧写 style / 请求 rAF；同时按需启停：
+ * - 只有真正溢出且可见的元素才有动画与合成层，长列表里不会为每一行常驻 will-change；
+ * - 离屏（IntersectionObserver）/页面隐藏/减少动态效果偏好时自动取消动画释放合成层；
+ * - 尺寸或字体加载变化时做一次 rAF 合并测量，避免 ResizeObserver 回调里反复强制布局。
+ */
 export function MarqueeText({
   text,
   className,
@@ -20,63 +29,133 @@ export function MarqueeText({
     const wrap = wrapRef.current
     const inner = innerRef.current
     if (!wrap || !inner) return
+
+    let disposed = false
     let raf = 0
-    let cancelled = false
-    let lastX: number | null = null
+    let animation: Animation | null = null
+    let visible = true
+    let inView = true
+
+    const stop = () => {
+      if (animation) {
+        animation.cancel()
+        animation = null
+      }
+      wrap.classList.remove('is-scrolling')
+      inner.style.transform = ''
+    }
 
     const start = () => {
-      window.cancelAnimationFrame(raf)
-      raf = 0
-      lastX = null
-      inner.style.transform = 'translateX(0)'
-      if (document.visibilityState === 'hidden') return
-      const overflow = inner.scrollWidth - wrap.clientWidth
+      if (disposed) return
+      stop()
+      if (document.visibilityState === 'hidden' || !visible || !inView) return
+      if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      // 仅在文本真正溢出时测量；transform 动画不影响布局尺寸
+      const wrapWidth = wrap.clientWidth
+      if (wrapWidth <= 0) return
+      const overflow = inner.scrollWidth - wrapWidth
       if (overflow <= 2) return
-      const scrollMs = Math.max(1600, (overflow / speed) * 1000)
-      const cycle = scrollMs * 2 + hold + holdStart
-      const startedAt = performance.now()
-      const tick = (now: number) => {
-        if (cancelled) return
-        if (document.visibilityState === 'hidden') {
-          raf = 0
-          return
-        }
-        const t = (now - startedAt) % cycle
-        let x = 0
-        if (t < scrollMs) x = -overflow * (t / scrollMs)
-        else if (t < scrollMs + hold) x = -overflow
-        else if (t < scrollMs * 2 + hold) x = -overflow * (1 - (t - scrollMs - hold) / scrollMs)
-        else x = 0
-        // 停留段不重复写 transform，减少 60fps 无意义样式失效
-        if (lastX === null || Math.abs(x - lastX) > 0.02) {
-          lastX = x
-          inner.style.transform = `translateX(${x}px)`
-        }
-        raf = window.requestAnimationFrame(tick)
+
+      const pxPerSec = Math.max(8, speed)
+      const scrollMs = Math.max(1600, (overflow / pxPerSec) * 1000)
+      const holdStartMs = Math.max(0, holdStart)
+      const holdMs = Math.max(0, hold)
+      const total = scrollMs * 2 + holdMs + holdStartMs
+      if (total <= 0 || typeof inner.animate !== 'function') return
+
+      const o1 = holdStartMs / total
+      const o2 = (holdStartMs + scrollMs) / total
+      const o3 = (holdStartMs + scrollMs + holdMs) / total
+      const o4 = (holdStartMs + scrollMs * 2 + holdMs) / total
+
+      const rawFrames: Array<{ offset: number; transform: string }> = [
+        { offset: 0, transform: 'translate3d(0px, 0px, 0px)' },
+        { offset: o1, transform: 'translate3d(0px, 0px, 0px)' },
+        { offset: o2, transform: `translate3d(${-overflow}px, 0px, 0px)` },
+        { offset: o3, transform: `translate3d(${-overflow}px, 0px, 0px)` },
+        { offset: o4, transform: 'translate3d(0px, 0px, 0px)' },
+        { offset: 1, transform: 'translate3d(0px, 0px, 0px)' }
+      ]
+      // hold/holdStart 为 0 时可能产生重复 offset，Web Animations 要求严格递增
+      const frames: Keyframe[] = []
+      for (const frame of rawFrames) {
+        const offset = Math.min(1, Math.max(0, frame.offset))
+        const prev = frames[frames.length - 1]
+        if (prev && offset <= Number(prev.offset || 0)) continue
+        frames.push({ transform: frame.transform, offset })
       }
-      raf = window.requestAnimationFrame(tick)
+      if (frames.length < 2) return
+
+      try {
+        wrap.classList.add('is-scrolling')
+        animation = inner.animate(frames, {
+          duration: total,
+          iterations: Infinity,
+          easing: 'linear',
+          fill: 'both'
+        })
+      } catch {
+        stop()
+      }
     }
 
+    // 合并多次尺寸/字体变化通知，只做一次测量
     const schedule = () => {
-      window.requestAnimationFrame(start)
+      if (disposed || raf) return
+      raf = window.requestAnimationFrame(() => {
+        raf = 0
+        start()
+      })
     }
+
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') start()
+      if (document.visibilityState === 'hidden') stop()
+      else schedule()
     }
+
     schedule()
     window.addEventListener('resize', schedule)
     document.addEventListener('visibilitychange', onVisibility)
-    let observer: ResizeObserver | null = null
+
+    let resizeObserver: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(schedule)
-      observer.observe(wrap)
+      resizeObserver = new ResizeObserver(schedule)
+      resizeObserver.observe(wrap)
+      resizeObserver.observe(inner)
     }
+
+    let intersectionObserver: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1]
+          const next = Boolean(entry?.isIntersecting)
+          if (next === inView) return
+          inView = next
+          if (inView) schedule()
+          else stop()
+        },
+        { threshold: 0.01 }
+      )
+      intersectionObserver.observe(wrap)
+    }
+
+    // 字体晚到会改变文本宽度，字体就绪后补测一次
+    const fonts = (document as any).fonts
+    if (fonts?.ready && typeof fonts.ready.then === 'function') {
+      fonts.ready.then(() => {
+        if (!disposed) schedule()
+      })
+    }
+
     return () => {
-      cancelled = true
-      window.cancelAnimationFrame(raf)
+      disposed = true
+      if (raf) window.cancelAnimationFrame(raf)
+      stop()
       window.removeEventListener('resize', schedule)
       document.removeEventListener('visibilitychange', onVisibility)
-      observer?.disconnect()
+      resizeObserver?.disconnect()
+      intersectionObserver?.disconnect()
     }
   }, [text, speed, hold, holdStart])
 

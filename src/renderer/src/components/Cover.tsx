@@ -4,12 +4,14 @@ import type { Track } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
 import { cn, gradientFor } from '@/lib/utils'
 import { useLibraryStore } from '@/store/library'
+import { useCoverPlan } from '@/lib/useCoverPlan'
+import { reportBrokenCoverUrl } from '@/lib/coverCache'
 
 interface CoverProps {
   src?: string | null
   /**
-   * 曲目信息：用于匹配用户手动指定的封面（跨端同步）与加载失败回退。
-   * 默认只使用音源自带图片（src / track.pic），不再自动做多源封面换优。
+   * 曲目信息：用于匹配用户手动指定的封面（跨端同步）与封面离线缓存。
+   * 默认优先本地内嵌/已缓存封面，其次音源自带图片（src / track.pic），不再自动做多源封面换优。
    */
   track?: Track | null
   alt?: string
@@ -25,10 +27,9 @@ interface CoverProps {
 const EMPTY_FAILED: string[] = []
 
 /**
- * 封面组件。
- * 1. 默认永远展示音源自带的音乐图片（手动换源后展示用户选定封面，跨端同步）。
- * 2. 加载失败记录按「曲目 key + 手动封面」绑定，切歌当次绝不使用旧歌 URL。
- * 3. 不再自动异步替换「更优封面」，避免列表/播放页封面被悄悄换掉或闪图。
+ * 封面组件（1.7.19 起接入持久化封面缓存）。
+ * 候选优先级：手动封面 → 本地歌曲内嵌封面 → 本地已缓存封面 → 在线音源封面 → 备用地址；
+ * 某张加载失败自动尝试下一张，并清理损坏的本地缓存索引后回源。
  */
 export function Cover({
   src,
@@ -45,19 +46,16 @@ export function Cover({
   const manualUrl = useLibraryStore((s) =>
     track ? s.coverOverrides?.[songIdentityKey(track)]?.url || '' : ''
   )
+  const plan = useCoverPlan(track, src)
   const trackKey = track ? `${track.source}:${track.id}:${track.name}:${(track.artist || []).join('/')}` : ''
   const stateKey = `${trackKey}|${manualUrl}`
   const [failedState, setFailedState] = useState<{ key: string; urls: string[] }>({ key: stateKey, urls: EMPTY_FAILED })
   const failedUrls = failedState.key === stateKey ? failedState.urls : EMPTY_FAILED
 
-  // 候选顺序：用户手动指定封面 → 音源自带图片（track.pic）→ 调用方传入的 src；某张加载失败自动尝试下一张
-  const candidates = useMemo(() => {
-    const list: string[] = []
-    for (const u of [manualUrl || null, track?.pic, src]) {
-      if (u && !list.includes(u)) list.push(u)
-    }
-    return list.filter((u) => !failedUrls.includes(u))
-  }, [manualUrl, src, track?.pic, failedUrls])
+  const candidates = useMemo(
+    () => plan.items.map((item) => item.url).filter((u) => !failedUrls.includes(u)),
+    [plan.items, failedUrls]
+  )
 
   const showImage = candidates.length > 0
   const current = candidates[0]
@@ -83,13 +81,15 @@ export function Cover({
           decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
-          onError={() =>
+          onError={() => {
+            const matched = plan.items.find((item) => item.url === current)
+            if (matched?.cached) reportBrokenCoverUrl(track, current)
             setFailedState((prev) => {
               const base = prev.key === stateKey ? prev.urls : EMPTY_FAILED
               if (base.includes(current)) return prev
               return { key: stateKey, urls: [...base, current] }
             })
-          }
+          }}
         />
       ) : (
         <div className="cover-fallback">
