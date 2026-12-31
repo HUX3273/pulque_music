@@ -619,6 +619,18 @@ export function MobileArtistPage({ id }: { id: string }) {
   const renderWiki = () => {
     const desc = detail?.briefDesc?.trim() || ''
     const longDesc = desc.length > 180
+    const fmtCount = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万` : String(n))
+    const wikiStats = [
+      { label: '单曲', value: detail?.musicSize ? fmtCount(detail.musicSize) : '' },
+      { label: '专辑', value: detail?.albumSize ? fmtCount(detail.albumSize) : '' },
+      { label: '视频', value: detail?.videoCount ? fmtCount(detail.videoCount) : '' },
+      { label: '歌手榜', value: detail?.rank ? `No.${detail.rank}` : '' }
+    ].filter((s) => s.value)
+    const wikiTags = Array.from(
+      new Set([...(detail?.identities || []), ...(detail?.identifyTag || [])].map((t) => t.trim()).filter(Boolean))
+    )
+    const wikiRoles = (detail?.expertRoles || []).slice(0, 6)
+    const maxRoleCount = Math.max(1, ...wikiRoles.map((r) => r.count))
     return (
       <div className="qqa-tab-panel" key="wiki">
         <div className="qqa-wiki-card">
@@ -635,6 +647,39 @@ export function MobileArtistPage({ id }: { id: string }) {
           ) : (
             <p className="qqa-wiki-empty">暂无歌手简介，去听听 TA 的热门歌曲吧。</p>
           )}
+          {longDesc && (
+            <button type="button" className="qqa-wiki-more" onClick={() => setDescExpanded((v) => !v)}>
+              {descExpanded ? '收起' : '展开全部'}
+              <ChevronDown size={26} className={descExpanded ? 'up' : ''} />
+            </button>
+          )}
+          {wikiStats.length > 0 && (
+            <div className="qqa-wiki-stats">
+              {wikiStats.map((s) => (
+                <div className="qqa-wiki-stat" key={s.label}>
+                  <strong>{s.value}</strong>
+                  <span>{s.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {wikiRoles.length > 0 && (
+            <div className="qqa-wiki-roles">
+              <div className="qqa-wiki-subhead">
+                <h4>擅长领域</h4>
+                <span>ROLES</span>
+              </div>
+              {wikiRoles.map((r) => (
+                <div className="qqa-wiki-role" key={`${r.id ?? r.name}`}>
+                  <span className="qqa-wiki-role-name">{r.name}</span>
+                  <div className="qqa-wiki-role-bar">
+                    <i style={{ width: `${Math.max(10, Math.round((r.count / maxRoleCount) * 100))}%` }} />
+                  </div>
+                  <em>{fmtCount(r.count)}</em>
+                </div>
+              ))}
+            </div>
+          )}
           {detail?.alias?.length ? (
             <div className="qqa-wiki-aliases">
               <span>别名</span>
@@ -643,11 +688,13 @@ export function MobileArtistPage({ id }: { id: string }) {
               ))}
             </div>
           ) : null}
-          {longDesc && (
-            <button type="button" className="qqa-wiki-more" onClick={() => setDescExpanded((v) => !v)}>
-              {descExpanded ? '收起' : '展开全部'}
-              <ChevronDown size={26} className={descExpanded ? 'up' : ''} />
-            </button>
+          {wikiTags.length > 0 && (
+            <div className="qqa-wiki-aliases qqa-wiki-tags">
+              <span>标签</span>
+              {wikiTags.map((t) => (
+                <em key={t}>{t}</em>
+              ))}
+            </div>
           )}
         </div>
       </div>

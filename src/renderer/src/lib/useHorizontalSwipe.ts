@@ -31,7 +31,6 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
     let dx = 0
-    let raf = 0
     let resetTimer = 0
     let commitTimer = 0
     let width = 0
@@ -47,13 +46,7 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       el.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`
       el.style.opacity = String(1 - Math.min(0.18, (Math.abs(x) / Math.max(1, w)) * 0.18))
     }
-    const schedule = () => {
-      if (raf) return
-      raf = window.requestAnimationFrame(() => {
-        raf = 0
-        apply(dx)
-      })
-    }
+
     const reset = () => {
       if (resetTimer) window.clearTimeout(resetTimer)
       el.style.transition = `transform 0.3s ${MOTION_EASE}, opacity 0.24s ease`
@@ -108,14 +101,11 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       dx = blocked ? mx * 0.22 : mx
       samples.push({ x: t.clientX, t: Date.now() })
       if (samples.length > 6) samples.shift()
-      schedule()
+      // 直接在 touchmove 内应用位移，省掉 rAF 排队带来的一帧跟手延迟
+      apply(dx)
     }
 
     const finish = (commit: boolean) => {
-      if (raf) {
-        window.cancelAnimationFrame(raf)
-        raf = 0
-      }
       const st = start
       start = null
       if (!st || locked !== 'h') {
@@ -169,7 +159,6 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
     surface.addEventListener('touchend', onEnd, { passive: true })
     surface.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
-      if (raf) window.cancelAnimationFrame(raf)
       if (resetTimer) window.clearTimeout(resetTimer)
       if (commitTimer) window.clearTimeout(commitTimer)
       surface.removeEventListener('touchstart', onStart)

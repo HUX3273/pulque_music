@@ -1347,16 +1347,20 @@ export class MusicApi {
     let artist: any = null
     let hotSongs: any[] = []
     let albums: any[] = []
+    let head: any = null
     try {
-      const [a, al] = await Promise.allSettled([
+      const [a, al, h] = await Promise.allSettled([
         this.neGet(`/api/artist/${encodeURIComponent(id)}`),
-        this.neGet(`/api/artist/albums/${encodeURIComponent(id)}?limit=12&offset=0`)
+        this.neGet(`/api/artist/albums/${encodeURIComponent(id)}?limit=12&offset=0`),
+        // head/info 提供完整简介、身份标签、擅长领域与榜单排名，旧 artist 接口 briefDesc 常为空
+        this.neGet(`/api/artist/head/info/get?id=${encodeURIComponent(id)}`)
       ])
       if (a.status === 'fulfilled') {
         artist = a.value?.artist || null
         hotSongs = a.value?.hotSongs || []
       }
       if (al.status === 'fulfilled') albums = al.value?.hotAlbums || []
+      if (h.status === 'fulfilled') head = h.value?.data || null
       if (!artist) throw new ApiError('歌手信息加载失败', 404)
     } catch (err) {
       const data = await this.otterPost('/netease/artist', { id })
@@ -1370,6 +1374,7 @@ export class MusicApi {
         albums = []
       }
     }
+    const headArtist = head?.artist || {}
     const albumList: AlbumSummary[] = albums.map((a: any) => ({
       id: String(a.id),
       name: a.name || '未命名专辑',
@@ -1377,21 +1382,49 @@ export class MusicApi {
       publishTime: a.publishTime,
       trackCount: a.size || a.trackCount || 0
     }))
+    const descList = [artist.briefDesc, artist.description, headArtist.briefDesc, headArtist.description]
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .map((s) => s.trim())
+    const briefDesc = descList.sort((x, y) => y.length - x.length)[0] || ''
+    const alias = Array.from(
+      new Set(
+        [...(artist.alias || artist.alia || []), ...(headArtist.alias || []), ...(headArtist.transNames || [])]
+          .map((s: any) => String(s || '').trim())
+          .filter(Boolean)
+      )
+    )
+    const rankVal = headArtist.rank && typeof headArtist.rank === 'object' ? headArtist.rank.rank : headArtist.rank
+    const expertRoles = Array.isArray(head?.secondaryExpertIdentiy)
+      ? head.secondaryExpertIdentiy
+          .map((r: any) => ({
+            id: r?.expertIdentiyId != null ? Number(r.expertIdentiyId) : undefined,
+            name: String(r?.expertIdentiyName || '').trim(),
+            count: Number(r?.expertIdentiyCount || 0)
+          }))
+          .filter((r: { name: string; count: number }) => r.name && r.count > 0)
+      : []
+    const videoCount = Number(head?.videoCount ?? headArtist.videoCount ?? 0)
     return {
       id: String(artist.id || id),
-      name: artist.name || '未知歌手',
-      pic: neImage(artist.picUrl || artist.img1v1Url, 500),
-      alias: artist.alias || artist.alia || [],
-      briefDesc: artist.briefDesc || artist.description || '',
-      musicSize: Number(artist.musicSize || 0),
-      albumSize: Number(artist.albumSize || 0),
+      name: artist.name || headArtist.name || '未知歌手',
+      pic: neImage(artist.picUrl || artist.img1v1Url || headArtist.avatar, 500),
+      alias,
+      briefDesc,
+      musicSize: Number(artist.musicSize || headArtist.musicSize || 0),
+      albumSize: Number(artist.albumSize || headArtist.albumSize || 0),
+      transNames: Array.isArray(headArtist.transNames) ? headArtist.transNames : undefined,
+      identities: Array.isArray(headArtist.identities) ? headArtist.identities : undefined,
+      identifyTag: Array.isArray(headArtist.identifyTag) ? headArtist.identifyTag : undefined,
+      rank: rankVal ? Number(rankVal) : undefined,
+      videoCount: videoCount > 0 ? videoCount : undefined,
+      expertRoles: expertRoles.length ? expertRoles : undefined,
       hotSongs: hotSongs.map((s) => this.mapCloudSong(s)),
       albums: albumList
     }
   }
 
   async getArtist(id: string): Promise<ArtistDetail> {
-    return this.cached(`artist:v2:${id}`, 30 * 60_000, () => this.neArtist(id))
+    return this.cached(`artist:v3:${id}`, 30 * 60_000, () => this.neArtist(id))
   }
 
   private async neAlbum(id: string): Promise<AlbumDetail> {

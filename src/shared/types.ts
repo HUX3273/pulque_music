@@ -185,6 +185,12 @@ export interface AlbumSummary {
   artist?: string;
 }
 
+export interface ArtistExpertRole {
+  id?: number
+  name: string
+  count: number
+}
+
 export interface ArtistDetail {
   id: string;
   name: string;
@@ -193,6 +199,13 @@ export interface ArtistDetail {
   briefDesc: string;
   musicSize: number;
   albumSize: number;
+  /** 网易云歌手页资料（head/info）补充字段，部分老接口/降级源可能没有 */
+  transNames?: string[];
+  identities?: string[];
+  identifyTag?: string[];
+  rank?: number;
+  videoCount?: number;
+  expertRoles?: ArtistExpertRole[];
   hotSongs: Track[];
   albums: AlbumSummary[];
 }

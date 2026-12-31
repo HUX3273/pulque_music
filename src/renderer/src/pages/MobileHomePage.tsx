@@ -71,6 +71,7 @@ export function MobileHomePage() {
   const indexRef = useRef(initialTabIndex)
   const pagerRef = useRef<HTMLDivElement | null>(null)
   const trackRef = useRef<HTMLDivElement | null>(null)
+  const homeSlideTimerRef = useRef<number | null>(null)
   const tabsBarRef = useRef<HTMLDivElement | null>(null)
   const tabElsRef = useRef<(HTMLButtonElement | null)[]>([])
   const [mountedPages, setMountedPages] = useState<number[]>(() => {
@@ -574,6 +575,37 @@ export function MobileHomePage() {
     })
   }
 
+  /** 首页横滑性能：过渡期间只让“起点/终点及其相邻页”可见，其余整页 visibility:hidden（保留滚动状态与布局） */
+  const homeSlideBegin = (from: number, to: number) => {
+    const viewport = pagerRef.current
+    const track = trackRef.current
+    if (!viewport || !track) return
+    if (homeSlideTimerRef.current) {
+      window.clearTimeout(homeSlideTimerRef.current)
+      homeSlideTimerRef.current = null
+    }
+    viewport.classList.add('is-sliding')
+    for (let i = 0; i < track.children.length; i++) {
+      const near = Math.abs(i - from) <= 1 || Math.abs(i - to) <= 1
+      track.children[i].classList.toggle('qq-home-page-away', !near)
+    }
+  }
+
+  const homeSlideEnd = () => {
+    homeSlideTimerRef.current = null
+    const viewport = pagerRef.current
+    const track = trackRef.current
+    if (viewport) viewport.classList.remove('is-sliding')
+    if (track) {
+      for (let i = 0; i < track.children.length; i++) track.children[i].classList.remove('qq-home-page-away')
+    }
+  }
+
+  const homeSlideScheduleEnd = () => {
+    if (homeSlideTimerRef.current) window.clearTimeout(homeSlideTimerRef.current)
+    homeSlideTimerRef.current = window.setTimeout(homeSlideEnd, MOTION_SETTLE_MS + 60)
+  }
+
   const animateTo = (target: number) => {
     const track = trackRef.current
     const width = pagerRef.current?.clientWidth || window.innerWidth || 412
@@ -581,12 +613,14 @@ export function MobileHomePage() {
       track.style.transition = `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}`
       track.style.transform = `translate3d(${-target * width}px, 0, 0)`
     }
+    homeSlideScheduleEnd()
   }
 
   const goTo = (target: number) => {
     const next = Math.max(0, Math.min(HOME_TABS.length - 1, target))
     if (next === indexRef.current) return
     ensureMounted(next)
+    homeSlideBegin(indexRef.current, next)
     indexRef.current = next
     setIndex(next)
     animateTo(next)
@@ -634,14 +668,13 @@ export function MobileHomePage() {
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
     let lastDx = 0
-    let raf = 0
     let pendingDx = 0
+    let dragWidth = 0
 
     const paintDrag = () => {
-      raf = 0
       const track = trackRef.current
       if (!track) return
-      const width = viewport.clientWidth || window.innerWidth || 412
+      const width = dragWidth || viewport.clientWidth || window.innerWidth || 412
       const idx = indexRef.current
       let shift = pendingDx
       const atEdge = (idx === 0 && shift > 0) || (idx === HOME_TABS.length - 1 && shift < 0)
@@ -660,6 +693,7 @@ export function MobileHomePage() {
       locked = null
       lastDx = 0
       pendingDx = 0
+      dragWidth = viewport.clientWidth || window.innerWidth || 412
       ensureMounted(indexRef.current - 1)
       ensureMounted(indexRef.current + 1)
     }
@@ -679,6 +713,7 @@ export function MobileHomePage() {
             track.style.transition = 'none'
             track.style.willChange = 'transform'
           }
+          homeSlideBegin(indexRef.current, indexRef.current)
         } else {
           locked = 'v'
           start = null
@@ -689,16 +724,13 @@ export function MobileHomePage() {
       if (e.cancelable) e.preventDefault()
       lastDx = dx
       pendingDx = dx
-      if (!raf) raf = window.requestAnimationFrame(paintDrag)
+      // 直接在 touchmove 内写 transform（不再绕 rAF），少一帧跟手延迟
+      paintDrag()
     }
 
     const finish = (commit: boolean, endEvent?: TouchEvent) => {
       const st = start
       start = null
-      if (raf) {
-        window.cancelAnimationFrame(raf)
-        raf = 0
-      }
       if (!st) {
         locked = null
         lastDx = 0
@@ -720,6 +752,7 @@ export function MobileHomePage() {
             const idx = indexRef.current
             const target = resolvePagerTarget(idx, HOME_TABS.length, dx, dt, width)
             resetTabStyles()
+            homeSlideBegin(idx, target)
             animateTo(target)
             if (target !== idx) {
               ensureMounted(target)
@@ -743,6 +776,7 @@ export function MobileHomePage() {
       // 复用模块化滑动判定：宽度 18% / 最小 64px 距离阈值，或速度 >0.45px/ms 且 >36px 的甩动
       const target = commit ? resolvePagerTarget(idx, HOME_TABS.length, dx, Math.max(1, dt), width) : idx
       resetTabStyles()
+      homeSlideBegin(idx, target)
       animateTo(target)
       if (target !== idx) {
         ensureMounted(target)
@@ -760,8 +794,11 @@ export function MobileHomePage() {
     viewport.addEventListener('touchend', onEnd, { passive: true })
     viewport.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
-      if (raf) window.cancelAnimationFrame(raf)
       if (resizeTimer) window.clearTimeout(resizeTimer)
+      if (homeSlideTimerRef.current) {
+        window.clearTimeout(homeSlideTimerRef.current)
+        homeSlideTimerRef.current = null
+      }
       ro?.disconnect()
       window.removeEventListener('resize', onResize)
       viewport.removeEventListener('touchstart', onStart)

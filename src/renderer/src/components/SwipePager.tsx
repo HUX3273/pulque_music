@@ -46,6 +46,68 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     return widthRef.current
   }
 
+  /** 结束横滑状态：恢复所有面板可见并去掉“只绘制屏幕可视条带”的裁剪 */
+  const endSlide = () => {
+    const viewport = viewportRef.current
+    const track = trackRef.current
+    if (viewport) {
+      viewport.style.clipPath = ''
+      viewport.classList.remove('is-sliding')
+    }
+    if (track) {
+      for (let i = 0; i < track.children.length; i++) {
+        track.children[i].classList.remove('swipe-pager-away')
+      }
+    }
+  }
+
+  const clearClip = () => {
+    const viewport = viewportRef.current
+    if (viewport) viewport.style.clipPath = ''
+  }
+
+  /**
+   * 横滑性能关键：旧内核 WebView 会对整条 track 的完整高度（歌手页歌曲面板 2000+px、
+   * 收藏页 15000+px）逐帧录制绘制指令。拖动开始时：
+   * 1) 把分页器裁剪到当前屏幕真正可见的纵向条带，屏幕外内容不再参与绘制；
+   * 2) 只保留当前页与左右相邻页可见，其余远端面板 visibility:hidden（保留布局高度）。
+   */
+  const beginSlide = (idx: number) => {
+    const viewport = viewportRef.current
+    const track = trackRef.current
+    if (!viewport || !track) return
+    // 上一次吸附的收尾定时器若还没触发，必须先取消，否则会在新一次拖动中途清掉裁剪/面板隐藏状态
+    if (settleTimerRef.current) {
+      window.clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = null
+    }
+    const rect = viewport.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      const root = (viewport.closest('.mobile-main') || viewport.closest('.mobile-page-wrap')) as Element | null
+      const winH = window.innerHeight || document.documentElement.clientHeight
+      let topInset = 0
+      let bottomInset = 0
+      if (root) {
+        const rr = root.getBoundingClientRect()
+        topInset = Math.max(0, rr.top - rect.top)
+        bottomInset = Math.max(0, rect.bottom - rr.bottom)
+      } else {
+        topInset = Math.max(0, -rect.top)
+        bottomInset = Math.max(0, rect.bottom - winH)
+      }
+      topInset = Math.min(rect.height, topInset)
+      bottomInset = Math.min(rect.height - topInset, bottomInset)
+      viewport.style.clipPath = `inset(${topInset.toFixed(1)}px 0px ${bottomInset.toFixed(1)}px 0px)`
+    }
+    viewport.classList.add('is-sliding')
+    const total = track.children.length
+    for (let i = 0; i < total; i++) {
+      const child = track.children[i] as HTMLElement
+      if (Math.abs(i - idx) > 1) child.classList.add('swipe-pager-away')
+      else child.classList.remove('swipe-pager-away')
+    }
+  }
+
   /**
    * 只移动 track 合成层：平移阶段不再逐页写 transform/opacity。
    * 旧实现每帧遍历所有子页并改写 scale/opacity，搜索页 7 个面板、收藏页数百行列表时
@@ -64,6 +126,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         // 过渡结束后清掉 inline transition，避免后续外部布局/缩放变更被误过渡
         const tr = trackRef.current
         if (tr) tr.style.transition = ''
+        endSlide()
       }, SETTLE_RESET_MS)
     } else {
       track.style.transition = 'none'
@@ -97,7 +160,22 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     const h = Math.max(active.offsetHeight || 0, Math.ceil(active.scrollHeight || 0))
     if (h <= 0) return
     const current = viewport.offsetHeight
-    if (Math.abs(current - h) > 0.5) viewport.style.height = `${h}px`
+    if (Math.abs(current - h) > 0.5) {
+      // 收藏页这类几千行、几万像素高的分页器：切换前后高度都远超屏幕下方可见区域时，
+      // 高度过渡的底边始终在屏幕外，肉眼完全看不到动画，却会每帧修改 30000+px 的容器高度并触发
+      // 重排/滚动高度更新，造成横滑松手后明显卡顿。此时直接一步到位设置高度。
+      const root = viewport.closest('.mobile-main') || viewport.closest('.mobile-page-wrap')
+      const winH = window.innerHeight || document.documentElement.clientHeight
+      const visibleH = root ? Math.max(0, root.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top) : Math.max(0, winH - viewport.getBoundingClientRect().top)
+      if (current > visibleH + 1 && h > visibleH + 1) {
+        viewport.style.transition = 'none'
+        viewport.style.height = `${h}px`
+        void viewport.offsetHeight
+        viewport.style.transition = ''
+      } else {
+        viewport.style.height = `${h}px`
+      }
+    }
   }
 
   const scheduleAutoHeight = () => {
@@ -189,7 +267,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
 
     let start: { x: number; y: number; t: number } | null = null
     let locked: 'h' | 'v' | null = null
-    let raf = 0
     let pendingDx = 0
     let suppressClick = false
     let clickResetTimer = 0
@@ -233,6 +310,9 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       if (allow && (far || fast) && finalDx !== 0) {
         target = clamp(idx + (finalDx < 0 ? 1 : -1), 0, Math.max(0, total - 1))
       }
+      // autoHeight 分页器在提交后开始高度过渡（如 2379px→262px），裁剪值按旧高度计算会瞬间把内容裁空；
+      // 固定高度分页器则可以一直保留裁剪到吸附动画结束。
+      if (liveRef.current.autoHeight) clearClip()
       paint(target, 0, true)
       liveRef.current.onProgress?.(target)
       finishDrag(target, target !== idx)
@@ -241,10 +321,12 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     const isHorizontallyScrollable = (node: Element, root: Element) => {
       let cur: Element | null = node
       let depth = 0
-      while (cur && cur !== root && cur !== viewport && depth < 16) {
-        const cs = window.getComputedStyle(cur)
-        const ox = cs.overflowX
-        if ((ox === 'auto' || ox === 'scroll') && cur.scrollWidth > cur.clientWidth + 4) return true
+      while (cur && cur !== root && cur !== viewport && depth < 12) {
+        // 先做一次廉价的溢出判断，绝大多数祖先不会溢出，省去逐个 getComputedStyle 的样式查询开销
+        if (cur.scrollWidth > cur.clientWidth + 4) {
+          const ox = window.getComputedStyle(cur).overflowX
+          if (ox === 'auto' || ox === 'scroll') return true
+        }
         cur = cur.parentElement
         depth++
       }
@@ -293,14 +375,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       suppressClick = false
     }
 
-    const applyDrag = () => {
-      raf = 0
-      paintDrag(pendingDx)
-      const width = widthRef.current || 1
-      const pos = clamp(indexRef.current - pendingDx / Math.max(1, width), 0, Math.max(0, liveRef.current.count - 1))
-      if (liveRef.current.onProgress) liveRef.current.onProgress(pos)
-    }
-
     const onMove = (e: TouchEvent) => {
       if (!start) return
       const t = e.touches[0]
@@ -317,6 +391,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         if (locked === 'h') {
           draggingRef.current = true
           viewport.classList.add('is-dragging')
+          beginSlide(indexRef.current)
           if (trackRef.current) trackRef.current.style.transition = 'none'
         }
       }
@@ -335,17 +410,19 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       while (samples.length > 2 && now - samples[0].t > 120) samples.shift()
       recentDx = pendingDx - samples[0].dx
       recentAt = samples[0].t
-      if (!raf) raf = window.requestAnimationFrame(applyDrag)
+      // 直接在 touchmove 内写 transform，不再绕一层 requestAnimationFrame：
+      // 触摸事件本身已按帧对齐，省掉这一层可以消除约一帧的跟手延迟。
+      paintDrag(pendingDx)
+      if (liveRef.current.onProgress) {
+        const pos = clamp(idx - pendingDx / Math.max(1, width), 0, Math.max(0, liveRef.current.count - 1))
+        liveRef.current.onProgress(pos)
+      }
     }
 
     const onEnd = (e: TouchEvent) => {
       if (!start) return
       const st = start
       start = null
-      if (raf) {
-        window.cancelAnimationFrame(raf)
-        raf = 0
-      }
       const dt = Math.max(1, Date.now() - st.t)
       if (locked === 'h') {
         const delta = pendingDx
@@ -377,6 +454,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         if (draggingRef.current) {
           draggingRef.current = false
           viewport.classList.remove('is-dragging')
+          if (liveRef.current.autoHeight) clearClip()
           paint(indexRef.current, 0, true)
           liveRef.current.onProgress?.(indexRef.current)
         }
@@ -385,12 +463,9 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       start = null
       locked = null
       pendingDx = 0
-      if (raf) {
-        window.cancelAnimationFrame(raf)
-        raf = 0
-      }
       draggingRef.current = false
       viewport.classList.remove('is-dragging')
+      if (liveRef.current.autoHeight) clearClip()
       paint(indexRef.current, 0, true)
       liveRef.current.onProgress?.(indexRef.current)
       if (liveRef.current.autoHeight) syncAutoHeight(indexRef.current)
@@ -403,7 +478,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     document.addEventListener('touchcancel', onCancel, { passive: true, capture: true })
     document.addEventListener('click', onClickCapture, true)
     return () => {
-      if (raf) window.cancelAnimationFrame(raf)
       if (resizeTimer) window.clearTimeout(resizeTimer)
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
       if (clickResetTimer) window.clearTimeout(clickResetTimer)

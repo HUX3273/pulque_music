@@ -14330,7 +14330,7 @@
   overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
 }
-.qqa-content { animation: qqa-page-in .42s cubic-bezier(.22, .8, .26, 1) both; }
+.qqa-content { animation: qqa-page-in .42s cubic-bezier(.22, .8, .26, 1) backwards; }
 .qqa-hero {
   position: relative;
   height: calc(var(--u) * 1060);
@@ -14415,7 +14415,7 @@
   z-index: 6;
   padding: 0 calc(var(--u) * 40);
   text-align: center;
-  animation: qqa-rise .62s cubic-bezier(.22, .8, .26, 1) both;
+  animation: qqa-rise .62s cubic-bezier(.22, .8, .26, 1) backwards;
 }
 .qqa-name {
   margin: 0;
@@ -14595,7 +14595,7 @@
   transition: transform .3s cubic-bezier(.22, .8, .26, 1), width .3s cubic-bezier(.22, .8, .26, 1), opacity .2s ease;
 }
 .qqa-tab-ink.ready { opacity: 1; }
-.qqa-tab-panel { padding-top: calc(var(--u) * 6); animation: qqa-panel-in .34s cubic-bezier(.22, .8, .26, 1) both; }
+.qqa-tab-panel { padding-top: calc(var(--u) * 6); animation: qqa-panel-in .34s cubic-bezier(.22, .8, .26, 1) backwards; }
 .qqa-tools { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 12); padding: calc(var(--u) * 20) calc(var(--u) * 28) calc(var(--u) * 18) calc(var(--u) * 34); }
 .qqa-heard { display: flex; align-items: center; gap: calc(var(--u) * 10); padding: calc(var(--u) * 8) calc(var(--u) * 6) calc(var(--u) * 8) 0; border: 0; background: none; color: rgba(255, 255, 255, .86); font-size: calc(var(--u) * 33); }
 .qqa-heard:active { opacity: .65; }
@@ -14653,7 +14653,7 @@
   gap: calc(var(--u) * 14);
   padding: calc(var(--u) * 22) calc(var(--u) * 28) calc(var(--u) * 22) calc(var(--u) * 34);
   cursor: pointer;
-  animation: qqa-stagger .42s cubic-bezier(.22, .8, .26, 1) both;
+  animation: qqa-stagger .42s cubic-bezier(.22, .8, .26, 1) backwards;
   animation-delay: calc(var(--i, 0) * 26ms);
   transition: background .18s ease;
   outline: none;
@@ -14688,7 +14688,7 @@
 .qqa-song-row.compact .qqa-song-sub { display: none; }
 .qqa-album-panel { padding: calc(var(--u) * 20) calc(var(--u) * 30) calc(var(--u) * 10); }
 .qqa-album-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--u) * 32) calc(var(--u) * 26); }
-.qqa-album-card { display: flex; flex-direction: column; align-items: stretch; padding: 0; border: 0; background: none; color: #fff; text-align: left; animation: qqa-stagger .42s cubic-bezier(.22, .8, .26, 1) both; animation-delay: calc(var(--i, 0) * 32ms); }
+.qqa-album-card { display: flex; flex-direction: column; align-items: stretch; padding: 0; border: 0; background: none; color: #fff; text-align: left; animation: qqa-stagger .42s cubic-bezier(.22, .8, .26, 1) backwards; animation-delay: calc(var(--i, 0) * 32ms); }
 .qqa-album-cover { position: relative; aspect-ratio: 1; border-radius: calc(var(--u) * 18); overflow: hidden; background: #17171b; transition: transform .18s ease; }
 .qqa-album-card:active .qqa-album-cover { transform: scale(.97); }
 .qqa-album-cover-inner { width: 100% !important; height: 100% !important; border-radius: 0 !important; }
@@ -17843,3 +17843,67 @@
   .swipe-pager.swipe-pager-auto { animation: none !important; transition: none !important; }
 }
 
+/* ==========================================================================
+ * 1.7.20 全站横滑性能：拖动/吸附时只绘制当前页与相邻页，其余面板隐藏但不改布局高度
+ * ========================================================================== */
+.swipe-pager .swipe-pager-away {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+/* 歌手页长列表每行做布局/绘制隔离，配合入场动画 backwards（结束后不再保留合成层） */
+.qqa-song-row,
+.qqa-album-card {
+  contain: layout paint style;
+}
+
+/* 1.7.20 歌手百科补充：数据概览 / 擅长领域 / 标签 */
+.qqa-wiki-stats {
+  display: flex;
+  align-items: stretch;
+  gap: calc(var(--u) * 8);
+  margin-top: calc(var(--u) * 26);
+  padding-top: calc(var(--u) * 24);
+  border-top: calc(var(--u) * 1) solid rgba(255, 255, 255, .07);
+}
+.qqa-wiki-stat {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 8);
+}
+.qqa-wiki-stat strong {
+  font-size: calc(var(--u) * 44);
+  font-weight: 800;
+  line-height: 1.1;
+  color: #fff;
+  letter-spacing: calc(var(--u) * -.5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.qqa-wiki-stat span { font-size: calc(var(--u) * 27); color: rgba(255, 255, 255, .42); line-height: 1.2; }
+.qqa-wiki-roles {
+  margin-top: calc(var(--u) * 26);
+  padding-top: calc(var(--u) * 24);
+  border-top: calc(var(--u) * 1) solid rgba(255, 255, 255, .07);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 16);
+}
+.qqa-wiki-subhead { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: calc(var(--u) * 2); }
+.qqa-wiki-subhead h4 { margin: 0; font-size: calc(var(--u) * 32); font-weight: 700; color: #fff; }
+.qqa-wiki-subhead span { font-size: calc(var(--u) * 22); letter-spacing: calc(var(--u) * 2); color: rgba(255, 255, 255, .28); }
+.qqa-wiki-role { display: flex; align-items: center; gap: calc(var(--u) * 16); }
+.qqa-wiki-role-name { flex: 0 0 auto; width: calc(var(--u) * 82); font-size: calc(var(--u) * 30); color: rgba(255, 255, 255, .72); white-space: nowrap; }
+.qqa-wiki-role-bar { flex: 1 1 auto; height: calc(var(--u) * 10); border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.qqa-wiki-role-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #ff6b81, #ff9a6b); }
+.qqa-wiki-role em { flex: 0 0 auto; min-width: calc(var(--u) * 62); text-align: right; font-style: normal; font-size: calc(var(--u) * 30); font-weight: 600; color: rgba(255, 255, 255, .78); font-variant-numeric: tabular-nums; }
+.qqa-wiki-tags { margin-top: calc(var(--u) * 14); }
+
+/* 1.7.20 首页横滑：拖动/吸附期间隐藏远端整页，减少大面板合成与绘制 */
+.qq-home-pager .qq-home-page-away {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.mobile-shell .qq-home > .qq-home-pager { contain: layout paint style; isolation: isolate; }
+.qq-home-track { backface-visibility: hidden; }
