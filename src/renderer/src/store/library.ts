@@ -39,6 +39,7 @@ interface LibraryState extends LibraryData {
   addLocalFiles: (files: string[]) => void
   removeLocalTrack: (trackId: string, removeFromCollections?: boolean) => void
   replaceAll: (data: Partial<LibraryData>) => void
+  dedupeLibraryData: () => { removedLocalTracks: number; removedFavorites: number; mergedHistory: number; removedPlaylistTracks: number; removedFolders: number }
   touchSettings: () => void
   applySyncData: (data: {
     favorites: Track[]
@@ -529,6 +530,91 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       syncMeta: removedFavorites.length ? { ...meta, favoriteMeta } : meta
     })
     schedulePersist()
+  },
+  dedupeLibraryData: () => {
+    const s = get()
+    // 1) 本地歌曲：同一文件路径 / 同一本地同步 ID 只保留一条
+    const seenLocal = new Set<string>()
+    const localTracks: Track[] = []
+    for (const t of s.localTracks || []) {
+      if (!t) continue
+      const normPath = String(t.filePath || '').trim()
+      const key = normPath ? `path:${normPath}` : `id:${localSyncId(t)}`
+      if (seenLocal.has(key)) continue
+      seenLocal.add(key)
+      localTracks.push(t)
+    }
+    const removedLocalTracks = (s.localTracks?.length || 0) - localTracks.length
+
+    // 2) 我喜欢：按歌曲身份去重，保留原顺序
+    const seenFav = new Set<string>()
+    const favorites: Track[] = []
+    for (const t of s.favorites || []) {
+      if (!t) continue
+      const key = songIdentityKey(t)
+      if (seenFav.has(key)) continue
+      seenFav.add(key)
+      favorites.push(t)
+    }
+    const removedFavorites = (s.favorites?.length || 0) - favorites.length
+
+    // 3) 播放历史：同一首歌合并为一条，保留最新播放时间并累加播放次数
+    const historyMap = new Map<string, HistoryEntry>()
+    let mergedHistory = 0
+    for (const entry of s.history || []) {
+      if (!entry?.track) continue
+      const key = songIdentityKey(entry.track)
+      const prev = historyMap.get(key)
+      if (!prev) {
+        historyMap.set(key, { ...entry, playCount: Math.max(1, entry.playCount || 1) })
+      } else {
+        mergedHistory += 1
+        const newer = (entry.playedAt || 0) >= (prev.playedAt || 0) ? entry : prev
+        historyMap.set(key, {
+          ...newer,
+          id: newer.id || prev.id,
+          track: newer.track,
+          playedAt: Math.max(prev.playedAt || 0, entry.playedAt || 0),
+          playCount: Math.max(1, prev.playCount || 1) + Math.max(1, entry.playCount || 1)
+        })
+      }
+    }
+    const history = Array.from(historyMap.values()).sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
+
+    // 4) 歌单内完全重复曲目清理（保留首次出现顺序）
+    let removedPlaylistTracks = 0
+    const playlists = (s.playlists || []).map((pl) => {
+      const seen = new Set<string>()
+      const tracks: Track[] = []
+      for (const t of pl.tracks || []) {
+        if (!t) continue
+        const key = songIdentityKey(t)
+        if (seen.has(key)) {
+          removedPlaylistTracks += 1
+          continue
+        }
+        seen.add(key)
+        tracks.push(t)
+      }
+      return tracks.length === (pl.tracks?.length || 0) ? pl : { ...pl, tracks }
+    })
+
+    // 5) 本地文件夹 / 已导入文件去重；搜索历史去重
+    const localFolders = Array.from(new Set((s.localFolders || []).filter(Boolean)))
+    const removedFolders = (s.localFolders?.length || 0) - localFolders.length
+    const localFiles = Array.from(new Set((s.localFiles || []).filter(Boolean)))
+    const searchHistory = Array.from(new Set((s.searchHistory || []).filter(Boolean)))
+
+    const changed =
+      removedLocalTracks + removedFavorites + mergedHistory + removedPlaylistTracks + removedFolders > 0 ||
+      localFiles.length !== (s.localFiles?.length || 0) ||
+      searchHistory.length !== (s.searchHistory?.length || 0) ||
+      playlists.some((pl, i) => pl !== s.playlists[i])
+    if (changed) {
+      set({ localTracks, favorites, history, playlists, localFolders, localFiles, searchHistory })
+      persistNow()
+    }
+    return { removedLocalTracks, removedFavorites, mergedHistory, removedPlaylistTracks, removedFolders }
   },
   replaceAll: (data) => {
     const localTracks = repairSwappedLocalTrackOrientations(

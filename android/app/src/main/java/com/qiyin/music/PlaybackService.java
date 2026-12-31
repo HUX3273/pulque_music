@@ -71,6 +71,40 @@ public class PlaybackService extends Service {
     }
 
     /**
+     * 用户退出应用（返回键退出或从最近任务划掉）时立即结束播放会话：
+     * 清空播放标记与待发指令、移除通知/唤醒锁并停止前台服务，避免退出后继续播到下一首。
+     */
+    public static void stopImmediately(Context context) {
+        playing = false;
+        synchronized (PENDING_ACTIONS) {
+            PENDING_ACTIONS.clear();
+        }
+        PlaybackService svc = instance;
+        if (svc != null) {
+            try {
+                svc.isPlaying = false;
+                svc.foregroundActive = false;
+                svc.coverGeneration++;
+                svc.coverBitmap = null;
+                svc.coverUrl = "";
+                svc.loadingCoverUrl = "";
+                svc.failedCoverUrl = "";
+                svc.setSustainedPlayback(false);
+                svc.mainHandler.removeCallbacks(svc.actionRetryRunnable);
+                if (svc.mediaSession != null) svc.mediaSession.setActive(false);
+                svc.stopForeground(true);
+            } catch (Exception ignored) {
+            }
+        }
+        if (context != null) {
+            try {
+                context.stopService(new Intent(context, PlaybackService.class));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
      * 通知栏 / 锁屏 / 耳机按键触发的播放指令。
      * 以前只通过一次性广播发给 WebView 插件，页面在后台被冻结、插件重建或广播丢失时
      * 指令会静默消失，表现为“暂停/上一首/下一首全部失效”。现在指令进入带序号的持久队列，
@@ -878,7 +912,23 @@ public class PlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : null;
+        if (intent == null) {
+            // 系统异常重启服务（START_STICKY）且没有真实用户指令：不要用旧的播放状态拉起通知或播放
+            playing = false;
+            isPlaying = false;
+            foregroundActive = false;
+            setSustainedPlayback(false);
+            synchronized (PENDING_ACTIONS) {
+                PENDING_ACTIONS.clear();
+            }
+            try {
+                stopForeground(true);
+            } catch (Exception ignored) {
+            }
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
             playing = false;
             isPlaying = false;
@@ -984,20 +1034,27 @@ public class PlaybackService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        if (!isPlaying) {
-            stopSelf();
-        }
+        // 无论退出时是否在播放，从最近任务划掉应用都视为结束播放会话，立即收掉通知并停止服务
+        stopImmediately(this);
         super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
         playing = false;
+        isPlaying = false;
         foregroundActive = false;
         coverGeneration++;
         coverBitmap = null;
         mainHandler.removeCallbacks(actionRetryRunnable);
         setSustainedPlayback(false);
+        synchronized (PENDING_ACTIONS) {
+            PENDING_ACTIONS.clear();
+        }
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {
+        }
         if (lyricOverlay != null) {
             lyricOverlay.destroy();
             lyricOverlay = null;

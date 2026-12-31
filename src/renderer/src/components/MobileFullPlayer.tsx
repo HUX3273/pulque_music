@@ -2,7 +2,32 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
 import { describeCoverResolution, songIdentityKey } from '@shared/cover'
-import { Check, FolderPlus, Gauge, Headphones, Image as ImageIcon, Languages, Loader2, MicVocal, RefreshCw, Trash2 } from 'lucide-react'
+import {
+  BellRing,
+  Cast,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Disc3,
+  FolderPlus,
+  Gauge,
+  Headphones,
+  Image as ImageIcon,
+  Languages,
+  ListPlus,
+  Loader2,
+  Mic2,
+  MicVocal,
+  MonitorPlay,
+  RefreshCw,
+  Settings2,
+  Share2,
+  ShoppingBag,
+  Sparkles,
+  Timer,
+  Trash2,
+  Volume2
+} from 'lucide-react'
 import { MODE_LABELS, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
@@ -18,10 +43,13 @@ import { takeCoverTransitionFrom } from '@/lib/coverTransition'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { cn, formatCount, formatTime, sourceLabel } from '@/lib/utils'
 import { useTrackCommentCount } from '@/lib/commentCount'
-import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@/lib/motion'
+import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection, type FullPlayerPage } from '@/lib/motion'
 import { useCoverTint } from '@/lib/coverTint'
 import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
+import { AUDIO_EFFECT_PRESETS, applyAudioEffect, getAudioEffectPreset } from '@/lib/audioEffects'
+import { saveImageToDevice } from '@/lib/saveImage'
 import { Cover } from './Cover'
+import { MobileSongDetailPage, useSongDetailPrefetch } from './MobileSongDetailPage'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
 import { CommentActionButton, FavoriteActionButton, trackFavoriteCount } from './mobile'
@@ -139,7 +167,6 @@ function MobileProgressBar() {
         style={style}
         aria-label="播放进度"
       />
-      <i className="mobile-progress-marker" aria-hidden="true" />
       <div className="mobile-full-times">
         <span>{formatTime(currentTime / 1000)}</span>
         <span>{formatTime(duration / 1000)}</span>
@@ -252,6 +279,8 @@ export function MobileFullPlayer() {
   const sleepTimerAfterTrack = usePlayerStore((s) => s.sleepTimerAfterTrack)
   const desktopLyricVisible = usePlayerStore((s) => s.desktopLyricVisible)
   const setDesktopLyricVisible = usePlayerStore((s) => s.setDesktopLyricVisible)
+  const volume = usePlayerStore((s) => s.volume)
+  const setVolume = usePlayerStore((s) => s.setVolume)
   const closeFullPlayer = usePlayerStore((s) => s.closeFullPlayer)
   const fullPlayerClosing = usePlayerStore((s) => s.fullPlayerClosing)
   const sheet = usePlayerStore((s) => s.fullPlayerSheet)
@@ -266,6 +295,8 @@ export function MobileFullPlayer() {
 
   const favorites = useLibraryStore((s) => s.favorites)
   const showLyricTranslation = useSettingsStore((s) => s.settings.desktopLyricShowTranslation !== false)
+  const audioEffectId = useSettingsStore((s) => s.settings.audioEffect || 'off')
+  const updateSettings = useSettingsStore((s) => s.update)
   const lyricsFontSize = useSettingsStore((s) => s.settings.lyricsFontSize || 21)
   const lyricsAutoScroll = useSettingsStore((s) => s.settings.lyricsAutoScroll !== false)
   const localTracks = useLibraryStore((s) => s.localTracks)
@@ -277,7 +308,8 @@ export function MobileFullPlayer() {
   const navigate = useAppStore((s) => s.navigate)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
 
-  const [view, setView] = useState<'cover' | 'lyrics'>('cover')
+  const [view, setView] = useState<FullPlayerPage>('cover')
+  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume'>('main')
   const [artistNavigating, setArtistNavigating] = useState(false)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -319,9 +351,10 @@ export function MobileFullPlayer() {
   }
   const playerRef = useRef<HTMLDivElement | null>(null)
   const pagerRef = useRef<HTMLDivElement | null>(null)
+  const detailPageRef = useRef<HTMLDivElement | null>(null)
   const coverPageRef = useRef<HTMLDivElement | null>(null)
   const lyricsPageRef = useRef<HTMLDivElement | null>(null)
-  const viewRef = useRef<'cover' | 'lyrics'>(view)
+  const viewRef = useRef<FullPlayerPage>(view)
   viewRef.current = view
   const coverPressTimer = useRef<number | null>(null)
   const coverPressStart = useRef<{ x: number; y: number } | null>(null)
@@ -444,6 +477,10 @@ export function MobileFullPlayer() {
     const applyDrag = (x: number) => {
       const visual = getFullPageDragVisual(viewRef.current, x, window.innerWidth || 400)
       if (pagerRef.current) pagerRef.current.style.transform = visual.pager
+      if (detailPageRef.current) {
+        detailPageRef.current.style.opacity = String(visual.detail.opacity)
+        detailPageRef.current.style.transform = String(visual.detail.transform)
+      }
       if (coverPageRef.current) {
         coverPageRef.current.style.opacity = String(visual.cover.opacity)
         coverPageRef.current.style.transform = String(visual.cover.transform)
@@ -519,14 +556,20 @@ export function MobileFullPlayer() {
         fastVelocity: 0.45,
         fastMinDistance: 36
       })
-      if (viewRef.current === 'cover') {
-        if (direction === 1) {
-          setView('lyrics')
-          return
-        }
-        if (st.x <= 48 && dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.4) closeFullPlayer()
+      const currentView = viewRef.current
+      // 封面页左边缘右滑：收起全屏播放器（保留原有快捷返回手势）
+      if (currentView === 'cover' && st.x <= 48 && dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && direction !== 1) {
+        closeFullPlayer()
+        return
+      }
+      if (direction === 1) {
+        // 手指向左：下一页（detail → cover → lyrics）
+        if (currentView === 'detail') setView('cover')
+        else if (currentView === 'cover') setView('lyrics')
       } else if (direction === -1) {
-        setView('cover')
+        // 手指向右：上一页（lyrics → cover → detail）
+        if (currentView === 'lyrics') setView('cover')
+        else if (currentView === 'cover') setView('detail')
       }
     }
     const onCancel = () => {
@@ -589,14 +632,25 @@ export function MobileFullPlayer() {
     surfaceRef: moreLayerRef,
     ignoreSelector: 'input, textarea, select, .range-slider',
     onNext: () => {
+      if (moreSub !== 'main') {
+        setMoreSub('main')
+        return
+      }
       setMoreClosing(false)
       setMoreOpen(false)
     },
     onPrev: () => {
+      if (moreSub !== 'main') {
+        setMoreSub('main')
+        return
+      }
       setMoreClosing(false)
       setMoreOpen(false)
     }
   })
+
+  // 详情页数据预取：封面/详情页停留期间延迟加载，向左滑入时立即出内容
+  useSongDetailPrefetch(currentTrack, open)
 
   if (!open) return null
 
@@ -619,7 +673,67 @@ export function MobileFullPlayer() {
     e?.preventDefault()
     setSheet(null)
     setMoreClosing(false)
+    setMoreSub('main')
     setMoreOpen(true)
+  }
+
+  const audioEffectPreset = getAudioEffectPreset(audioEffectId)
+  const chooseAudioEffect = async (id: string) => {
+    const preset = getAudioEffectPreset(id)
+    updateSettings({ audioEffect: id })
+    try {
+      const res = await applyAudioEffect(id)
+      if (!res.ok) {
+        toast.error('音效切换失败', res.message || '当前设备不支持系统音效')
+      } else {
+        toast.success(`音质音效已切换：${preset.name}`, preset.desc, 1700)
+      }
+    } catch (err) {
+      toast.error('音效切换失败', safeError(err))
+    }
+  }
+
+  const toggleLandscape = async () => {
+    try {
+      const orientation: any = (screen as any).orientation
+      const isLandscape = Boolean(orientation?.type?.startsWith?.('landscape'))
+      if (orientation?.lock) {
+        await orientation.lock(isLandscape ? 'portrait' : 'landscape')
+        toast.info(isLandscape ? '已退出横屏模式' : '已进入横屏模式', undefined, 1400)
+        return
+      }
+      if (typeof document.documentElement.requestFullscreen === 'function') {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen()
+          try {
+            await orientation?.lock?.('landscape')
+          } catch {
+            // 某些 WebView 不支持锁定方向，交给系统自动旋转
+          }
+          toast.info('已进入全屏横屏模式', '如未旋转请开启系统自动旋转', 1600)
+        } else if (document.fullscreenElement) {
+          await document.exitFullscreen()
+          toast.info('已退出横屏模式', undefined, 1200)
+        }
+        return
+      }
+      toast.info('横屏模式', '当前设备不支持自动旋转锁定，可开启系统自动旋转')
+    } catch {
+      toast.info('横屏模式', '请在系统快捷开关中开启自动旋转')
+    }
+  }
+
+  const cyclePlayerStyle = () => {
+    const order: FullPlayerPage[] = ['cover', 'lyrics', 'detail']
+    const next = order[(order.indexOf(view) + 1) % order.length]
+    setView(next)
+    toast.info(`播放器样式：${next === 'cover' ? '封面' : next === 'lyrics' ? '歌词' : '歌曲详情'}`, undefined, 1200)
+  }
+
+  const closeMoreNow = () => {
+    setMoreOpen(false)
+    setMoreClosing(false)
+    setMoreSub('main')
   }
 
   const toggleFav = () => {
@@ -764,34 +878,9 @@ export function MobileFullPlayer() {
     const fileName = `${currentTrack.name} - ${currentTrack.artist[0] || '未知歌手'}`
       .replace(/[\\/:*?"<>|]/g, '_')
       .slice(0, 60)
-    const nativeSave = (window.pulque.app as any)?.saveImage
     try {
-      if (typeof nativeSave === 'function') {
-        const payload: any = { fileName }
-        if (pic.startsWith('data:')) {
-          payload.base64 = pic
-          payload.mime = pic.slice(5, pic.indexOf(';')) || 'image/jpeg'
-        } else if (pic.includes('/_capacitor_file_/')) {
-          const raw = decodeURIComponent((pic.split('/_capacitor_file_/')[1] || '').split('?')[0])
-          payload.filePath = raw.startsWith('/') ? raw : `/${raw}`
-        } else if (pic.startsWith('file://')) {
-          payload.filePath = decodeURIComponent(pic.replace('file://', ''))
-        } else {
-          payload.url = pic
-        }
-        const res = await nativeSave(payload)
-        toast.success('封面已保存到相册', res?.path || 'Pictures/PQ音乐')
-        return
-      }
-      const link = document.createElement('a')
-      link.href = pic
-      link.download = `${fileName}.jpg`
-      link.target = '_blank'
-      link.rel = 'noopener'
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      toast.success('已开始保存封面', fileName)
+      const path = await saveImageToDevice(pic, fileName)
+      toast.success('封面已保存到相册', path || 'Pictures/PQ音乐')
     } catch (err) {
       toast.error('保存封面失败', safeError(err))
     }
@@ -984,6 +1073,7 @@ export function MobileFullPlayer() {
     '--player-fg-rgb': bgTint.fgRgb,
     '--player-bg-deep': bgTint.deep
   } as CSSProperties
+  const detailPageStyle: CSSProperties = visual.detail
   const coverPageStyle: CSSProperties = visual.cover
   const lyricsPageStyle: CSSProperties = visual.lyrics
 
@@ -1004,13 +1094,19 @@ export function MobileFullPlayer() {
   const rawGenre = currentTrack?.mfRaw && typeof currentTrack.mfRaw === 'object'
     ? currentTrack.mfRaw.genre || currentTrack.mfRaw.tag || (Array.isArray(currentTrack.mfRaw.tags) ? currentTrack.mfRaw.tags[0] : '')
     : ''
-  const genreTag = typeof rawGenre === 'string' && rawGenre ? rawGenre.replace(/^#/, '') : 'Pop'
+  const genreTag = typeof rawGenre === 'string' && rawGenre ? rawGenre.replace(/^#/, '').trim().slice(0, 12) : ''
   const coverBadgeCount = Math.max(1, listenCount || 1)
 
   return createPortal(
     <div
       ref={playerRef}
-      className={cn('mobile-full-player', fullPlayerClosing && 'closing', view === 'lyrics' && 'lyrics-active')}
+      className={cn(
+        'mobile-full-player',
+        fullPlayerClosing && 'closing',
+        `view-${view}`,
+        view === 'lyrics' && 'lyrics-active',
+        view === 'detail' && 'detail-active'
+      )}
       onClickCapture={(e) => {
         if (!suppressClickRef.current) return
         e.preventDefault()
@@ -1019,6 +1115,16 @@ export function MobileFullPlayer() {
       }}
     >
       <div className="mobile-full-bg" style={bgTintStyle}>
+        {resolvedCoverUrl && (
+          <>
+            <div className="mobile-full-bg-cover" aria-hidden="true">
+              <img src={resolvedCoverUrl} alt="" draggable={false} />
+            </div>
+            <div className="mobile-full-bg-blur" aria-hidden="true">
+              <img src={resolvedCoverUrl} alt="" draggable={false} />
+            </div>
+          </>
+        )}
         <div className="mobile-full-bg-aurora" aria-hidden="true">
           <span className="mobile-full-aura mobile-full-aura-a" />
           <span className="mobile-full-aura mobile-full-aura-b" />
@@ -1026,6 +1132,7 @@ export function MobileFullPlayer() {
           <span className="mobile-full-bg-sheen" />
           <span className="mobile-full-bg-glow" />
         </div>
+        <span className="mobile-full-bg-vignette" aria-hidden="true" />
       </div>
       <div className="mobile-full-shade" />
 
@@ -1033,11 +1140,19 @@ export function MobileFullPlayer() {
         <button type="button" className="mobile-full-top-btn mobile-full-top-back" onClick={() => closeFullPlayer()} aria-label="收起">
           <QqChevronDown size={32} />
         </button>
-        <button type="button" className="mobile-full-dots" onClick={() => setView((v) => (v === 'cover' ? 'lyrics' : 'cover'))} aria-label="切换封面/歌词">
-          <span className="mobile-full-dot-ghost" aria-hidden="true" />
-          <span className={cn(view === 'cover' && 'active')} />
-          <span className={cn(view === 'lyrics' && 'active')} />
-        </button>
+        <div className="mobile-full-dots" role="tablist" aria-label="播放器页面切换">
+          {(['detail', 'cover', 'lyrics'] as FullPlayerPage[]).map((page) => (
+            <button
+              key={page}
+              type="button"
+              role="tab"
+              aria-selected={view === page}
+              aria-label={page === 'detail' ? '歌曲详情' : page === 'cover' ? '封面' : '歌词'}
+              className={cn('mobile-full-dot', view === page && 'active')}
+              onClick={() => setView(page)}
+            />
+          ))}
+        </div>
         <div className="mobile-full-top-actions">
           <button
             type="button"
@@ -1067,6 +1182,17 @@ export function MobileFullPlayer() {
           className="mobile-full-pager"
           style={{ transform: visual.pager }}
         >
+          <div ref={detailPageRef} className="mobile-full-page mobile-full-page-detail" style={detailPageStyle}>
+            <MobileSongDetailPage
+              track={currentTrack}
+              coverUrl={resolvedCoverUrl || currentTrack.pic || ''}
+              genreTag={genreTag}
+              listenCount={listenCount}
+              favoriteCount={favoriteCount}
+              shouldLoad={open && (view === 'cover' || view === 'detail')}
+              onOpenArtist={() => openArtistHome(0).catch(() => undefined)}
+            />
+          </div>
           <div ref={coverPageRef} className="mobile-full-page mobile-full-page-cover" style={coverPageStyle}>
             <div className="mobile-full-main mobile-full-cover-mode">
               <div
@@ -1079,10 +1205,14 @@ export function MobileFullPlayer() {
                 onContextMenu={(e) => e.preventDefault()}
               >
                 <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="mobile-full-cover" radius={11} />
-                <div className="mobile-full-cover-badges" aria-hidden="true">
-                  <span>#{genreTag}</span>
-                  <span><Headphones size={12} strokeWidth={2.1} />{formatCount(coverBadgeCount)}</span>
-                </div>
+                {(genreTag || listenCount > 0) && (
+                  <div className="mobile-full-cover-badges" aria-hidden="true">
+                    {genreTag ? <span>#{genreTag}</span> : null}
+                    {listenCount > 0 ? (
+                      <span><Headphones size={12} strokeWidth={2.1} />{formatCount(coverBadgeCount)}</span>
+                    ) : null}
+                  </div>
+                )}
               </div>
               <div className="mobile-full-title-row">
                 <div className="mobile-full-title-text">
@@ -1103,20 +1233,13 @@ export function MobileFullPlayer() {
               </div>
               <div className="mobile-full-artist-row">
                 {renderArtistLinks('mobile-full-artist-name')}
-                {artistNames.length > 0 && (
-                  <button
-                    type="button"
-                    className="mobile-full-artist-follow"
-                    onClick={() => openArtistHome(0).catch(() => undefined)}
-                    aria-label={`查看歌手 ${artistNames[0]} 的主页`}
-                    title="歌手主页"
-                  >
-                    <span aria-hidden="true">+</span>
-                  </button>
+                {tagList.length > 0 && (
+                  <div className="mobile-full-pill-row">
+                    {tagList.map((tag) => (
+                      <span key={tag} className="mobile-full-pill">{tag}</span>
+                    ))}
+                  </div>
                 )}
-                {tagList.map((tag) => (
-                  <span key={tag} className="mobile-full-pill">{tag}</span>
-                ))}
               </div>
               <MobileLyricPreview
                 parsed={parsed}
@@ -1140,14 +1263,14 @@ export function MobileFullPlayer() {
                 </button>
                 <button
                   type="button"
-                  className={cn('mobile-full-action mobile-full-dl-btn', desktopLyricVisible && 'active')}
-                  onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
-                  aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-                  aria-pressed={desktopLyricVisible}
-                  title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                  className={cn('mobile-full-action mobile-full-dl-btn mobile-full-effect-btn', audioEffectId !== 'off' && 'active')}
+                  onClick={() => setSheet('effect')}
+                  aria-label={audioEffectId !== 'off' ? `音质音效：${audioEffectPreset.name}` : '选择音质音效'}
+                  aria-pressed={audioEffectId !== 'off'}
+                  title="音质音效"
                 >
                   <QqSoundWave size={27} />
-                  <em className="mobile-full-action-sup">{desktopLyricVisible ? 'On' : 'Off'}</em>
+                  <em className="mobile-full-action-sup">{audioEffectId === 'off' ? '音效' : audioEffectPreset.short}</em>
                 </button>
                 {downloadedInfo ? (
                   <button
@@ -1238,7 +1361,7 @@ export function MobileFullPlayer() {
                 <CommentActionButton
                   className="qq-dock-btn qq-dock-comment"
                   count={commentCount}
-                  icon={<QqCommentDan size={32} />}
+                  icon={<QqCommentBubble size={32} />}
                   size={32}
                   strokeWidth={1.7}
                   badgeClassName="qq-dock-count"
@@ -1247,14 +1370,14 @@ export function MobileFullPlayer() {
                 />
                 <button
                   type="button"
-                  className={cn('qq-dock-btn qq-dock-circle', desktopLyricVisible && 'active')}
-                  onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
-                  aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-                  aria-pressed={desktopLyricVisible}
-                  title={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                  className={cn('qq-dock-btn qq-dock-effect', audioEffectId !== 'off' && 'active')}
+                  onClick={() => setSheet('effect')}
+                  aria-label={audioEffectId !== 'off' ? `音质音效：${audioEffectPreset.name}` : '选择音质音效'}
+                  aria-pressed={audioEffectId !== 'off'}
+                  title="音质音效"
                 >
-                  <span className="qq-dock-glyph">伴</span>
-                  <em className="qq-dock-sup">{desktopLyricVisible ? 'on' : 'off'}</em>
+                  <QqSoundWave size={31} />
+                  <em className="qq-dock-sup">{audioEffectId === 'off' ? 'off' : audioEffectPreset.short}</em>
                 </button>
                 <button
                   type="button"
@@ -1266,8 +1389,8 @@ export function MobileFullPlayer() {
                 >
                   <span className="qq-dock-glyph">词</span>
                 </button>
-                <button type="button" className="qq-dock-btn qq-dock-queue" onClick={() => setSheet('queue')} aria-label="播放队列" title="播放队列">
-                  <QqQueueBoxSparkle size={30} />
+                <button type="button" className="qq-dock-btn qq-dock-queue" onClick={() => setSheet('queue')} aria-label="播放列表" title="播放列表">
+                  <QqQueue size={31} />
                 </button>
                 <button type="button" className="mobile-full-play mobile-full-play-lyrics" onClick={() => togglePlay().catch(() => undefined)} aria-label={isPlaying ? '暂停' : '播放'}>
                   {busy ? <Loader2 size={26} className="spin" /> : isPlaying ? <QqPause size={26} /> : <QqPlay size={26} />}
@@ -1279,63 +1402,330 @@ export function MobileFullPlayer() {
       )}
 
       {moreOpen && currentTrack && (
-        <div ref={moreLayerRef} className={cn('mobile-more-layer', moreClosing && 'closing')}>
-          <div className="mobile-more-backdrop" onClick={closeMoreSheet} />
-          <div ref={morePanelRef} className={cn('mobile-more-sheet', moreClosing && 'closing')} role="dialog" aria-label="更多操作">
-            <div className="mobile-more-grabber" aria-hidden="true" />
-            <div className="mobile-more-head">
-              <div className="mobile-more-song">
-                <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="mobile-more-cover" radius={9} />
-                <div>
-                  <strong>{currentTrack.name}</strong>
-                  <span>{currentTrack.artist.join(' / ') || '未知歌手'}</span>
+        <div ref={moreLayerRef} className={cn('mobile-more-layer mm-layer', moreClosing && 'closing')}>
+          <div className="mobile-more-backdrop mm-backdrop" onClick={closeMoreSheet} />
+          <div ref={morePanelRef} className={cn('mobile-more-sheet mm-sheet', moreClosing && 'closing')} role="dialog" aria-label="更多操作">
+            {moreSub === 'main' ? (
+              <>
+                <div className="mm-head">
+                  <Cover src={currentTrack.pic} seed={currentTrack.name} track={currentTrack} className="mm-head-cover" radius={10} />
+                  <div className="mm-head-main">
+                    <strong>{currentTrack.name}</strong>
+                    <div className="mm-head-meta">
+                      <em className={cn('mm-pay-tag', Boolean(currentTrack.fee || downloadedInfo) && 'is-highlight')}>
+                        {currentTrack.fee && currentTrack.fee !== 0 ? '付费' : downloadedInfo ? '已下载' : currentTrack.lossless ? '无损' : '原声'}
+                      </em>
+                      <span>
+                        {downloadedInfo
+                          ? '歌曲已下载，随时随地想听就听'
+                          : `${sourceTagOf(currentTrack)}音源 · 可下载后离线收听`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mm-grid">
+                  <button
+                    type="button"
+                    className={cn('mm-grid-item', sleepActive && 'is-active')}
+                    onClick={() => {
+                      closeMoreNow()
+                      setSheet('sleep')
+                    }}
+                  >
+                    <span className="mm-grid-icon"><Timer size={25} strokeWidth={1.65} /></span>
+                    <span>定时关闭</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-grid-item"
+                    onClick={() => {
+                      closeMoreNow()
+                      openAddToPlaylist([currentTrack])
+                    }}
+                  >
+                    <span className="mm-grid-icon"><ListPlus size={25} strokeWidth={1.65} /></span>
+                    <span>加到歌单</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-grid-item"
+                    onClick={() => {
+                      closeMoreNow()
+                      shareTrack().catch(() => undefined)
+                    }}
+                  >
+                    <span className="mm-grid-icon"><Share2 size={24} strokeWidth={1.65} /></span>
+                    <span>分享</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-grid-item"
+                    onClick={() => {
+                      closeMoreNow()
+                      cyclePlayerStyle()
+                    }}
+                  >
+                    <span className="mm-grid-icon"><MonitorPlay size={25} strokeWidth={1.65} /></span>
+                    <span>播放器样式</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-grid-item"
+                    onClick={() => {
+                      toast.info('设备投放', '暂未发现同一局域网内可投放的设备', 1800)
+                    }}
+                  >
+                    <span className="mm-grid-icon"><Cast size={24} strokeWidth={1.65} /></span>
+                    <span>设备投放</span>
+                  </button>
+                </div>
+
+                <div className="mm-list">
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      toast.info('专辑', currentTrack.album || '未知专辑')
+                    }}
+                  >
+                    <Disc3 size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">专辑：</span>
+                    <em className="mm-row-value">{currentTrack.album || '未知专辑'}</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openArtistHome(0).catch(() => undefined)
+                    }}
+                  >
+                    <Mic2 size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">歌手：</span>
+                    <em className="mm-row-value">{currentTrack.artist.join(' / ') || '未知歌手'}</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      toast.info('当前播放音质', qualityLabel ? `${qualityLabel}${playSource?.br ? ` · ${Math.round(playSource.br / 1000)}kbps` : ''}` : '标准音质', 1600)
+                    }}
+                  >
+                    <Headphones size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">音质：</span>
+                    <em className="mm-row-value">{qualityLabel || '标准'}</em>
+                    <i className="mm-quality-diamond" aria-hidden="true" />
+                    <span className="mm-row-hint">开启高品质音质听歌</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => toast.info('设置铃声', '当前版本暂不支持直接设置系统铃声', 1700)}
+                  >
+                    <BellRing size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">设置铃声</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row mm-row-with-hint"
+                    onClick={() => {
+                      if (downloadedInfo) toast.success('已拥有该歌曲', '歌曲已下载到本地，可离线播放', 1600)
+                      else toast.info('单曲购买', '当前版本所有歌曲均可直接播放，无需单独购买', 1800)
+                    }}
+                  >
+                    <ShoppingBag size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">单曲购买</span>
+                    <span className="mm-row-hint">支持送礼卡给好友</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      toggleLandscape().catch(() => undefined)
+                    }}
+                  >
+                    <MonitorPlay size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">横屏模式</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => setMoreSub('speed')}
+                  >
+                    <Gauge size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">倍速：</span>
+                    <em className="mm-row-value">{rate}x</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => setMoreSub('settings')}
+                  >
+                    <Settings2 size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">播放设置</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => setMoreSub('volume')}
+                  >
+                    <Volume2 size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">调节音量</span>
+                    <em className="mm-row-value mm-row-volume">{Math.round(volume * 100)}%</em>
+                  </button>
+                </div>
+              </>
+            ) : moreSub === 'settings' ? (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button type="button" className="mm-sub-back" onClick={() => setMoreSub('main')} aria-label="返回更多菜单">
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>播放设置</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-list mm-sub-list">
+                  <button type="button" className="mm-row mm-setting-row" onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}>
+                    <MonitorPlay size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">桌面歌词</span>
+                    <span className="mm-row-hint">{desktopLyricVisible ? '已开启' : '已关闭'}</span>
+                    <span className={cn('mm-switch', desktopLyricVisible && 'on')}><i /></span>
+                  </button>
+                  <button type="button" className="mm-row mm-setting-row" onClick={toggleLyricTranslation}>
+                    <Languages size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">歌词翻译</span>
+                    <span className="mm-row-hint">{showLyricTranslation ? '已开启' : '已关闭'}</span>
+                    <span className={cn('mm-switch', showLyricTranslation && 'on')}><i /></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openCoverPicker()
+                    }}
+                  >
+                    <ImageIcon size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">更换歌曲封面</span>
+                    <span className="mm-row-hint">{coverOverride?.url ? '已自定义' : '默认封面'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openSourcePicker()
+                    }}
+                  >
+                    <RefreshCw size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">手动换源</span>
+                    <span className="mm-row-hint">{sourceTagOf(currentTrack)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openLyricMatch(currentTrack)
+                    }}
+                  >
+                    <MicVocal size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">匹配歌词</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      saveCover().catch(() => undefined)
+                    }}
+                  >
+                    <ImageIcon size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">保存当前封面到相册</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
                 </div>
               </div>
-              <button type="button" className="mobile-more-close" onClick={closeMoreSheet} aria-label="关闭更多菜单">
-                <QqClose size={22} />
-              </button>
-            </div>
-            <div className="mobile-more-list">
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); openSourcePicker() }}>
-                <span className="mobile-more-icon"><RefreshCw size={20} /></span>
-                <span className="mobile-more-label">手动换源</span>
-                <em>{sourceTagOf(currentTrack)}</em>
-              </button>
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); openCoverPicker() }}>
-                <span className="mobile-more-icon"><ImageIcon size={20} /></span>
-                <span className="mobile-more-label">更换歌曲封面</span>
-                <em>{coverOverride?.url ? '已自定义' : '默认封面'}</em>
-              </button>
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); openLyricMatch(currentTrack) }}>
-                <span className="mobile-more-icon"><MicVocal size={20} /></span>
-                <span className="mobile-more-label">匹配歌词</span>
-                <em>歌词</em>
-              </button>
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); toggleLyricTranslation() }}>
-                <span className="mobile-more-icon"><Languages size={20} /></span>
-                <span className="mobile-more-label">歌词翻译</span>
-                <em>{showLyricTranslation ? '已开启' : '已关闭'}</em>
-              </button>
-              <button
-                type="button"
-                className={cn('mobile-more-item', sleepActive && 'is-active')}
-                onClick={() => { setMoreOpen(false); setMoreClosing(false); setSheet('sleep') }}
-              >
-                <span className="mobile-more-icon"><QqMoon size={20} /></span>
-                <span className="mobile-more-label">睡眠定时</span>
-                <em>{sleepActive ? (sleepTimerAfterTrack ? '播完暂停' : '已开启') : '关闭'}</em>
-              </button>
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); cycleRate() }}>
-                <span className="mobile-more-icon"><Gauge size={20} /></span>
-                <span className="mobile-more-label">播放倍速</span>
-                <em>{rate}x</em>
-              </button>
-              <button type="button" className="mobile-more-item" onClick={() => { setMoreOpen(false); setMoreClosing(false); openAddToPlaylist([currentTrack]) }}>
-                <span className="mobile-more-icon"><FolderPlus size={20} /></span>
-                <span className="mobile-more-label">添加到歌单</span>
-                <em>歌单</em>
-              </button>
-            </div>
+            ) : moreSub === 'speed' ? (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button
+                    type="button"
+                    className="mm-sub-back"
+                    onClick={() => setMoreSub('main')}
+                    aria-label="返回更多菜单"
+                  >
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>倍速：{rate}x</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-list mm-sub-list">
+                  {RATES.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className={cn('mm-row mm-choice-row', rate === r && 'active')}
+                      onClick={() => {
+                        setRate(r)
+                        toast.info(`播放速度 ${r}x`, undefined, 1200)
+                      }}
+                    >
+                      <Gauge size={21} strokeWidth={1.6} />
+                      <span className="mm-row-label">{r === 1 ? '1.0x（原速）' : `${r}x`}</span>
+                      {rate === r && <Check size={19} className="mm-choice-check" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="mm-sub">
+                <div className="mm-sub-head">
+                  <button
+                    type="button"
+                    className="mm-sub-back"
+                    onClick={() => setMoreSub('main')}
+                    aria-label="返回更多菜单"
+                  >
+                    <ChevronLeft size={24} />
+                  </button>
+                  <strong>调节音量</strong>
+                  <span className="mm-sub-placeholder" />
+                </div>
+                <div className="mm-volume-panel">
+                  <div className="mm-volume-value">
+                    <Volume2 size={26} />
+                    <strong>{Math.round(volume * 100)}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    className="range-slider mm-volume-slider"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={volume}
+                    onChange={(e) => setVolume(Number(e.target.value))}
+                    aria-label="音量"
+                    style={{ '--progress': `${Math.round(volume * 100)}%` } as CSSProperties}
+                  />
+                  <div className="mm-volume-presets">
+                    {[0.2, 0.5, 0.8, 1].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={cn('mm-volume-chip', Math.abs(volume - v) < 0.02 && 'active')}
+                        onClick={() => setVolume(v)}
+                      >
+                        {v === 0.2 ? '轻音' : v === 0.5 ? '适中' : v === 0.8 ? '舒适' : '最大'} {Math.round(v * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1366,6 +1756,8 @@ export function MobileFullPlayer() {
                   播放队列
                   <em className="mobile-sheet-count">共 {queue.length} 首</em>
                 </strong>
+              ) : sheet === 'effect' ? (
+                <strong>音质音效</strong>
               ) : (
                 <strong>睡眠定时</strong>
               )}
@@ -1412,6 +1804,38 @@ export function MobileFullPlayer() {
                 >
                   <span>播完当前歌曲</span>
                 </button>
+              </div>
+            ) : sheet === 'effect' ? (
+              <div className="mobile-effect-sheet">
+                <p className="mobile-effect-tip">
+                  选择听感音效，实时作用于当前播放
+                  <em>{/android/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '') ? 'Android 系统 AudioFx' : 'WebAudio 均衡器'}</em>
+                </p>
+                <div className="mobile-effect-list">
+                  {AUDIO_EFFECT_PRESETS.map((preset) => {
+                    const active = audioEffectId === preset.id
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={cn('mobile-effect-item', active && 'active')}
+                        onClick={() => {
+                          chooseAudioEffect(preset.id).catch(() => undefined)
+                        }}
+                      >
+                        <span className="mobile-effect-item-main">
+                          <strong>{preset.name}</strong>
+                          <em>{preset.desc}</em>
+                        </span>
+                        {active ? (
+                          <span className="mobile-effect-check"><Check size={17} /></span>
+                        ) : (
+                          <span className="mobile-effect-radio" aria-hidden="true" />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
             ) : (
               <MobileQueueList

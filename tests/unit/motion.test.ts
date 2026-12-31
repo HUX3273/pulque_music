@@ -7,25 +7,34 @@ import {
 } from '../../src/renderer/src/lib/motion'
 
 describe('移动端横向滑动动效内核', () => {
-  it('播放页拖拽越界阻尼：封面左滑 1:1，右滑只给 0.28 倍', () => {
+  it('播放页三页拖拽阻尼：中间封面左右 1:1，首尾越界只给 0.28 倍', () => {
     expect(dampFullPageDrag('cover', -100, 400)).toBe(-100)
-    expect(dampFullPageDrag('cover', 100, 400)).toBeCloseTo(28, 5)
-    expect(dampFullPageDrag('lyrics', 100, 400)).toBe(100)
+    expect(dampFullPageDrag('cover', 100, 400)).toBe(100)
+    expect(dampFullPageDrag('detail', 100, 400)).toBeCloseTo(28, 5)
     expect(dampFullPageDrag('lyrics', -100, 400)).toBeCloseTo(-28, 5)
   })
 
   it('拖拽最大位移被限制在页面宽度的 0.94 内', () => {
+    expect(dampFullPageDrag('detail', 1000, 400)).toBeCloseTo(280, 5)
+    expect(dampFullPageDrag('lyrics', -1000, 400)).toBeCloseTo(-280, 5)
     expect(dampFullPageDrag('cover', -1000, 400)).toBeCloseTo(-376, 5)
-    expect(dampFullPageDrag('lyrics', 1000, 400)).toBeCloseTo(376, 5)
+    expect(dampFullPageDrag('cover', 1000, 400)).toBeCloseTo(376, 5)
   })
 
-  it('双页视差视觉：拖动进度 50% 时两页 scale/opacity 对称', () => {
+  it('三页视差视觉：详情-封面-歌词顺序正确，拖动 50% 时相邻两页 scale/opacity 对称', () => {
     const visual = getFullPageDragVisual('cover', -200, 400)
     expect(visual.pager).toContain('translate3d')
     expect(visual.cover.transform).toBe('scale(0.97)')
     expect(visual.cover.opacity).toBeCloseTo(0.825, 5)
     expect(visual.lyrics.transform).toBe('scale(0.97)')
     expect(visual.lyrics.opacity).toBeCloseTo(0.825, 5)
+    const coverToDetail = getFullPageDragVisual('cover', 200, 400)
+    expect(coverToDetail.detail.transform).toBe('scale(0.97)')
+    expect(coverToDetail.cover.transform).toBe('scale(0.97)')
+    const atDetail = getFullPageDragVisual('detail', 0, 400)
+    expect(atDetail.pager).toBe('translate3d(calc(-0% + 0px), 0, 0)')
+    expect(atDetail.cover.transform).toBe('scale(0.94)')
+    expect(atDetail.cover.opacity).toBeCloseTo(0.65, 5)
   })
 
   it('松手翻页判定：慢速小位移回弹，超过距离阈值或快速甩动翻页', () => {

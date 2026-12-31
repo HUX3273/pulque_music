@@ -63,14 +63,28 @@ export function MobileLibraryPage() {
   const username = status?.configured ? maskCloudPhone(status.config.username) : ''
   const shownName = displayName || username || '本地用户'
   const initial = shownName ? shownName.slice(0, 1).toUpperCase() : ''
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  const todayPlays = history
-    .filter((h) => h.playedAt >= todayStart.getTime())
-    .reduce((sum, h) => sum + (h.playCount || 1), 0)
-  const lastSyncText = status?.config.lastSyncAt
-    ? new Date(status.config.lastSyncAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-    : '尚未同步'
+  const listenStreak = useMemo(() => {
+    if (!history.length) return 0
+    const days = new Set<number>()
+    for (const entry of history) {
+      if (!entry?.playedAt) continue
+      const d = new Date(entry.playedAt)
+      d.setHours(0, 0, 0, 0)
+      days.add(d.getTime())
+    }
+    const cursor = new Date()
+    cursor.setHours(0, 0, 0, 0)
+    // 今天还没听歌时从昨天往前统计，连续记录不因当天尚未开播而归零
+    if (!days.has(cursor.getTime())) cursor.setDate(cursor.getDate() - 1)
+    let streak = 0
+    while (days.has(cursor.getTime()) && streak < 9999) {
+      streak += 1
+      cursor.setDate(cursor.getDate() - 1)
+    }
+    return streak
+  }, [history])
+  const streakDigits = String(Math.min(99, listenStreak)).padStart(2, '0')
+  const openProfile = () => navigate({ name: 'settings', sub: 'profile' })
 
   const dragOffsets = useMemo(() => {
     const map = new Map<string, number>()
@@ -379,46 +393,49 @@ export function MobileLibraryPage() {
 
   return (
     <div className="mobile-page qq-mine">
-      <div className="qq-profile-wrap">
-        <div className="qq-profile-card">
-          <div className="qq-profile-avatar" aria-label="头像">
-            {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
-          </div>
-          <div className="qq-profile-main">
-            <div className="qq-profile-info">
-              <div className="qq-profile-name">
-                {status?.configured ? shownName : displayName || '本地用户'}
-                {status?.configured && <span className="qq-verify">♪</span>}
-              </div>
-              <div className="qq-profile-badges">
-                <span className="qq-badge renew">{status?.configured ? '云同步已开启' : '云端未登录'}</span>
-                <span className="qq-badge vip">{playlists.length} 歌单</span>
-                <span className="qq-badge medal">{favorites.length} 收藏</span>
-              </div>
-            </div>
-            <div className="qq-profile-right">
-              <div className="qq-today-pill"><span>今日</span><em>{todayPlays} 首</em></div>
-            </div>
-          </div>
+      <div className="qq-profile-wrap qq-minecard-wrap">
+        <div className="qq-minecard">
+          <div className="qq-minecard-bg" aria-hidden="true" />
+          <div className="qq-minecard-dash" aria-hidden="true" />
           <button
             type="button"
-            className={`qq-cloud-entry${status?.configured ? ' connected' : ''}`}
+            className="qq-minecard-avatar"
+            onClick={openProfile}
+            aria-label="头像：点击进入个人资料"
+            title="个人资料"
+          >
+            {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
+          </button>
+          <button
+            type="button"
+            className="qq-minecard-name"
+            onClick={openProfile}
+            aria-label="查看个人资料"
+          >
+            <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
+          </button>
+          <button
+            type="button"
+            className={`qq-minecard-cloud${status?.configured ? ' connected' : ''}`}
             onClick={openLogin}
             aria-label="云同步中心：登录或管理账号"
           >
-            <span className="qq-cloud-icon"><QqCloud size={28} /></span>
-            <span className="qq-cloud-text">
-              <span className="qq-cloud-title">云同步中心</span>
-              <span className="qq-cloud-sub">
-                {status?.configured
-                  ? `账号 ${username} · ${lastSyncText}`
-                  : '登录后跨端同步歌单、收藏、封面与设置'}
-              </span>
+            <QqCloud size={15} />
+            <span>{status?.configured ? '云同步已开启' : '云同步'}</span>
+            {status?.configured && <i aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className="qq-minecard-streak"
+            onClick={() => navigate({ name: 'history' })}
+            aria-label={`连续听歌 ${listenStreak} 天，查看听歌记录`}
+          >
+            <span className="qq-minecard-digits" aria-hidden="true">
+              {streakDigits.split('').map((d, i) => (
+                <em key={i}>{d}</em>
+              ))}
             </span>
-            <span className="qq-cloud-action">
-              {status?.configured ? '账号管理' : '登录账号'}
-              <QqChevronRight size={18} />
-            </span>
+            <span className="qq-minecard-streak-label">连续听歌</span>
           </button>
         </div>
       </div>

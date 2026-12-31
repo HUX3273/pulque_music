@@ -320,6 +320,8 @@ export interface Settings {
   displayName?: string;
   lyricsFontSize?: number;
   lyricsAutoScroll?: boolean;
+  /** 听感音效预设 id（off / vocal / bass / live / rock / classical / electronic / pop） */
+  audioEffect?: string;
   enabledSources?: { netease?: boolean; joox?: boolean; flac?: boolean; musicfree?: boolean };
   musicFreeUrl?: string;
   aiLabEnabled?: boolean;

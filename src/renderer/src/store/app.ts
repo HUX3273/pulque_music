@@ -17,7 +17,7 @@ export type Page =
   | { name: 'history' }
   | { name: 'local' }
   | { name: 'downloads' }
-  | { name: 'settings' }
+  | { name: 'settings'; sub?: 'profile' }
   | { name: 'artist'; id: string; title?: string }
   | { name: 'album'; id: string; title?: string }
 

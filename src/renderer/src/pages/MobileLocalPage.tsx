@@ -12,7 +12,9 @@ import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
-import { FolderOpen, Plus, X } from 'lucide-react'
+import { FolderOpen, Image as ImageIcon, Loader2, Plus, X } from 'lucide-react'
+import type { CoverCandidate } from '@shared/types'
+import { songIdentityKey } from '@shared/cover'
 import {
   QqAddPlaylist,
   QqCheckList,
@@ -96,6 +98,8 @@ export function MobileLocalPage() {
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [renderLimit, setRenderLimit] = useState(80)
+  const [matchingCovers, setMatchingCovers] = useState(false)
+  const [matchProgress, setMatchProgress] = useState<{ done: number; total: number; matched: number } | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const scanningRef = useRef(false)
   const autoScannedRef = useRef(false)
@@ -312,6 +316,88 @@ export function MobileLocalPage() {
     }
   }
 
+  /** 一键为本地歌曲匹配多源里评分/分辨率最高的封面，并写入可跨端同步的封面覆盖 */
+  const matchBestCovers = async () => {
+    if (matchingCovers) return
+    if (!localTracks.length) {
+      toast.info('还没有本地音乐', '请先扫描手机里的本地歌曲')
+      return
+    }
+    const api = window.pulque.api as any
+    if (typeof api.coverCandidates !== 'function') {
+      toast.info('当前设备暂不支持封面匹配')
+      return
+    }
+    setMatchingCovers(true)
+    const targets = localTracks.slice()
+    setMatchProgress({ done: 0, total: targets.length, matched: 0 })
+    let matched = 0
+    let skipped = 0
+    let failed = 0
+    let cursor = 0
+    const resolutionScore = (c: CoverCandidate): number => {
+      const text = String(c.resolution || '')
+      const m = text.match(/(\d{2,4})\s*[x×*]\s*(\d{2,4})/) || text.match(/(\d{3,4})/)
+      if (!m) return 0
+      return Math.max(Number(m[1] || 0), Number(m[2] || m[1] || 0))
+    }
+    const pickBest = (list: CoverCandidate[], track: Track): CoverCandidate | null => {
+      const own = track.pic || ''
+      const valid = (Array.isArray(list) ? list : []).filter(
+        (c) => c && c.url && c.source !== 'current' && c.url !== own && !c.url.startsWith('data:')
+      )
+      if (!valid.length) return null
+      valid.sort((a, b) => {
+        const diff = resolutionScore(b) - resolutionScore(a)
+        if (Math.abs(diff) >= 100) return diff
+        return (b.score || 0) - (a.score || 0)
+      })
+      return valid[0]
+    }
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const track = targets[cursor++]
+        try {
+          // 已有用户手动指定的封面不覆盖
+          const currentOverrides = useLibraryStore.getState().coverOverrides || {}
+          if (currentOverrides[songIdentityKey(track)]?.url) {
+            skipped += 1
+          } else {
+            const list: CoverCandidate[] = await api.coverCandidates(track, 1000)
+            const best = pickBest(list, track)
+            if (!best) {
+              skipped += 1
+            } else {
+              useLibraryStore.getState().setCoverOverride(track, {
+                url: best.url,
+                sourceLabel: best.sourceLabel || best.source
+              })
+              matched += 1
+            }
+          }
+        } catch {
+          failed += 1
+        }
+        const done = matched + skipped + failed
+        if (done % 3 === 0 || done === targets.length) {
+          setMatchProgress({ done, total: targets.length, matched })
+        }
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()))
+      setMatchProgress({ done: targets.length, total: targets.length, matched })
+      if (matched > 0) {
+        toast.success('已匹配最高质量封面', `更新 ${matched} 首 · 跳过 ${skipped} 首${failed ? ` · 失败 ${failed} 首` : ''}`)
+      } else {
+        toast.info('没有找到更高质量的封面', `已检查 ${targets.length} 首，跳过 ${skipped} 首${failed ? `，失败 ${failed} 首` : ''}`)
+      }
+    } finally {
+      setMatchingCovers(false)
+      window.setTimeout(() => setMatchProgress(null), 2600)
+    }
+  }
+
   const openTrackMenu = (e: React.MouseEvent, track: Track) => {
     e.stopPropagation()
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -390,6 +476,7 @@ export function MobileLocalPage() {
 
   const manageOptions: MobileSortOption[] = [
     { key: 'scan-all', label: '扫描全部音乐', hint: '重新扫描手机里的全部音频文件' },
+    { key: 'match-covers', label: '一键匹配最高质量封面', hint: '自动检索多平台高清封面并应用（保留已手动指定的封面）' },
     { key: 'pick-folder', label: '选择指定文件夹', hint: '只扫描你选择的文件夹' },
     { key: 'cleanup', label: '本地音乐体检清理', hint: '检查试听片段、低码率、小文件与重复歌曲' },
     { key: 'downloads', label: '下载管理', hint: '查看正在下载与已完成的任务' },
@@ -402,6 +489,7 @@ export function MobileLocalPage() {
 
   const onManageSelect = (key: string) => {
     if (key === 'scan-all') scanAllFolders().catch(() => undefined)
+    else if (key === 'match-covers') setManageOpen(false), matchBestCovers().catch(() => undefined)
     else if (key === 'pick-folder') pickFolder().catch(() => undefined)
     else if (key === 'cleanup') setCleanupOpen(true)
     else if (key === 'downloads') navigate({ name: 'downloads' })
@@ -497,10 +585,31 @@ export function MobileLocalPage() {
         <div className="qq-ref-toolbar-icons">
           <button type="button" className={filterOpen ? 'active' : ''} onClick={() => setFilterOpen((v) => !v)} aria-label="筛选"><QqFilter size={30} /></button>
           <button type="button" className={sort !== 'default' ? 'active' : ''} onClick={() => setSortOpen(true)} aria-label="排序"><QqSort size={30} /></button>
+          <button
+            type="button"
+            className={matchingCovers ? 'active' : ''}
+            disabled={matchingCovers || !localTracks.length}
+            onClick={() => matchBestCovers().catch(() => undefined)}
+            aria-label="一键匹配最高质量封面"
+            title="一键匹配最高质量封面"
+          >
+            {matchingCovers ? <Loader2 size={26} className="spin" /> : <ImageIcon size={27} />}
+          </button>
           <button type="button" onClick={() => setCleanupOpen(true)} aria-label="体检清理"><QqRefresh size={30} /></button>
           <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqCheckList size={30} /></button>
         </div>
       </div>
+
+      {(matchingCovers || matchProgress) && (
+        <div className="qq-local-cover-progress">
+          <ImageIcon size={16} />
+          <span>
+            {matchingCovers
+              ? `正在匹配最高质量封面 ${matchProgress?.done || 0} / ${matchProgress?.total || localTracks.length} · 已更新 ${matchProgress?.matched || 0} 首`
+              : `封面匹配完成：更新 ${matchProgress?.matched || 0} 首 / 共 ${matchProgress?.total || 0} 首`}
+          </span>
+        </div>
+      )}
 
       {selectionMode && (
         <div className="qq-select-bar">

@@ -12,6 +12,9 @@ export type RightTab = 'lyrics' | 'queue' | 'info'
 
 // 锁屏/切后台时被系统挂起而中断的播放：保持“播放中”状态，回到前台后自动续播
 let backgroundInterrupted = false
+// 用户主动退出应用（返回键退出/任务被移除）：停止一切播放与自动切歌，并将当前歌曲与进度定格落盘
+let appExiting = false
+let exitPrepared: Promise<void> | null = null
 // audio 元素的 timeupdate 只有约 4Hz；记录最近一次采样时刻，供桌面歌词做平滑时间外推
 let lastTimeUpdatePerf = 0
 
@@ -36,7 +39,7 @@ interface PlayerState {
   rightTab: RightTab
   fullPlayerOpen: boolean
   fullPlayerClosing: boolean
-  fullPlayerSheet: 'sleep' | 'queue' | 'cover' | null
+  fullPlayerSheet: 'sleep' | 'queue' | 'cover' | 'effect' | null
   desktopLyricVisible: boolean
   desktopLyricLocked: boolean
   hydrate: (data: Partial<PlayerPersist> | null, settings?: Partial<Settings>) => void
@@ -65,7 +68,7 @@ interface PlayerState {
   setRightTab: (tab: RightTab) => void
   setFullPlayerOpen: (open: boolean) => void
   closeFullPlayer: () => void
-  setFullPlayerSheet: (sheet: 'sleep' | 'queue' | 'cover' | null) => void
+  setFullPlayerSheet: (sheet: 'sleep' | 'queue' | 'cover' | 'effect' | null) => void
   setDesktopLyricVisible: (visible: boolean) => void
   setDesktopLyricLocked: (locked: boolean) => void
   sleepTimerEndAt: number | null
@@ -153,9 +156,11 @@ function saveProgressMarker(force = false): void {
     const now = Date.now()
     if (!force && now - lastMarkerAt < 1000) return
     lastMarkerAt = now
+    const live = s.isLoading ? null : audioEngine.getPlaybackTime()
+    const posSec = Math.max(0, live != null ? live : s.currentTime / 1000)
     const marker: ProgressMarker = {
       key: trackIdentity(s.currentTrack),
-      position: Math.max(0, s.currentTime / 1000),
+      position: posSec,
       duration: Math.max(0, s.duration / 1000),
       savedAt: now
     }
@@ -191,6 +196,8 @@ function persistProgressNow(): void {
 
 function snapshot(): PlayerPersist {
   const s = usePlayerStore.getState()
+  const live = s.isLoading ? null : audioEngine.getPlaybackTime()
+  const posSec = Math.max(0, live != null ? live : s.currentTime / 1000)
   return {
     queue: s.queue,
     index: s.currentIndex,
@@ -198,11 +205,76 @@ function snapshot(): PlayerPersist {
     volume: s.volume,
     muted: s.muted,
     rate: s.rate,
-    position: s.currentTime / 1000,
+    position: posSec,
     duration: s.duration / 1000,
     savedAt: Date.now(),
     currentTrack: s.currentTrack
   }
+}
+
+/**
+ * 退出应用前调用：先读取并定格当前歌曲与真实播放进度，立刻停止音频和自动切歌，
+ * 同步写入 localStorage 镜像并等待原生持久化/通知服务停止完成，最后才交给原生结束 Activity。
+ * 这样退出瞬间即使系统马上回收进程，下次启动也能恢复“正在听的这首歌 + 当时的进度”，且保持暂停。
+ */
+export function prepareForAppExit(): Promise<void> {
+  if (exitPrepared) return exitPrepared
+  exitPrepared = (async () => {
+    appExiting = true
+    clearAutoNext()
+    if (persistTimer) {
+      clearTimeout(persistTimer)
+      persistTimer = null
+    }
+    if (volumeTimer) {
+      clearTimeout(volumeTimer)
+      volumeTimer = null
+    }
+    if (sleepTimer) {
+      clearTimeout(sleepTimer)
+      sleepTimer = null
+    }
+    if (fullPlayerCloseTimer) {
+      clearTimeout(fullPlayerCloseTimer)
+      fullPlayerCloseTimer = null
+    }
+    // 使所有进行中的 playUrl / 音源装载请求失效，避免退出过程中异步完成后再触发播放或切歌
+    playRequestId++
+
+    const s = usePlayerStore.getState()
+    if (!s.hydrated) return
+    const live = s.isLoading ? null : audioEngine.getPlaybackTime()
+    let posSec = Math.max(0, live != null ? live : s.currentTime / 1000)
+    if (s.duration > 0) posSec = clamp(posSec, 0, Math.max(0, s.duration / 1000 - 0.05))
+    // 先同步更新播放状态和进度，再停掉音频元素（stop 会清空音源并让进行中的 load 失效）
+    usePlayerStore.setState({
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      error: null,
+      currentTime: posSec * 1000
+    })
+    audioEngine.stop()
+    saveProgressMarker(true)
+    const snap = snapshot()
+    snap.position = posSec
+    snap.savedAt = Date.now()
+    try {
+      // 同步镜像：Chromium localStorage 在 Activity 结束后仍会落盘，避免异步 Preferences 来不及写完
+      localStorage.setItem('qiyin_cache_player', JSON.stringify(snap))
+    } catch {
+      // ignore
+    }
+    try {
+      await Promise.allSettled([
+        window.pulque.store.set('player', snap),
+        (window.pulque as any).playback?.stop?.()
+      ])
+    } catch {
+      // ignore
+    }
+  })()
+  return exitPrepared
 }
 
 function persistPlayer(immediate = false): void {
@@ -281,6 +353,7 @@ function nextIndexFor(auto: boolean): number {
 }
 
 async function startTrack(index: number, startAt = 0, forceRefresh = false, skipLocal = false): Promise<void> {
+  if (appExiting) return
   const s = usePlayerStore.getState()
   let track = s.queue[index]
   if (!track) return
@@ -486,7 +559,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       position = clamp(position, 0, Math.max(0, durationSec - 0.25))
     }
 
-    audioEngine.pause()
+    appExiting = false
+    exitPrepared = null
+    audioEngine.stop()
     clearAutoNext()
     backgroundInterrupted = false
     lastTimeUpdatePerf = 0
@@ -566,6 +641,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   togglePlay: async () => {
+    if (appExiting) return
     const s = get()
     if (!s.currentTrack) {
       if (s.queue.length) {
@@ -988,6 +1064,7 @@ async function handleAudioError(message: string): Promise<void> {
 }
 
 audioEngine.onTime = (seconds) => {
+  if (appExiting) return
   lastTimeUpdatePerf = performance.now()
   usePlayerStore.setState({ currentTime: seconds * 1000 })
   saveProgressMarker()
@@ -997,6 +1074,7 @@ audioEngine.onTime = (seconds) => {
   }
 }
 audioEngine.onDuration = (seconds) => {
+  if (appExiting) return
   if (Number.isFinite(seconds) && seconds > 0) {
     usePlayerStore.setState({ duration: seconds * 1000 })
   }
@@ -1017,19 +1095,25 @@ export function getSmoothPlaybackTimeMs(): number {
   return Math.min(max, s.currentTime + elapsed)
 }
 audioEngine.onProgress = (buffered, duration) => {
+  if (appExiting) return
   usePlayerStore.setState({ buffered: duration > 0 ? clamp(buffered / duration, 0, 1) : 0 })
 }
 audioEngine.onEnded = () => {
+  // 退出应用后绝不能因为音频结束事件跳到下一首
+  if (appExiting) return
   usePlayerStore.getState().handleEnded()
 }
 audioEngine.onWaiting = () => {
+  if (appExiting) return
   if (usePlayerStore.getState().isPlaying) usePlayerStore.setState({ isBuffering: true })
 }
 audioEngine.onPlaying = () => {
+  if (appExiting) return
   backgroundInterrupted = false
   usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
 }
 audioEngine.onPause = (unexpected) => {
+  if (appExiting) return
   const s = usePlayerStore.getState()
   if (s.isLoading) return
   const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
@@ -1042,9 +1126,11 @@ audioEngine.onPause = (unexpected) => {
   persistPlayer()
 }
 audioEngine.onCanPlay = () => {
+  if (appExiting) return
   usePlayerStore.setState({ isBuffering: false })
 }
 audioEngine.onError = (message) => {
+  if (appExiting) return
   handleAudioError(message).catch(() => undefined)
 }
 
@@ -1065,7 +1151,7 @@ if (typeof window !== 'undefined') {
 
 if (typeof document !== 'undefined') {
   const resumeAfterBackground = () => {
-    if (document.visibilityState !== 'visible' || !backgroundInterrupted) return
+    if (appExiting || document.visibilityState !== 'visible' || !backgroundInterrupted) return
     backgroundInterrupted = false
     const s = usePlayerStore.getState()
     if (!s.isPlaying || !s.currentTrack) return

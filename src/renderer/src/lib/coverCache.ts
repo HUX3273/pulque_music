@@ -320,6 +320,42 @@ export function getCoverCacheStats(): CoverCacheStats {
   return computeStats()
 }
 
+/** 立即按 LRU 上限清理封面缓存并移除失效索引，返回释放的文件数与字节数（手动封面保留）。 */
+export function pruneCoverCacheNow(): { removedFiles: number; freedBytes: number } {
+  loadIndex()
+  const before = computeStats()
+  // 清理没有本地文件/来源地址的失效索引项
+  for (const [key, entry] of Object.entries(index)) {
+    if (!entry) {
+      delete index[key]
+      continue
+    }
+    if (entry.base && (!entry.base.localUrl || !entry.base.bytes)) {
+      if (entry.base.filePath) {
+        const api = bridge()
+        if (api) Promise.resolve(api.delete({ filePath: entry.base.filePath })).catch(() => undefined)
+      }
+      delete entry.base
+    }
+    if (entry.manual && (!entry.manual.localUrl || !entry.manual.bytes)) {
+      if (entry.manual.filePath) {
+        const api = bridge()
+        if (api) Promise.resolve(api.delete({ filePath: entry.manual.filePath })).catch(() => undefined)
+      }
+      delete entry.manual
+    }
+    if (!entry.base && !entry.manual) delete index[key]
+  }
+  pruneIndex()
+  saveIndex()
+  const after = computeStats()
+  if (before.files !== after.files || before.bytes !== after.bytes) emit(null)
+  return {
+    removedFiles: Math.max(0, before.files - after.files),
+    freedBytes: Math.max(0, before.bytes - after.bytes)
+  }
+}
+
 function pruneIndex(): string[] {
   loadIndex()
   const removedPaths: string[] = []

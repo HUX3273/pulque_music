@@ -27,6 +27,8 @@ import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { QqCamera, QqChevronLeft, QqChevronRight, QqCloud, QqRefresh } from './QqIcons'
+import { ImageViewerModal, IMAGE_VIEWER_ICONS } from './ImageViewerModal'
+import { saveImageToDevice } from '@/lib/saveImage'
 
 interface SettingsSubpageProps {
   open: boolean
@@ -104,6 +106,7 @@ export function ProfileSettingsSubpage({
   const playlists = useLibraryStore((s) => s.playlists)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const profileAvatarRef = useRef<HTMLInputElement | null>(null)
+  const [avatarViewerOpen, setAvatarViewerOpen] = useState(false)
 
   const displayName = (settings.displayName || '').trim()
   const configured = Boolean(syncStatus?.configured)
@@ -122,6 +125,7 @@ export function ProfileSettingsSubpage({
   }
 
   return (
+    <>
     <SettingsSubpage
       open={open}
       title="个人资料"
@@ -138,8 +142,8 @@ export function ProfileSettingsSubpage({
         <button
           type="button"
           className="qq-profile-hero-avatar"
-          onClick={() => profileAvatarRef.current?.click()}
-          aria-label="更换头像"
+          onClick={() => setAvatarViewerOpen(true)}
+          aria-label="查看头像大图"
         >
           <span className="qq-profile-hero-avatar-ring" aria-hidden="true" />
           {settings.avatar ? (
@@ -171,8 +175,8 @@ export function ProfileSettingsSubpage({
           {configured ? `PQ 云 · ${accountName}` : '尚未登录 PQ 云账号'}
         </button>
         <div className="qq-profile-hero-avatar-actions">
-          <button type="button" className="qq-profile-mini-btn" onClick={() => profileAvatarRef.current?.click()}>
-            更换头像
+          <button type="button" className="qq-profile-mini-btn" onClick={() => setAvatarViewerOpen(true)}>
+            查看 / 更换头像
           </button>
           {settings.avatar ? (
             <button
@@ -242,6 +246,45 @@ export function ProfileSettingsSubpage({
 
       <p className="qq-settings-footnote">资料修改会自动保存，并随 PQ 云同步到其他设备。</p>
     </SettingsSubpage>
+    <ImageViewerModal
+      open={avatarViewerOpen && open}
+      onClose={() => setAvatarViewerOpen(false)}
+      src={settings.avatar || ''}
+      alt={`${shownName} 的头像`}
+      shape="circle"
+      title={shownName}
+      subtitle={settings.avatar ? '个人头像 · 高清大图' : '尚未设置头像，点击下方更换头像'}
+      fallbackText={initial}
+      actions={[
+        {
+          key: 'save',
+          label: '保存头像',
+          icon: IMAGE_VIEWER_ICONS.save,
+          onClick: async () => {
+            if (!settings.avatar) {
+              toast.info('暂无头像可保存', '请先更换头像')
+              return
+            }
+            try {
+              const path = await saveImageToDevice(settings.avatar, `${shownName} - 头像`)
+              toast.success('头像已保存到相册', path)
+            } catch (err) {
+              toast.error('保存头像失败', safeError(err))
+            }
+          }
+        },
+        {
+          key: 'replace',
+          label: '更换头像',
+          icon: IMAGE_VIEWER_ICONS.replace,
+          onClick: () => {
+            setAvatarViewerOpen(false)
+            window.setTimeout(() => profileAvatarRef.current?.click(), 80)
+          }
+        }
+      ]}
+    />
+    </>
   )
 }
 

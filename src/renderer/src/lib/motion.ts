@@ -15,43 +15,51 @@ export function clamp(value: number, min: number, max: number): number {
 
 export interface PageDragVisual {
   pager: string
+  detail: CSSProperties
   cover: CSSProperties
   lyrics: CSSProperties
+  /** 当前页面索引（0=歌曲详情/百科，1=封面播放页，2=歌词页） */
+  index: number
 }
 
-export type FullPlayerPage = 'cover' | 'lyrics'
+export type FullPlayerPage = 'detail' | 'cover' | 'lyrics'
+
+export const FULL_PLAYER_PAGES: FullPlayerPage[] = ['detail', 'cover', 'lyrics']
+export const FULL_PLAYER_INDEX: Record<FullPlayerPage, number> = { detail: 0, cover: 1, lyrics: 2 }
 
 /**
- * 播放页封面/歌词双页拖拽视觉：
- * 当前页 scale 1 → 0.94、opacity 1 → 0.65，相邻页反向补间；pager 使用 translate3d + calc 保持 GPU 合成。
+ * 播放页 详情/封面/歌词 三页拖拽视觉：
+ * 顺序与 QQ 音乐一致：左=歌曲详情/百科（第 1 个指示点），中=封面（第 2 个），右=歌词（第 3 个）。
+ * 当前页 scale 1 → 0.94、opacity 1 → 0.65，两侧相邻页随进度反向补间；pager 使用百分比 + px 保持 GPU 合成。
  */
 export function getFullPageDragVisual(activePage: FullPlayerPage, x: number, width: number): PageDragVisual {
   const safeWidth = Math.max(1, width)
-  const progress =
-    activePage === 'cover'
-      ? clamp(-x / safeWidth, 0, 1)
-      : clamp(x / safeWidth, 0, 1)
-  return {
-    pager: `translate3d(calc(${activePage === 'cover' ? '0%' : '-100%'} + ${x}px), 0, 0)`,
-    cover: {
-      opacity: activePage === 'cover' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
-      transform: `scale(${activePage === 'cover' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
-    },
-    lyrics: {
-      opacity: activePage === 'lyrics' ? 1 - progress * 0.35 : 0.65 + progress * 0.35,
-      transform: `scale(${activePage === 'lyrics' ? 1 - progress * 0.06 : 0.94 + progress * 0.06})`
+  const idx = FULL_PLAYER_INDEX[activePage] ?? 1
+  const pos = clamp(idx - x / safeWidth, 0, FULL_PLAYER_PAGES.length - 1)
+  const styleFor = (page: FullPlayerPage): CSSProperties => {
+    const f = clamp(1 - Math.abs(pos - FULL_PLAYER_INDEX[page]), 0, 1)
+    return {
+      opacity: 0.65 + f * 0.35,
+      transform: `scale(${0.94 + f * 0.06})`
     }
+  }
+  return {
+    pager: `translate3d(calc(-${idx * 100}% + ${x}px), 0, 0)`,
+    detail: styleFor('detail'),
+    cover: styleFor('cover'),
+    lyrics: styleFor('lyrics'),
+    index: idx
   }
 }
 
-/** 播放页双页拖拽的越界阻尼：往不存在的一侧拖只给 0.28 倍位移，最大不超过页面宽度 0.94。 */
+/** 播放页三页拖拽的越界阻尼：往不存在的一侧拖只给 0.28 倍位移，最大不超过页面宽度 0.94。 */
 export function dampFullPageDrag(activePage: FullPlayerPage, dx: number, width: number): number {
   const safeWidth = Math.max(1, width)
-  const damped = activePage === 'cover' ? (dx > 0 ? dx * PAGE_EDGE_RESISTANCE : dx) : dx < 0 ? dx * PAGE_EDGE_RESISTANCE : dx
-  if (activePage === 'cover') {
-    return clamp(damped, -safeWidth * PAGE_MAX_DRAG_RATIO, safeWidth * PAGE_EDGE_RESISTANCE)
-  }
-  return clamp(damped, -safeWidth * PAGE_EDGE_RESISTANCE, safeWidth * PAGE_MAX_DRAG_RATIO)
+  const idx = FULL_PLAYER_INDEX[activePage] ?? 1
+  let damped = dx
+  if (idx === 0 && dx > 0) damped = dx * PAGE_EDGE_RESISTANCE
+  if (idx === FULL_PLAYER_PAGES.length - 1 && dx < 0) damped = dx * PAGE_EDGE_RESISTANCE
+  return clamp(damped, -safeWidth * PAGE_MAX_DRAG_RATIO, safeWidth * PAGE_MAX_DRAG_RATIO)
 }
 
 export interface SwipeCommitOptions {

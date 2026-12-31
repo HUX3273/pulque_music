@@ -12,6 +12,10 @@ import android.graphics.Color;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.PresetReverb;
+import android.media.audiofx.Virtualizer;
 import android.net.Uri;
 import android.util.Base64;
 import android.os.Build;
@@ -1413,9 +1417,7 @@ public class PulqueNativePlugin extends Plugin {
     @PluginMethod
     public void stopPlaybackService(PluginCall call) {
         try {
-            Intent intent = new Intent(getContext(), PlaybackService.class);
-            intent.setAction(PlaybackService.ACTION_STOP);
-            getContext().startService(intent);
+            PlaybackService.stopImmediately(getContext());
         } catch (Exception ignored) {
         }
         call.resolve();
@@ -1986,6 +1988,160 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("写入标签失败：" + e.getMessage());
+        }
+    }
+
+    // ===================== 听感音效（Android AudioFx，全局混音会话 0） =====================
+    private static Equalizer pqEqualizer;
+    private static BassBoost pqBassBoost;
+    private static Virtualizer pqVirtualizer;
+    private static PresetReverb pqPresetReverb;
+    private static String pqAudioEffectPreset = "off";
+
+    private static void releaseAudioFx() {
+        try { if (pqEqualizer != null) { pqEqualizer.setEnabled(false); pqEqualizer.release(); } } catch (Exception ignored) {}
+        try { if (pqBassBoost != null) { pqBassBoost.setEnabled(false); pqBassBoost.release(); } } catch (Exception ignored) {}
+        try { if (pqVirtualizer != null) { pqVirtualizer.setEnabled(false); pqVirtualizer.release(); } } catch (Exception ignored) {}
+        try { if (pqPresetReverb != null) { pqPresetReverb.setEnabled(false); pqPresetReverb.release(); } } catch (Exception ignored) {}
+        pqEqualizer = null; pqBassBoost = null; pqVirtualizer = null; pqPresetReverb = null;
+    }
+
+    /** 五段锚点增益（dB）：80Hz / 250Hz / 1kHz / 3.5kHz / 9kHz，与桌面端 WebAudio 预设保持一致 */
+    private static float[] effectAnchorGains(String preset) {
+        switch (preset) {
+            case "vocal": return new float[]{-2.5f, -2f, 0.5f, 3.5f, 2.5f};
+            case "bass": return new float[]{7f, 3f, 0f, -0.5f, 1.5f};
+            case "live": return new float[]{2.5f, 0.5f, 1.2f, 2f, 1.5f};
+            case "rock": return new float[]{4f, 2f, -1.5f, 2.5f, 3.5f};
+            case "classical": return new float[]{2f, 0f, 0.5f, 1.5f, 2.5f};
+            case "electronic": return new float[]{5.5f, 1.5f, -1f, 1f, 4f};
+            case "pop": return new float[]{1.5f, -1f, 2.5f, 1.5f, 1f};
+            default: return new float[]{0f, 0f, 0f, 0f, 0f};
+        }
+    }
+
+    private static float effectBassStrength(String preset) {
+        switch (preset) {
+            case "bass": return 760f;
+            case "electronic": return 520f;
+            case "rock": return 380f;
+            case "live": return 160f;
+            case "pop": return 160f;
+            case "classical": return 100f;
+            default: return 0f;
+        }
+    }
+
+    private static float interpolateGain(float[] anchors, float freqHz) {
+        float[] freqs = new float[]{80f, 250f, 1000f, 3500f, 9000f};
+        if (freqHz <= freqs[0]) return anchors[0];
+        if (freqHz >= freqs[freqs.length - 1]) return anchors[anchors.length - 1];
+        for (int i = 0; i < freqs.length - 1; i++) {
+            if (freqHz <= freqs[i + 1]) {
+                float t = (freqHz - freqs[i]) / (freqs[i + 1] - freqs[i]);
+                return anchors[i] + (anchors[i + 1] - anchors[i]) * t;
+            }
+        }
+        return 0f;
+    }
+
+    @PluginMethod
+    public void setAudioEffect(PluginCall call) {
+        String preset = call.getString("preset", "off");
+        if (preset == null) preset = "off";
+        boolean off = "off".equals(preset) || "".equals(preset);
+        boolean anySupported = false;
+        boolean eqOk = false;
+        try {
+            if (off) {
+                releaseAudioFx();
+                pqAudioEffectPreset = "off";
+                JSObject ret = new JSObject();
+                ret.put("supported", true);
+                ret.put("preset", "off");
+                call.resolve(ret);
+                return;
+            }
+            // 复用已有 AudioFx 实例，避免每次切换都重新占用系统音效通道
+            if (pqEqualizer == null) {
+                try { pqEqualizer = new Equalizer(0, 0); } catch (Exception ignored) { pqEqualizer = null; }
+            }
+            if (pqEqualizer != null) {
+                try {
+                    short[] bandRange = pqEqualizer.getBandLevelRange();
+                    short minLevel = bandRange != null && bandRange.length >= 2 ? bandRange[0] : (short) -1500;
+                    short maxLevel = bandRange != null && bandRange.length >= 2 ? bandRange[1] : (short) 1500;
+                    float[] anchors = effectAnchorGains(preset);
+                    short bands = pqEqualizer.getNumberOfBands();
+                    for (short b = 0; b < bands; b++) {
+                        int centerMilliHz = pqEqualizer.getCenterFreq(b);
+                        float freqHz = centerMilliHz / 1000f;
+                        float db = interpolateGain(anchors, freqHz);
+                        int milliBel = Math.round(db * 100f);
+                        short level = (short) Math.max(minLevel, Math.min(maxLevel, milliBel));
+                        pqEqualizer.setBandLevel(b, level);
+                    }
+                    pqEqualizer.setEnabled(true);
+                    eqOk = true;
+                    anySupported = true;
+                } catch (Exception ignored) {
+                    try { pqEqualizer.release(); } catch (Exception ignored2) {}
+                    pqEqualizer = null;
+                }
+            }
+            float bass = effectBassStrength(preset);
+            try {
+                if (pqBassBoost == null) pqBassBoost = new BassBoost(0, 0);
+                if (bass > 0) {
+                    short[] strengthRange = pqBassBoost.getStrengthSupported() ? new short[]{0, 1000} : null;
+                    if (strengthRange != null) {
+                        pqBassBoost.setStrength((short) Math.max(0, Math.min(1000, Math.round(bass))));
+                        pqBassBoost.setEnabled(true);
+                        anySupported = true;
+                    }
+                } else {
+                    pqBassBoost.setEnabled(false);
+                }
+            } catch (Exception ignored) {
+                if (pqBassBoost != null) { try { pqBassBoost.release(); } catch (Exception ignored2) {} pqBassBoost = null; }
+            }
+            boolean live = "live".equals(preset);
+            try {
+                if (pqVirtualizer == null) pqVirtualizer = new Virtualizer(0, 0);
+                if (live && pqVirtualizer.getStrengthSupported()) {
+                    pqVirtualizer.setStrength((short) 620);
+                    pqVirtualizer.setEnabled(true);
+                    anySupported = true;
+                } else {
+                    pqVirtualizer.setEnabled(false);
+                }
+            } catch (Exception ignored) {
+                if (pqVirtualizer != null) { try { pqVirtualizer.release(); } catch (Exception ignored2) {} pqVirtualizer = null; }
+            }
+            try {
+                if (pqPresetReverb == null) pqPresetReverb = new PresetReverb(0, 0);
+                if (live) {
+                    pqPresetReverb.setPreset(PresetReverb.PRESET_LARGEROOM);
+                    pqPresetReverb.setEnabled(true);
+                    anySupported = true;
+                } else {
+                    pqPresetReverb.setEnabled(false);
+                }
+            } catch (Exception ignored) {
+                if (pqPresetReverb != null) { try { pqPresetReverb.release(); } catch (Exception ignored2) {} pqPresetReverb = null; }
+            }
+            pqAudioEffectPreset = preset;
+            JSObject ret = new JSObject();
+            ret.put("supported", anySupported);
+            ret.put("preset", preset);
+            ret.put("eq", eqOk);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("supported", anySupported);
+            ret.put("preset", preset);
+            ret.put("error", e.getMessage());
+            call.resolve(ret);
         }
     }
 

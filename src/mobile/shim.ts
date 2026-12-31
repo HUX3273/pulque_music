@@ -264,7 +264,10 @@ export function installMobileShim(): void {
       quit: async () => {
         await App.exitApp()
       },
-      setStatusBarTheme: applyStatusBar
+      setStatusBarTheme: applyStatusBar,
+      setAudioEffect: async (options: { preset: string }) => {
+        return PulqueNative.setAudioEffect(options)
+      }
     },
     store: {
       get: readStore,
@@ -362,7 +365,8 @@ export function installMobileShim(): void {
         return callApi('clearCache')
           .then(() => true)
           .catch(() => true)
-      }
+      },
+      autoCleanCache: () => callApi('autoCleanCache')
     },
     downloads: {
       list: () => callDownloads('list'),

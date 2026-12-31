@@ -3,7 +3,7 @@ import type { DesktopLyricPayload } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore } from '@/store/library'
-import { getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
+import { getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
@@ -13,6 +13,8 @@ import { getLyricWindow } from '@/lib/lrc'
 import { compareVersions, safeError } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
+import { runAutoCleanupIfNeeded } from '@/lib/autoClean'
+import { applyAudioEffect } from '@/lib/audioEffects'
 const TitleBar = lazy(() => import('@/components/TitleBar').then((m) => ({ default: m.TitleBar })))
 const Sidebar = lazy(() => import('@/components/Sidebar').then((m) => ({ default: m.Sidebar })))
 const PlayerBar = lazy(() => import('@/components/PlayerBar').then((m) => ({ default: m.PlayerBar })))
@@ -112,6 +114,8 @@ export default function App() {
   const homeTab = useAppStore((s) => s.homeTab)
   const mainRef = useRef<HTMLDivElement | null>(null)
   const playbackEngagedRef = useRef(false)
+  const quitInFlightRef = useRef(false)
+  const bootAtRef = useRef(Date.now())
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [pageHidden, setPageHidden] = useState(
@@ -154,6 +158,37 @@ export default function App() {
       if (typeof fn === 'function') fn(theme).catch(() => undefined)
     }
   }, [theme, accent, reduceMotion])
+
+  // 恢复上次选择的听感音效（关闭时也会显式关闭处理，避免残留均衡）
+  useEffect(() => {
+    applyAudioEffect(settings.audioEffect || 'off').catch(() => undefined)
+  }, [settings.audioEffect])
+
+  // 自动清洗：启动后延迟执行、每 30 分钟一次、回到前台时补一次（内部 10 分钟节流）
+  useEffect(() => {
+    let disposed = false
+    const run = () => {
+      if (document.visibilityState === 'hidden') return
+      runAutoCleanupIfNeeded()
+        .then((res) => {
+          if (disposed || !res) return
+          window.dispatchEvent(new CustomEvent('pulque:auto-clean-done', { detail: res }))
+        })
+        .catch(() => undefined)
+    }
+    const first = window.setTimeout(run, 6000)
+    const timer = window.setInterval(run, 30 * 60 * 1000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') run()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      disposed = true
+      window.clearTimeout(first)
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
 
   useEffect(() => {
     const onOpenUpdate = () => {
@@ -264,7 +299,14 @@ export default function App() {
         app.back()
         return
       }
-      window.pulque.app.quit().catch(() => undefined)
+      if (quitInFlightRef.current) return
+      quitInFlightRef.current = true
+      // 退出前先定格当前歌曲与进度、暂停播放并清掉通知服务，再让原生结束 Activity
+      prepareForAppExit()
+        .catch(() => undefined)
+        .finally(() => {
+          window.pulque.app.quit().catch(() => undefined)
+        })
     }
     window.addEventListener('pulque:back', onBack)
     return () => window.removeEventListener('pulque:back', onBack)
@@ -476,7 +518,7 @@ export default function App() {
   }, [currentTrack, isPlaying, queueLength, coverOverrides])
 
   useEffect(() => {
-    if (!isMobileApp()) return
+    if (!isMobileApp() || quitInFlightRef.current) return
     const playback = (window.pulque as any).playback
     if (!playback) return
     if (!currentTrack) {
@@ -522,10 +564,11 @@ export default function App() {
   }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides])
 
   useEffect(() => {
-    if (!isMobileApp() || !currentTrack) return
+    if (!isMobileApp() || !currentTrack || quitInFlightRef.current) return
     const playback = (window.pulque as any).playback
     if (!playback?.updateProgress) return
     const timer = window.setInterval(() => {
+      if (quitInFlightRef.current) return
       const p = usePlayerStore.getState()
       playback.updateProgress({ position: p.currentTime || 0, isPlaying: p.isPlaying })
     }, 1000)
@@ -537,6 +580,8 @@ export default function App() {
     const playback = (window.pulque as any).playback
     if (!playback?.onAction) return
     const off = playback.onAction(async (action: string, data?: any) => {
+      // 冷启动恢复后的短暂窗口内忽略上一次会话残留的通知栏/媒体按键指令，杜绝重启后自动续播
+      if (!playbackEngagedRef.current && Date.now() - bootAtRef.current < 2600) return
       const p = usePlayerStore.getState()
       if (action === 'play') {
         if (!p.isPlaying) await p.togglePlay()
@@ -796,7 +841,7 @@ export default function App() {
       case 'downloads':
         return <MobileDownloadsPage />
       case 'settings':
-        return <MobileSettingsPage />
+        return <MobileSettingsPage initialSub={page.sub} />
       case 'history':
         return <MobileHistoryPage />
       case 'square':

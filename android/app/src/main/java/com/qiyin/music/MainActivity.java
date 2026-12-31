@@ -31,6 +31,7 @@ public class MainActivity extends BridgeActivity {
     private ImageView launchCover;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean snapshotShown = false;
+    private boolean appWentBackground = false;
     private int snapshotToken = 0;
     private int launchRevealToken = 0;
 
@@ -190,7 +191,8 @@ public class MainActivity extends BridgeActivity {
             ViewGroup content = findViewById(android.R.id.content);
             if (content == null || resumeCover != null) return;
             resumeCover = new ImageView(this);
-            resumeCover.setScaleType(ImageView.ScaleType.FIT_XY);
+            // 快照与当前画面保持等比：后续按宽高比在 CENTER_CROP / FIT_CENTER 间选择，禁止 FIT_XY 拉伸变形
+            resumeCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
             resumeCover.setBackgroundColor(Color.parseColor("#080b10"));
             resumeCover.setClickable(false);
             resumeCover.setFocusable(false);
@@ -205,17 +207,36 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void showSnapshotCover() {
+    /** 显示后台前的画面快照；返回是否成功盖住（尺寸差异过大/无可用快照时返回 false，直接等 WebView 自己恢复）。 */
+    private boolean showSnapshotCover() {
         try {
             if (resumeCover == null) installResumeCover();
-            if (resumeCover == null || sLastSnapshot == null || sLastSnapshot.isRecycled()) return;
+            if (resumeCover == null || sLastSnapshot == null || sLastSnapshot.isRecycled()) return false;
+            // 快照尺寸/宽高比与当前窗口差异过大时不要硬拉伸或裁切，避免“形变/错位”的观感
+            View decor = getWindow().getDecorView();
+            int dw = decor != null ? decor.getWidth() : 0;
+            int dh = decor != null ? decor.getHeight() : 0;
+            int sw = sLastSnapshot.getWidth();
+            int sh = sLastSnapshot.getHeight();
+            if (dw > 0 && dh > 0 && sw > 0 && sh > 0) {
+                double snapRatio = (double) sw / (double) sh;
+                double viewRatio = (double) dw / (double) dh;
+                if (Math.abs(snapRatio - viewRatio) / viewRatio > 0.04) {
+                    return false;
+                }
+                resumeCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            } else {
+                resumeCover.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            }
             resumeCover.animate().cancel();
             resumeCover.setImageBitmap(sLastSnapshot);
             resumeCover.setAlpha(1f);
             resumeCover.setVisibility(View.VISIBLE);
             resumeCover.bringToFront();
             snapshotShown = true;
+            return true;
         } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -273,8 +294,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 快照盖住画面后，监听 WebView 恢复后的第一帧绘制；首帧画出后再停留 90ms 淡出，
-     * 若设备较慢迟迟没有绘制回调，则 420ms 后兜底淡出，避免遮罩滞留。
+     * 快照盖住画面后，监听 WebView 恢复后的第一帧绘制；首帧画出并停稳 130ms 后再淡出，
+     * 若设备较慢迟迟没有绘制回调，则 760ms 后兜底淡出，避免 WebView 首帧未出就提前露出黑屏。
      */
     private void revealAfterFirstDraw() {
         if (!snapshotShown || resumeCover == null) return;
@@ -285,7 +306,7 @@ public class MainActivity extends BridgeActivity {
             fadeOutCover();
         };
         if (webView == null) {
-            mainHandler.postDelayed(reveal, 240);
+            mainHandler.postDelayed(reveal, 300);
             return;
         }
         try {
@@ -299,7 +320,7 @@ public class MainActivity extends BridgeActivity {
                     }
                 } catch (Exception ignored) {
                 }
-                webView.post(() -> mainHandler.postDelayed(reveal, 90));
+                webView.post(() -> mainHandler.postDelayed(reveal, 130));
             };
             vto.addOnDrawListener(holder[0]);
             mainHandler.postDelayed(() -> {
@@ -311,9 +332,9 @@ public class MainActivity extends BridgeActivity {
                 } catch (Exception ignored) {
                 }
                 reveal.run();
-            }, 420);
+            }, 760);
         } catch (Exception ignored) {
-            mainHandler.postDelayed(reveal, 240);
+            mainHandler.postDelayed(reveal, 300);
         }
         try {
             webView.postInvalidateOnAnimation();
@@ -330,7 +351,7 @@ public class MainActivity extends BridgeActivity {
             snapshotShown = false;
             resumeCover.animate()
                     .alpha(0f)
-                    .setDuration(220)
+                    .setDuration(170)
                     .setInterpolator(new DecelerateInterpolator())
                     .withEndAction(() -> {
                         if (resumeCover != null) {
@@ -367,18 +388,22 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {
         }
         super.onPause();
-        keepWebViewAlive();
+        // 正在退出应用时不要再把 WebView 拉回运行态，否则 HTML5 音频会在后台继续播放并自动切到下一首
+        if (!isFinishing() && !isChangingConfigurations()) keepWebViewAlive();
     }
 
     @Override
     public void onResume() {
         super.onResume();
         keepWebViewAlive();
-        if (sLastSnapshot != null && !isFinishing()) {
-            if (resumeCover == null || resumeCover.getVisibility() != View.VISIBLE) {
-                showSnapshotCover();
-            }
-            revealAfterFirstDraw();
+        // 只有真正切到后台再回来（经过 onStop）才用快照盖住；下拉通知栏/系统弹窗导致的 onPause 不显示快照，避免无谓遮挡
+        boolean fromBackground = appWentBackground;
+        appWentBackground = false;
+        boolean coverVisible = resumeCover != null && resumeCover.getVisibility() == View.VISIBLE;
+        if ((fromBackground || coverVisible) && sLastSnapshot != null && !isFinishing()) {
+            boolean shown = coverVisible;
+            if (!shown) shown = showSnapshotCover();
+            if (shown) revealAfterFirstDraw();
         }
     }
 
@@ -391,14 +416,26 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onStop() {
+        appWentBackground = true;
         PlaybackService.setAppInForeground(false);
         super.onStop();
-        // Capacitor 的 super.onStop() 会暂停 WebView 渲染/计时器，这里在之后重新保活，配合快照遮罩消除回前台空白
-        keepWebViewAlive();
+        // Capacitor 的 super.onStop() 会暂停 WebView 渲染/计时器，这里在之后重新保活，配合快照遮罩消除回前台空白；
+        // 退出应用（isFinishing）时绝不能重新保活，否则退出后音乐仍会继续播并跳到下一首
+        if (!isFinishing() && !isDestroyed()) keepWebViewAlive();
     }
 
     @Override
     public void onDestroy() {
+        if (isFinishing()) {
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().onPause();
+                    getBridge().getWebView().pauseTimers();
+                }
+            } catch (Exception ignored) {
+            }
+            PlaybackService.stopImmediately(this);
+        }
         if (launchCover != null) {
             launchCover.animate().cancel();
             launchCover.setImageDrawable(null);

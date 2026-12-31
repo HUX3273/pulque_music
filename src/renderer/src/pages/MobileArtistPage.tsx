@@ -19,6 +19,9 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { SwipePager } from '@/components/SwipePager'
+import { ImageViewerModal, IMAGE_VIEWER_ICONS } from '@/components/ImageViewerModal'
+import { fetchArtistCached, peekArtistMemory, peekArtistMemoryAge, ARTIST_MEMORY_FRESH_MS } from '@/lib/artistCache'
+import { saveImageToDevice } from '@/lib/saveImage'
 import { isFavoriteTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
@@ -95,10 +98,11 @@ export function MobileArtistPage({ id }: { id: string }) {
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
 
-  const [detail, setDetail] = useState<ArtistDetail | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [detail, setDetail] = useState<ArtistDetail | null>(() => peekArtistMemory(id) || null)
+  const [loading, setLoading] = useState(() => !peekArtistMemory(id))
   const [error, setError] = useState('')
-  const [tab, setTab] = useState<ArtistTab>('songs')
+  const [tab, setTab] = useState<ArtistTab>('wiki')
+  const [imageViewerOpen, setImageViewerOpen] = useState(false)
   const [sort, setSort] = useState<SongSort>('hot')
   const [filter, setFilter] = useState<SongFilter>('all')
   const [sortOpen, setSortOpen] = useState(false)
@@ -121,24 +125,35 @@ export function MobileArtistPage({ id }: { id: string }) {
   const loadSeqRef = useRef(0)
   const likeTimerRef = useRef<number | null>(null)
 
-  const load = async () => {
+  const load = async (opts?: { force?: boolean; silent?: boolean }) => {
     const seq = ++loadSeqRef.current
-    setLoading(true)
+    const cached = peekArtistMemory(id)
+    if (cached) {
+      // 立即展示内存缓存，避免每次进入歌手页都先闪骨架屏/重新等待网络
+      setDetail(cached)
+      setLoading(false)
+    } else if (!opts?.silent) {
+      setLoading(true)
+    }
     setError('')
     let timer: number | undefined
     try {
       const data = await Promise.race([
-        window.pulque.api.artist(id),
+        fetchArtistCached(id, { force: opts?.force }),
         new Promise<never>((_, reject) => {
           timer = window.setTimeout(() => reject(new Error('加载超时，请检查网络后重试')), 15000)
         })
       ])
       if (seq !== loadSeqRef.current) return
-      setDetail(data)
-      setImgReady(false)
+      setDetail((prev) => {
+        if (!prev || prev.id !== data.id) setImgReady(false)
+        return data
+      })
+      setError('')
     } catch (err) {
       if (seq !== loadSeqRef.current) return
-      setError(err instanceof Error ? err.message : '歌手信息加载失败')
+      // 有缓存时静默刷新失败不打断浏览
+      if (!cached) setError(err instanceof Error ? err.message : '歌手信息加载失败')
     } finally {
       if (timer) window.clearTimeout(timer)
       if (seq === loadSeqRef.current) setLoading(false)
@@ -146,9 +161,11 @@ export function MobileArtistPage({ id }: { id: string }) {
   }
 
   useEffect(() => {
-    setDetail(null)
+    const cached = peekArtistMemory(id)
+    setDetail(cached || null)
+    setLoading(!cached)
     setError('')
-    setTab('songs')
+    setTab('wiki')
     setSort('hot')
     setFilter('all')
     setFilterOpen(false)
@@ -157,9 +174,18 @@ export function MobileArtistPage({ id }: { id: string }) {
     setDescExpanded(false)
     setActionTrack(null)
     setMoreOpen(false)
+    setImageViewerOpen(false)
     setIndicator({ left: 0, width: 0, ready: false })
     setFollowed(Boolean(readFollowed()[id]))
-    load().catch(() => undefined)
+    if (cached) {
+      setImgReady(false)
+      // 缓存超过新鲜期时后台静默刷新（stale-while-revalidate），不阻塞滑动与浏览
+      if (peekArtistMemoryAge(id) > ARTIST_MEMORY_FRESH_MS) {
+        load({ force: true, silent: true }).catch(() => undefined)
+      }
+    } else {
+      load().catch(() => undefined)
+    }
     return () => {
       loadSeqRef.current += 1
     }
@@ -779,7 +805,21 @@ export function MobileArtistPage({ id }: { id: string }) {
       ) : (
         <div className="qqa-content">
           <div className="qqa-hero">
-            <div className="qqa-hero-bg">
+            <div
+              className="qqa-hero-bg qqa-hero-bg-clickable"
+              role="button"
+              tabIndex={0}
+              aria-label={`查看 ${detail.name} 的歌手图片大图`}
+              onClick={() => {
+                if (detail.pic) setImageViewerOpen(true)
+              }}
+              onKeyDown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && detail.pic) {
+                  e.preventDefault()
+                  setImageViewerOpen(true)
+                }
+              }}
+            >
               {detail.pic ? (
                 <img
                   className={`qqa-hero-img${imgReady ? ' ready' : ''}`}
@@ -984,6 +1024,33 @@ export function MobileArtistPage({ id }: { id: string }) {
           </div>
         </div>
       )}
+
+      <ImageViewerModal
+        open={imageViewerOpen && Boolean(detail?.pic)}
+        onClose={() => setImageViewerOpen(false)}
+        src={detail?.pic ? hiResPic(detail.pic) : ''}
+        alt={detail?.name || '歌手'}
+        shape="circle"
+        title={detail?.name}
+        subtitle={detail?.briefDesc ? '点击下方保存歌手高清图片' : '歌手高清图片'}
+        fallbackText={detail?.name?.slice(0, 1)}
+        actions={[
+          {
+            key: 'save',
+            label: '保存图片',
+            icon: IMAGE_VIEWER_ICONS.save,
+            onClick: async () => {
+              if (!detail?.pic) return
+              try {
+                const path = await saveImageToDevice(hiResPic(detail.pic), `${detail.name} - 歌手图片`)
+                toast.success('歌手图片已保存到相册', path)
+              } catch (err) {
+                toast.error('保存歌手图片失败', err instanceof Error ? err.message : String(err))
+              }
+            }
+          }
+        ]}
+      />
 
       {actionTrack && (
         <div className="qqa-sheet-mask" onClick={() => setActionTrack(null)}>

@@ -221,6 +221,10 @@ const LEGACY_CACHE_PREFIX = 'pulque_offline_cache_v1:'
 const API_CACHE_MAX_ENTRIES = 60
 const API_CACHE_MAX_ENTRY_CHARS = 180_000
 const API_CACHE_MAX_TOTAL_CHARS = 1_400_000
+/** 内存缓存上限：超出后按最近保存时间淘汰，避免长时间浏览把 WebView 内存撑爆 */
+const API_CACHE_MEM_MAX_ENTRIES = 120
+/** 过期超过 24 小时的缓存不再保留（超过 1 天的旧响应断网兜底价值也很低） */
+const API_CACHE_STALE_KEEP_MS = 24 * 60 * 60 * 1000
 
 class MobileCache {
   private mem = new Map<string, MobileCacheEntry>()
@@ -308,7 +312,57 @@ class MobileCache {
 
   set(key: string, value: unknown, ttlMs: number): void {
     this.mem.set(key, { expiresAt: Date.now() + ttlMs, savedAt: Date.now(), value })
+    if (this.mem.size > API_CACHE_MEM_MAX_ENTRIES) this.prune()
     this.schedulePersist()
+  }
+
+  /**
+   * 清理过期过久/损坏的缓存并控制内存条目上限；返回删除的条目数与释放的大致字符数。
+   * 仅清理明显无效的数据，不触碰仍在有效期或 24 小时内可用于断网兜底的缓存。
+   */
+  prune(now = Date.now()): { removed: number; freedChars: number } {
+    let removed = 0
+    let freedChars = 0
+    const measure = (entry: MobileCacheEntry): number => {
+      try {
+        return JSON.stringify(entry).length
+      } catch {
+        return 0
+      }
+    }
+    for (const [key, entry] of Array.from(this.mem.entries())) {
+      const broken = !entry || typeof entry !== 'object' || entry.value === undefined
+      const tooOld = Boolean(entry && Number(entry.expiresAt || 0) + API_CACHE_STALE_KEEP_MS < now)
+      if (broken || tooOld) {
+        freedChars += measure(entry)
+        this.mem.delete(key)
+        removed += 1
+      }
+    }
+    if (this.mem.size > API_CACHE_MEM_MAX_ENTRIES) {
+      const list = Array.from(this.mem.entries()).sort(
+        (a, b) => (a[1]?.savedAt || 0) - (b[1]?.savedAt || 0)
+      )
+      const overflow = list.slice(0, this.mem.size - API_CACHE_MEM_MAX_ENTRIES)
+      for (const [key, entry] of overflow) {
+        freedChars += measure(entry)
+        this.mem.delete(key)
+        removed += 1
+      }
+    }
+    if (removed > 0) {
+      this.flush()
+    }
+    return { removed, freedChars }
+  }
+
+  stats(): { entries: number; expired: number } {
+    let expired = 0
+    const now = Date.now()
+    for (const entry of this.mem.values()) {
+      if (!entry || (entry.expiresAt || 0) <= now) expired += 1
+    }
+    return { entries: this.mem.size, expired }
   }
 
   private schedulePersist(): void {
@@ -2281,6 +2335,12 @@ export class MobileMusicApi {
 
   clearCache(): void {
     this.cache.clear()
+  }
+
+  /** 自动清洗接口缓存：过期过久/损坏条目与超量内存条目，返回清理统计。 */
+  autoCleanCache(): { removed: number; freedChars: number; entries: number } {
+    const res = this.cache.prune()
+    return { ...res, entries: this.cache.stats().entries }
   }
 
   async fetchJson(

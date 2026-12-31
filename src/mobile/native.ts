@@ -63,6 +63,7 @@ export interface PulqueNativePlugin {
   deleteCachedCover(options: { key?: string; filePath?: string }): Promise<{ deleted: boolean }>
   coverCacheStats(): Promise<{ count: number; bytes: number }>
   clearCoverCache(): Promise<{ ok: boolean }>
+  setAudioEffect(options: { preset: string }): Promise<{ supported?: boolean; preset?: string; eq?: boolean }>
   webdavRequest(options: {
     url: string
     method: string

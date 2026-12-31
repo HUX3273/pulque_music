@@ -4,6 +4,7 @@ import { Check } from 'lucide-react'
 import type { DownloadQuality } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
 import { useLibraryStore } from '@/store/library'
+import { useAppStore } from '@/store/app'
 import { usePlayerStore } from '@/store/player'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
@@ -12,6 +13,7 @@ import { toast } from '@/store/toast'
 import { cn, formatBytes, formatDateTime, safeError } from '@/lib/utils'
 import { maskCloudPhone } from '@shared/cloudPhone'
 import { clearAllCoverCache, getCoverCacheStats, useCoverCacheVersion } from '@/lib/coverCache'
+import { getLastAutoCleanResult, runAutoCleanup, type AutoCleanResult } from '@/lib/autoClean'
 import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
@@ -180,7 +182,7 @@ function SetRow({
   )
 }
 
-export function MobileSettingsPage() {
+export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = {}) {
   const settings = useSettingsStore((s) => s.settings)
   const update = useSettingsStore((s) => s.update)
   const reset = useSettingsStore((s) => s.reset)
@@ -195,7 +197,7 @@ export function MobileSettingsPage() {
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
 
   const [version, setVersion] = useState(() => (typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : ''))
-  const [profileOpen, setProfileOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(initialSub === 'profile')
   const [cloudOpen, setCloudOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
   const [lyricColorOpen, setLyricColorOpen] = useState(false)
@@ -205,6 +207,8 @@ export function MobileSettingsPage() {
   const [mfUrlError, setMfUrlError] = useState('')
   const coverCacheVersion = useCoverCacheVersion()
   const coverStats = useMemo(() => getCoverCacheStats(), [coverCacheVersion])
+  const [lastClean, setLastClean] = useState<AutoCleanResult | null>(() => getLastAutoCleanResult())
+  const [cleaningNow, setCleaningNow] = useState(false)
   // 歌词加载/清除会更新 store，用它驱动持久化缓存统计重新读取
   const lyricRuntimeCount = useLyricsStore((s) => Object.keys(s.cache).length)
   const lyricStats = useMemo(() => getLyricsCacheStats(), [lyricRuntimeCount])
@@ -230,6 +234,39 @@ export function MobileSettingsPage() {
       .then((info) => setVersion(String(info?.version || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''))))
       .catch(() => undefined)
   }, [loadSyncStatus])
+
+  useEffect(() => {
+    const onClean = (e: Event) => {
+      const detail = (e as CustomEvent<AutoCleanResult>).detail
+      if (detail) setLastClean(detail)
+    }
+    window.addEventListener('pulque:auto-clean-done', onClean)
+    return () => window.removeEventListener('pulque:auto-clean-done', onClean)
+  }, [])
+
+  const cleanNow = async () => {
+    if (cleaningNow) return
+    setCleaningNow(true)
+    try {
+      const res = await runAutoCleanup()
+      setLastClean(res)
+      window.dispatchEvent(new CustomEvent('pulque:auto-clean-done', { detail: res }))
+      const freed = formatBytes(res.freedTotalBytes || 0)
+      const deduped =
+        res.removedLocalTracks + res.removedFavorites + res.mergedHistory + res.removedPlaylistTracks + res.removedFolders
+      toast.success(
+        '自动清洗完成',
+        `释放 ${freed}${res.removedApiEntries ? ` · 接口缓存 ${res.removedApiEntries} 条` : ''}${
+          res.removedCoverFiles ? ` · 封面 ${res.removedCoverFiles} 张` : ''
+        }${deduped ? ` · 去重 ${deduped} 项` : ''}`,
+        2400
+      )
+    } catch (err) {
+      toast.error('自动清洗失败', safeError(err))
+    } finally {
+      setCleaningNow(false)
+    }
+  }
 
   const checkUpdate = () => {
     window.dispatchEvent(new CustomEvent('pulque:open-update'))
@@ -391,6 +428,31 @@ export function MobileSettingsPage() {
 
       <div className="qq-set-group-label">缓存与存储</div>
       <div className="qq-set-group">
+        <SetRow
+          title="自动清洗缓存与重复数据"
+          sub={
+            cleaningNow
+              ? '正在清理过期缓存与重复歌曲数据…'
+              : lastClean
+                ? `上次清洗 ${formatDateTime(lastClean.at)} · 释放 ${formatBytes(lastClean.freedTotalBytes || 0)}${
+                    lastClean.removedApiEntries || lastClean.removedCoverFiles || lastClean.removedLocalTracks + lastClean.removedFavorites + lastClean.mergedHistory > 0
+                      ? ` · 接口 ${lastClean.removedApiEntries} 条 / 封面 ${lastClean.removedCoverFiles} 张 / 去重 ${
+                          lastClean.removedLocalTracks + lastClean.removedFavorites + lastClean.mergedHistory + lastClean.removedPlaylistTracks + lastClean.removedFolders
+                        } 项`
+                      : ' · 数据已很干净'
+                  }`
+                : '启动、回到前台及每 30 分钟自动清理过期接口缓存、超量封面缓存与重复数据'
+          }
+          right={
+            <>
+              <span className="qq-set-value">{cleaningNow ? '清洗中…' : '立即清洗'}</span>
+              <QqChevronRight size={22} />
+            </>
+          }
+          onClick={() => {
+            cleanNow().catch(() => undefined)
+          }}
+        />
         <SetRow
           title="封面缓存"
           sub={
@@ -663,7 +725,10 @@ export function MobileSettingsPage() {
 
       <ProfileSettingsSubpage
         open={profileOpen}
-        onClose={() => setProfileOpen(false)}
+        onClose={() => {
+          setProfileOpen(false)
+          if (initialSub === 'profile') useAppStore.getState().back()
+        }}
         onOpenCloud={() => {
           setProfileOpen(false)
           setCloudOpen(true)
