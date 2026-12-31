@@ -7,6 +7,36 @@ import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
 import { buildFavoriteMetaIndex, dedupeSameTracks, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
+function emitFavoriteAdded(tracks: Track[]): void {
+  if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  try {
+    window.dispatchEvent(new CustomEvent('pulque:favorite-added', { detail: { tracks } }))
+  } catch {
+    // 忽略事件派发失败
+  }
+}
+
+/** 本地日期键（避免 UTC 跨天偏移导致“今日收听”在凌晨错位） */
+export function localDateKey(ts: number = Date.now()): string {
+  const d = new Date(ts)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function sanitizeDailyPlays(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue
+    const n = Number(value)
+    if (!Number.isFinite(n) || n <= 0) continue
+    out[key] = Math.min(100000, Math.floor(n))
+  }
+  return out
+}
+
 interface LibraryState extends LibraryData {
   hydrated: boolean
   hydrate: (data: Partial<LibraryData> | null) => void
@@ -67,7 +97,8 @@ const EMPTY: LibraryData = {
   lyricOverrides: {},
   coverOverrides: {},
   sourceOverrides: {},
-  lyricOffsets: {}
+  lyricOffsets: {},
+  dailyPlays: {}
 }
 
 function snapshot(state: LibraryState): LibraryData {
@@ -84,7 +115,8 @@ function snapshot(state: LibraryState): LibraryData {
     lyricOverrides: state.lyricOverrides || {},
     coverOverrides: state.coverOverrides || {},
     sourceOverrides: state.sourceOverrides || {},
-    lyricOffsets: state.lyricOffsets || {}
+    lyricOffsets: state.lyricOffsets || {},
+    dailyPlays: state.dailyPlays || {}
   }
 }
 
@@ -168,6 +200,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       coverOverrides,
       sourceOverrides,
       lyricOffsets: d.lyricOffsets && typeof d.lyricOffsets === 'object' ? d.lyricOffsets : {},
+      dailyPlays: sanitizeDailyPlays(d.dailyPlays),
       hydrated: true
     })
   },
@@ -197,6 +230,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
     markFavoriteAction(now)
+    if (!exists) emitFavoriteAdded([track])
     return !exists
   },
   addFavorites: (tracks) => {
@@ -224,6 +258,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ favorites: [...accepted, ...current], syncMeta: { ...meta, favoriteMeta } })
     persistNow()
     markFavoriteAction(now)
+    emitFavoriteAdded(accepted)
     return accepted.length
   },
   removeFavorites: (tracks) => {
@@ -421,7 +456,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       next = [{ id: uid('hist'), track, playedAt: now, playCount: 1 }, ...list]
     }
-    set({ history: next.slice(0, 300) })
+    const todayKey = localDateKey(now)
+    const daily = sanitizeDailyPlays(get().dailyPlays)
+    daily[todayKey] = Math.min(100000, (daily[todayKey] || 0) + 1)
+    const recentKeys = Object.keys(daily).sort()
+    if (recentKeys.length > 31) {
+      for (const key of recentKeys.slice(0, recentKeys.length - 31)) delete daily[key]
+    }
+    set({ history: next.slice(0, 300), dailyPlays: daily })
     schedulePersist()
   },
   removeHistory: (id) => {
@@ -430,7 +472,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   clearHistory: () => {
     const meta = get().syncMeta || {}
-    set({ history: [], syncMeta: { ...meta, historyClearedAt: Date.now() } })
+    set({ history: [], dailyPlays: {}, syncMeta: { ...meta, historyClearedAt: Date.now() } })
     schedulePersist()
   },
   addSearchHistory: (keyword) => {
@@ -573,7 +615,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     const removedFavorites = (s.favorites?.length || 0) - favorites.length
 
-    // 3) 播放历史：同一首歌合并为一条，保留最新播放时间并累加播放次数
+    // 3) 播放历史：同一首歌合并为一条，保留最新播放时间；累计次数取较大值而不是相加，
+    // 避免自动清洗/云同步反复合并同一批历史时播放次数指数膨胀。
     const historyMap = new Map<string, HistoryEntry>()
     let mergedHistory = 0
     for (const entry of s.history || []) {
@@ -581,7 +624,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const key = songIdentityKey(entry.track)
       const prev = historyMap.get(key)
       if (!prev) {
-        historyMap.set(key, { ...entry, playCount: Math.max(1, entry.playCount || 1) })
+        historyMap.set(key, { ...entry, playCount: Math.max(1, Math.min(100000, entry.playCount || 1)) })
       } else {
         mergedHistory += 1
         const newer = (entry.playedAt || 0) >= (prev.playedAt || 0) ? entry : prev
@@ -590,7 +633,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           id: newer.id || prev.id,
           track: newer.track,
           playedAt: Math.max(prev.playedAt || 0, entry.playedAt || 0),
-          playCount: Math.max(1, prev.playCount || 1) + Math.max(1, entry.playCount || 1)
+          playCount: Math.max(1, Math.min(100000, Math.max(prev.playCount || 1, entry.playCount || 1)))
         })
       }
     }
@@ -649,7 +692,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localFolders: Array.isArray(data.localFolders) ? data.localFolders : get().localFolders,
       localFiles: Array.isArray(data.localFiles) ? data.localFiles : get().localFiles,
       lastScanAt: data.lastScanAt ?? get().lastScanAt,
-      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) }
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
+      dailyPlays: data.dailyPlays ? sanitizeDailyPlays(data.dailyPlays) : get().dailyPlays
     })
     persistNow()
   },
@@ -827,7 +871,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       lyricOverrides: data.lyricOverrides || get().lyricOverrides || {},
       coverOverrides: data.coverOverrides || get().coverOverrides || {},
       sourceOverrides,
-      lyricOffsets: data.lyricOffsets || get().lyricOffsets || {}
+      lyricOffsets: data.lyricOffsets || get().lyricOffsets || {},
+      // 今日收听是设备本地计数，云同步历史时绝不能用远端记录覆盖
+      dailyPlays: get().dailyPlays || {}
     })
     persistNow()
   }

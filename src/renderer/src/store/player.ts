@@ -10,13 +10,15 @@ import { toast } from './toast'
 
 export type RightTab = 'lyrics' | 'queue' | 'info'
 
-// 锁屏/切后台时被系统挂起而中断的播放：保持“播放中”状态，回到前台后自动续播
-let backgroundInterrupted = false
+// 锁屏/切后台不再用 JS 强行续播：音频焦点与恢复统一交给 Chromium WebView 的 AudioFocusDelegate 管理
 // 用户主动退出应用（返回键退出/任务被移除）：停止一切播放与自动切歌，并将当前歌曲与进度定格落盘
 let appExiting = false
 let exitPrepared: Promise<void> | null = null
 // audio 元素的 timeupdate 只有约 4Hz；记录最近一次采样时刻，供桌面歌词做平滑时间外推
 let lastTimeUpdatePerf = 0
+/** 同一播放/seek 修订内平滑时间必须单调不回退，避免 timeupdate 校准抖动造成歌词扫色左右卡闪 */
+let smoothRevision = -1
+let smoothMonotonicMs = 0
 /** 手动拖动/点击歌词跳转后的保护窗口，过滤 seek 过程中排队到达的旧 timeupdate，避免进度与歌词扫色回跳 */
 let pendingSeekGuard: { targetMs: number; at: number; expiresAt: number } | null = null
 /** 跳转修订号：桌面歌词行内仅当该值变化才允许进度回退（用于区分用户 seek 与跨桥节拍抖动） */
@@ -582,7 +584,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     exitPrepared = null
     audioEngine.stop()
     clearAutoNext()
-    backgroundInterrupted = false
     lastTimeUpdatePerf = 0
     pendingPosition = position
     audioEngine.setVolume(volume)
@@ -686,6 +687,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     set({ isBuffering: true, error: null })
     try {
+      // 重新起播时重置平滑时间锚点，避免暂停期间累计的 elapsed 让歌词进度瞬间前跳
+      lastTimeUpdatePerf = performance.now()
       await audioEngine.play()
       set({ isPlaying: true, isBuffering: false, isLoading: false })
     } catch (err) {
@@ -1147,10 +1150,10 @@ audioEngine.onTime = (seconds) => {
     if (nowPerf > guard.expiresAt) {
       pendingSeekGuard = null
     } else {
-      // 允许范围：不早于目标 250ms，且不超过“目标 + 经过时间 + 450ms”的合理推进量；
-      // 明显偏离的即 seek 前排队到达的旧 timeupdate，直接丢弃，避免 currentTime 与当前歌词行闪回
+      // 拒绝明显早于 seek 目标的旧 timeupdate（只容忍 35ms 以内的取整误差）；
+      // 同时拒绝远超合理推进量的时间戳，避免排队到达的旧事件让歌词行/扫色进度回跳闪烁
       const maxAhead = guard.targetMs + Math.max(0, nowPerf - guard.at) + 450
-      if (ms < guard.targetMs - 250 || ms > maxAhead) return
+      if (ms < guard.targetMs - 35 || ms > maxAhead) return
       pendingSeekGuard = null
     }
   }
@@ -1176,12 +1179,26 @@ audioEngine.onDuration = (seconds) => {
  */
 export function getSmoothPlaybackTimeMs(): number {
   const s = usePlayerStore.getState()
-  if (!s.isPlaying) return s.currentTime
+  if (!s.isPlaying) {
+    smoothRevision = playbackSeekRevision
+    smoothMonotonicMs = s.currentTime
+    return s.currentTime
+  }
   const elapsed = lastTimeUpdatePerf > 0
     ? Math.min(2000, Math.max(0, performance.now() - lastTimeUpdatePerf))
     : 0
   const max = s.duration > 0 ? Math.max(0, s.duration - 40) : Number.POSITIVE_INFINITY
-  return Math.min(max, s.currentTime + elapsed)
+  let value = Math.min(max, s.currentTime + elapsed)
+  if (smoothRevision !== playbackSeekRevision) {
+    smoothRevision = playbackSeekRevision
+    smoothMonotonicMs = value
+  } else if (value < smoothMonotonicMs) {
+    // 新的 timeupdate 采样可能比上一帧外推值略晚一点；同一播放段内保持单调，避免扫色回退
+    value = Math.min(max, smoothMonotonicMs)
+  } else {
+    smoothMonotonicMs = value
+  }
+  return value
 }
 
 /** 跳转修订号（seek / 切歌 / stop 时递增），供桌面歌词判定同一行内是否发生真实跳转 */
@@ -1203,19 +1220,18 @@ audioEngine.onWaiting = () => {
 }
 audioEngine.onPlaying = () => {
   if (appExiting) return
-  backgroundInterrupted = false
+  lastTimeUpdatePerf = performance.now()
   usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
 }
 audioEngine.onPause = (unexpected) => {
   if (appExiting) return
   const s = usePlayerStore.getState()
   if (s.isLoading) return
-  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-  if (unexpected && hidden && s.isPlaying) {
-    backgroundInterrupted = true
-    return
+  // 音频焦点（其他应用播放/来电/导航打断）与切后台挂起统一由 Chromium WebView 原生处理：
+  // 这里只同步真实播放状态，不再在切后台时保留假的“播放中”，也不在回前台时强行抢焦点续播。
+  if (s.isPlaying || !unexpected) {
+    usePlayerStore.setState({ isPlaying: false })
   }
-  usePlayerStore.setState({ isPlaying: false })
   saveProgressMarker(true)
   persistPlayer()
 }
@@ -1243,19 +1259,5 @@ if (typeof window !== 'undefined') {
   }
 }
 
-if (typeof document !== 'undefined') {
-  const resumeAfterBackground = () => {
-    if (appExiting || document.visibilityState !== 'visible' || !backgroundInterrupted) return
-    backgroundInterrupted = false
-    const s = usePlayerStore.getState()
-    if (!s.isPlaying || !s.currentTrack) return
-    if (audioEngine.audio.paused) {
-      audioEngine.play().catch(() => {
-        backgroundInterrupted = true
-      })
-    }
-  }
-  document.addEventListener('visibilitychange', resumeAfterBackground)
-  window.addEventListener('focus', resumeAfterBackground)
-  window.addEventListener('resume', resumeAfterBackground)
-}
+// 切后台/回前台仅负责持久化播放进度；播放与暂停状态完全跟随 audio 元素真实事件（Chromium 音频焦点）。
+

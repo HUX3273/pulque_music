@@ -54,7 +54,9 @@ public class MainActivity extends BridgeActivity {
         configureWebView();
         installResumeCover();
         installLaunchCover();
-        if (sLastSnapshot != null && !sLastSnapshot.isRecycled()) {
+        // 仅 Activity 重建（如配置变化）时才用上一帧快照遮挡；
+        // 用户主动退出后重新启动属于全新会话，必须直接展示首页/启动图，绝不能先闪出上次退出前的页面截图。
+        if (savedInstanceState != null && sLastSnapshot != null && !sLastSnapshot.isRecycled()) {
             showSnapshotCover();
         }
         requestRuntimePermissions();
@@ -640,6 +642,20 @@ public class MainActivity extends BridgeActivity {
             resumeCover.setImageDrawable(null);
         }
         cancelPendingCapture();
+        if (isFinishing()) {
+            // 退出应用即丢弃上一会话的静态快照，避免同一进程再次冷启动时闪回旧页面
+            foregroundReadyToken++;
+            awaitingForegroundReady = false;
+            snapshotShown = false;
+            Bitmap old = sLastSnapshot;
+            sLastSnapshot = null;
+            if (old != null && !old.isRecycled()) {
+                try {
+                    old.recycle();
+                } catch (Exception ignored) {
+                }
+            }
+        }
         super.onDestroy();
     }
 

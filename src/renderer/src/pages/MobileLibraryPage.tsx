@@ -3,7 +3,7 @@ import type { Track } from '@shared/types'
 import { maskCloudPhone } from '@shared/cloudPhone'
 
 import { useAppStore } from '@/store/app'
-import { useLibraryStore } from '@/store/library'
+import { useLibraryStore, localDateKey } from '@/store/library'
 import { useDownloadsStore, activeDownloadCount } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
 import { useSettingsStore } from '@/store/settings'
@@ -22,6 +22,7 @@ export function MobileLibraryPage() {
   const favorites = useLibraryStore((s) => s.favorites)
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
+  const dailyPlays = useLibraryStore((s) => s.dailyPlays)
   const localTracks = useLibraryStore((s) => s.localTracks)
   const createPlaylist = useLibraryStore((s) => s.createPlaylist)
   const reorderPlaylists = useLibraryStore((s) => s.reorderPlaylists)
@@ -86,16 +87,10 @@ export function MobileLibraryPage() {
   const streakDigits = String(Math.min(99, listenStreak)).padStart(2, '0')
   const openProfile = () => navigate({ name: 'settings', sub: 'profile' })
   const todayPlays = useMemo(() => {
-    const start = new Date()
-    start.setHours(0, 0, 0, 0)
-    const startMs = start.getTime()
-    let total = 0
-    for (const entry of history) {
-      if (!entry?.playedAt || entry.playedAt < startMs) continue
-      total += Math.max(1, Number(entry.playCount) || 1)
-    }
-    return total
-  }, [history])
+    // 只读取独立的当日真实计数；旧版历史里被合并膨胀的 playCount 不再参与统计
+    const n = Number(dailyPlays?.[localDateKey()] || 0)
+    return Number.isFinite(n) && n > 0 ? Math.min(99999, Math.floor(n)) : 0
+  }, [dailyPlays])
   const lastSyncText = useMemo(() => {
     const at = status?.config?.lastSyncAt
     if (!at) return status?.configured ? '尚未同步' : '登录后跨设备同步'

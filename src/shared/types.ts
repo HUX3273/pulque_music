@@ -377,6 +377,8 @@ export interface LibraryData {
   sourceOverrides?: Record<string, SourceOverride>;
   /** 每首歌的歌词快慢调整（键 = songIdentityKey，跨端同步） */
   lyricOffsets?: Record<string, LyricOffsetOverride>;
+  /** 按本地日期（YYYY-MM-DD）累计的真实播放次数，用于“今日收听”，与历史条目的累计 playCount 解耦 */
+  dailyPlays?: Record<string, number>;
 }
 
 export interface PlayerPersist {

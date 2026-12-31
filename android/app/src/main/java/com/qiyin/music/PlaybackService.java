@@ -23,8 +23,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -91,10 +89,6 @@ public class PlaybackService extends Service {
             try {
                 svc.isPlaying = false;
                 svc.foregroundActive = false;
-                svc.focusLostTransient = false;
-                svc.focusLostPermanent = false;
-                svc.focusDucked = false;
-                svc.abandonAudioFocus();
                 svc.coverGeneration++;
                 svc.coverBitmap = null;
                 svc.coverUrl = "";
@@ -357,130 +351,10 @@ public class PlaybackService extends Service {
     private OkHttpClient httpClient;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
-    // 音频焦点（被来电/导航/其他应用播放音频打断时的暂停、闪避与恢复）
-    private AudioManager audioManager;
-    private Object audioFocusRequest;
-    private boolean hasAudioFocus = false;
-    private boolean focusLostTransient = false;
-    private boolean focusLostPermanent = false;
-    private boolean focusDucked = false;
-    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = new AudioManager.OnAudioFocusChangeListener() {
-        @Override
-        public void onAudioFocusChange(int focusChange) {
-            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                focusLostPermanent = true;
-                focusLostTransient = false;
-                focusDucked = false;
-                if (isPlaying || playing || lyricState.playing) {
-                    pauseForAudioFocus(false);
-                } else {
-                    abandonAudioFocus();
-                }
-            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                focusLostTransient = true;
-                focusLostPermanent = false;
-                if (isPlaying || playing || lyricState.playing) {
-                    pauseForAudioFocus(true);
-                }
-            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                // 导航提示音等允许闪避的场景：不暂停，临时压低音量，结束后恢复原音量
-                if (isPlaying && !focusDucked) {
-                    focusDucked = true;
-                    sendAction("audio_focus_duck");
-                }
-            } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-                hasAudioFocus = true;
-                if (focusDucked) {
-                    focusDucked = false;
-                    sendAction("audio_focus_unduck");
-                }
-                if (focusLostTransient) {
-                    focusLostTransient = false;
-                    if (!focusLostPermanent) sendAction("audio_focus_gain");
-                }
-                focusLostPermanent = false;
-            }
-        }
-    };
-
-    private boolean requestAudioFocusIfNeeded() {
-        if (hasAudioFocus) return true;
-        if (audioManager == null) {
-            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        }
-        if (audioManager == null) return true;
-        try {
-            int result;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (audioFocusRequest == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attrs)
-                            // 被其他应用短时占用时暂停并在结束后恢复，而不是一直压低音量听不清
-                            .setWillPauseWhenDucked(true)
-                            .setAcceptsDelayedFocusGain(false)
-                            .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
-                            .build();
-                }
-                result = audioManager.requestAudioFocus((AudioFocusRequest) audioFocusRequest);
-            } else {
-                @SuppressWarnings("deprecation")
-                int legacy = audioManager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-                result = legacy;
-            }
-            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                hasAudioFocus = true;
-                return true;
-            }
-        } catch (Exception ignored) {
-        }
-        return false;
-    }
-
-    private void abandonAudioFocus() {
-        if (audioManager != null) {
-            try {
-                if (Build.VERSION.SDK_INT >= 26) {
-                    if (audioFocusRequest != null) {
-                        audioManager.abandonAudioFocusRequest((AudioFocusRequest) audioFocusRequest);
-                    }
-                } else {
-                    @SuppressWarnings("deprecation")
-                    int ignored = audioManager.abandonAudioFocus(audioFocusListener);
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        hasAudioFocus = false;
-        focusDucked = false;
-    }
-
-    /** 因音频焦点丢失而暂停：同步服务/通知/媒体会话状态，并把打断类型交给 JS 管理自动续播资格。 */
-    private void pauseForAudioFocus(boolean transientLoss) {
-        basePositionMs = currentPosition();
-        baseTimeMs = SystemClock.elapsedRealtime();
-        isPlaying = false;
-        playing = false;
-        lyricState.playing = false;
-        if (transientLoss) {
-            // 保存焦点请求以继续接收系统 GAIN 回调，但不再视为“当前持有焦点”：
-            // 若用户在打断期间手动点播放，必须重新向系统申请，不能直接与对方应用同时出声。
-            hasAudioFocus = false;
-        }
-        if (lyricOverlay != null) lyricOverlay.update(lyricState);
-        setSustainedPlayback(false);
-        if (!transientLoss) abandonAudioFocus();
-        updateSession();
-        try {
-            startForeground(NOTIFICATION_ID, buildNotification());
-            foregroundActive = true;
-        } catch (Exception ignored) {
-        }
-        sendAction(transientLoss ? "audio_focus_loss_transient" : "audio_focus_loss");
-    }
+    // 音频焦点统一由 WebView 内的 Chromium 媒体栈持有：
+    // Android WebView 的 HTMLAudioElement 自带 AudioFocusDelegate（onSuspend/onResume/onStartDucking），
+    // 若服务端再申请一次 AUDIOFOCUS_GAIN，会与同进程的 Chromium 互相抢占，导致刚开始播放就被系统判 LOSS 而暂停。
+    // 因此这里不再申请/放弃音频焦点，仅负责媒体会话、通知栏与前台保活。
 
     /**
      * 锁屏/切到后台时保持 CPU 与 Wi-Fi 不休眠，避免 WebView 的 HTML5 音频被系统挂起
@@ -513,11 +387,6 @@ public class PlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        try {
-            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        } catch (Exception ignored) {
-            audioManager = null;
-        }
         ensureLyricStateLoaded(this);
         lyricOverlay = new DesktopLyricOverlay(this, new DesktopLyricOverlay.Host() {
             @Override
@@ -1087,7 +956,7 @@ public class PlaybackService extends Service {
                 .addCustomAction(new PlaybackState.CustomAction.Builder(
                         ACTION_LYRIC,
                         lyricState.visible ? "关闭桌面歌词" : "开启桌面歌词",
-                        R.drawable.ic_stat_lyrics).build())
+                        lyricState.visible ? R.drawable.ic_dl_toggle_on : R.drawable.ic_dl_toggle_off).build())
                 .addCustomAction(new PlaybackState.CustomAction.Builder(
                         ACTION_LYRIC_LOCK,
                         lyricState.locked ? "解锁桌面歌词" : "锁定桌面歌词",
@@ -1117,10 +986,6 @@ public class PlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             playing = false;
             isPlaying = false;
-            focusLostTransient = false;
-            focusLostPermanent = false;
-            focusDucked = false;
-            abandonAudioFocus();
             coverGeneration++;
             coverBitmap = null;
             coverUrl = "";
@@ -1164,26 +1029,7 @@ public class PlaybackService extends Service {
                 loadCover(newCover);
             }
             boolean newPlaying = intent.getBooleanExtra("isPlaying", false);
-            boolean allowPlay = true;
-            if (newPlaying) {
-                focusLostTransient = false;
-                focusLostPermanent = false;
-                focusDucked = false;
-                if (!requestAudioFocusIfNeeded()) {
-                    // 焦点申请被拒（如通话占用中）：保持暂停并通知 JS 停止播放
-                    allowPlay = false;
-                    basePositionMs = currentPosition();
-                    baseTimeMs = SystemClock.elapsedRealtime();
-                    lyricState.playing = false;
-                    if (lyricOverlay != null) lyricOverlay.update(lyricState);
-                    setSustainedPlayback(false);
-                    sendAction("audio_focus_loss");
-                }
-            } else if (!focusLostTransient && !focusLostPermanent) {
-                // 用户在应用内/通知栏主动暂停才释放焦点；因焦点打断而暂停时保留请求，等系统发回 GAIN
-                abandonAudioFocus();
-            }
-            isPlaying = newPlaying && allowPlay;
+            isPlaying = newPlaying;
             isFavorite = intent.getBooleanExtra("isFavorite", false);
             durationMs = Math.max(0, intent.getLongExtra("duration", 0));
             basePositionMs = Math.max(0, intent.getLongExtra("position", 0));
@@ -1193,17 +1039,6 @@ public class PlaybackService extends Service {
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(isPlaying);
         } else if (ACTION_PLAY.equals(action)) {
-            focusLostTransient = false;
-            focusLostPermanent = false;
-            focusDucked = false;
-            if (!requestAudioFocusIfNeeded()) {
-                // 无法取得焦点时不进入播放态，避免与其他应用同时出声
-                sendAction("audio_focus_loss");
-                updateSession();
-                startForeground(NOTIFICATION_ID, buildNotification());
-                foregroundActive = true;
-                return START_STICKY;
-            }
             isPlaying = true;
             baseTimeMs = SystemClock.elapsedRealtime();
             playing = true;
@@ -1220,10 +1055,6 @@ public class PlaybackService extends Service {
             isPlaying = false;
             playing = false;
             lyricState.playing = false;
-            focusLostTransient = false;
-            focusLostPermanent = false;
-            focusDucked = false;
-            abandonAudioFocus();
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(false);
             updateSession();
@@ -1268,10 +1099,6 @@ public class PlaybackService extends Service {
         playing = false;
         isPlaying = false;
         foregroundActive = false;
-        focusLostTransient = false;
-        focusLostPermanent = false;
-        focusDucked = false;
-        abandonAudioFocus();
         coverGeneration++;
         coverBitmap = null;
         mainHandler.removeCallbacks(actionRetryRunnable);

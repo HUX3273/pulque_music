@@ -46,18 +46,28 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     return widthRef.current
   }
 
-  /** 结束横滑状态：恢复所有面板可见并去掉“只绘制屏幕可视条带”的裁剪 */
+  /**
+   * 结束横滑状态：只去掉“只绘制屏幕可视条带”的裁剪。
+   * 不在落页这一拍把远端面板重新设为可见：歌手页百科/歌曲面板很大，落页瞬间把
+   * visibility:hidden 改回 visible 会强制 WebView 重新栅格化整个 track 图层，
+   * 表现为落到专辑/视频页后画面左右抖一下。远端面板保持隐藏直到下一次拖动/切页前再按需恢复。
+   */
   const endSlide = () => {
     const viewport = viewportRef.current
-    const track = trackRef.current
     if (viewport) {
       viewport.style.clipPath = ''
       viewport.classList.remove('is-sliding')
     }
-    if (track) {
-      for (let i = 0; i < track.children.length; i++) {
-        track.children[i].classList.remove('swipe-pager-away')
-      }
+  }
+
+  const syncPanelVisibility = (idx: number) => {
+    const track = trackRef.current
+    if (!track) return
+    const total = track.children.length
+    for (let i = 0; i < total; i++) {
+      const child = track.children[i] as HTMLElement
+      if (Math.abs(i - idx) > 1) child.classList.add('swipe-pager-away')
+      else child.classList.remove('swipe-pager-away')
     }
   }
 
@@ -100,12 +110,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       viewport.style.clipPath = `inset(${topInset.toFixed(1)}px 0px ${bottomInset.toFixed(1)}px 0px)`
     }
     viewport.classList.add('is-sliding')
-    const total = track.children.length
-    for (let i = 0; i < total; i++) {
-      const child = track.children[i] as HTMLElement
-      if (Math.abs(i - idx) > 1) child.classList.add('swipe-pager-away')
-      else child.classList.remove('swipe-pager-away')
-    }
+    syncPanelVisibility(idx)
   }
 
   /**
@@ -240,6 +245,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
   useEffect(() => {
     if (Math.abs(posRef.current - index) < 0.001) return
     posRef.current = index
+    syncPanelVisibility(index)
     paint(index, 0, true)
     syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps

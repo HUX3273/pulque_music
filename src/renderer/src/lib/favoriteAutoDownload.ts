@@ -10,8 +10,8 @@ import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { isMobileApp } from '@/lib/platform'
 
 const PENDING_PREF_KEY = 'qiyin_favorite_auto_download_pending_v1'
-const MAX_PENDING = 500
-const MAX_PENDING_CHARS = 1_200_000
+
+export const FAVORITE_ADDED_EVENT = 'pulque:favorite-added'
 
 interface PendingFavorite {
   key: string
@@ -43,51 +43,21 @@ async function getNetworkStatus(): Promise<{ connected: boolean; wifi: boolean }
   }
 }
 
-async function loadPending(): Promise<void> {
+async function discardLegacyPending(): Promise<void> {
+  // 1.7.24：旧版本把“流量下收藏过的全部歌曲”长期持久化在待下载队列里，
+  // 每次进入软件只要检测到 WiFi 就会把整批积压歌曲重新加入下载队列，造成大量流量消耗。
+  // 自动下载只响应当前会话内用户明确点的“收藏”，彻底丢弃历史上遗留的积压队列。
+  pending = []
+  pendingKeys = new Set()
   try {
-    const { value } = await Preferences.get({ key: PENDING_PREF_KEY })
-    const parsed = value ? JSON.parse(value) : []
-    if (!Array.isArray(parsed)) return
-    const seen = new Set<string>()
-    const list: PendingFavorite[] = []
-    for (const item of parsed.slice(0, MAX_PENDING)) {
-      const track = item?.track as Track | undefined
-      if (!track || !track.source || !track.id || track.source === 'local') continue
-      const key = typeof item?.key === 'string' && item.key ? item.key : favoriteKey(track)
-      if (seen.has(key)) continue
-      seen.add(key)
-      list.push({
-        key,
-        track,
-        addedAt: Number(item?.addedAt) || Date.now()
-      })
-    }
-    pending = list
-    pendingKeys = seen
+    await Preferences.remove({ key: PENDING_PREF_KEY })
   } catch {
-    // 忽略损坏的待下载记录
+    // 忽略清除失败
   }
 }
 
 async function persistPending(): Promise<void> {
-  try {
-    if (!pending.length) {
-      await Preferences.remove({ key: PENDING_PREF_KEY }).catch(() => undefined)
-      return
-    }
-    let list = [...pending].sort((a, b) => a.addedAt - b.addedAt).slice(-MAX_PENDING)
-    let value = JSON.stringify(list)
-    while (value.length > MAX_PENDING_CHARS && list.length > 1) {
-      list = list.slice(Math.ceil(list.length / 2))
-      value = JSON.stringify(list)
-    }
-    const validKeys = new Set(list.map((item) => item.key))
-    pending = pending.filter((item) => validKeys.has(item.key))
-    pendingKeys = validKeys
-    await Preferences.set({ key: PENDING_PREF_KEY, value }).catch(() => undefined)
-  } catch {
-    // 本地存储失败时保留内存队列，本次运行内仍会在 WiFi 下自动下载
-  }
+  // 待下载队列只保存在内存中，不再跨会话持久化，避免重进软件重复触发积压下载
 }
 
 function removePending(key: string): void {
@@ -175,7 +145,6 @@ function bindFavoritesSubscription(): void {
   useLibraryStore.subscribe((state, prev) => {
     if (state.favorites === prev.favorites) return
     const nextFavorites = state.favorites || []
-    const prevFavorites = prev.favorites || []
 
     // 取消收藏的歌曲不再自动下载
     if (pending.length) {
@@ -186,12 +155,17 @@ function bindFavoritesSubscription(): void {
         void persistPending()
       }
     }
+  })
+}
 
-    const prevKeys = new Set(prevFavorites.map(favoriteKey))
-    const added = nextFavorites.filter((track) => !prevKeys.has(favoriteKey(track)))
-    if (added.length) {
-      void handleAddedFavorites(added).catch(() => undefined)
-    }
+function bindFavoriteEvents(): void {
+  if (typeof window === 'undefined') return
+  // 只响应用户主动收藏（toggleFavorite / addFavorites 派发的事件）；
+  // 云同步、启动恢复、自动清洗引起的 favorites 数组变化绝不触发自动下载。
+  window.addEventListener(FAVORITE_ADDED_EVENT, (event) => {
+    const detail = (event as CustomEvent<{ tracks?: Track[] }>).detail
+    const tracks = Array.isArray(detail?.tracks) ? detail!.tracks! : []
+    if (tracks.length) void handleAddedFavorites(tracks).catch(() => undefined)
   })
 }
 
@@ -236,13 +210,13 @@ function bindLifecycle(): void {
 export async function initFavoriteAutoDownload(): Promise<void> {
   if (!isMobileApp() || initialized) return
   initialized = true
-  await loadPending()
+  await discardLegacyPending()
   bindFavoritesSubscription()
+  bindFavoriteEvents()
   bindLifecycle()
   void getNetworkStatus()
     .then((status) => {
       currentNetwork = status
-      if (status.wifi && pending.length) void processPending(true)
     })
     .catch(() => undefined)
 }

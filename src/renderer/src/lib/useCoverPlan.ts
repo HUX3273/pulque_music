@@ -23,7 +23,11 @@ type CoverTrack = Pick<Track, 'source' | 'id' | 'name' | 'artist' | 'pic'>
  *   同时发起几十个下载/落盘任务抢占主线程与磁盘 IO；
  * - 手动封面（用户主动操作）立即执行，不等待空闲。
  */
-export function useCoverPlan(track: CoverTrack | null | undefined, src?: string | null): CoverPlan {
+export function useCoverPlan(
+  track: CoverTrack | null | undefined,
+  src?: string | null,
+  options?: { eagerCache?: boolean }
+): CoverPlan {
   const manualUrl = useLibraryStore((s) => {
     if (!track) return ''
     return s.coverOverrides?.[songIdentityKey(track as Track)]?.url || ''
@@ -43,7 +47,13 @@ export function useCoverPlan(track: CoverTrack | null | undefined, src?: string 
   )
 
   useEffect(() => {
-    const tasks = plan.tasks
+    const allTasks = plan.tasks
+    if (!allTasks.length) return
+    // 列表中的普通封面只走展示链（优先已有本地缓存，否则在线加载并由 WebView HTTP 缓存复用），
+    // 不再在启动/渲染时为每一张列表封面额外发起一次原生下载，避免进首页就产生大量重复流量。
+    // 仅手动封面（用户主动设置）与播放器/通知栏等当前曲目封面需要主动落盘。
+    const eagerCache = options?.eagerCache === true
+    const tasks = allTasks.filter((task) => task.variant === 'manual' || eagerCache)
     if (!tasks.length) return
     let cancelled = false
     const run = () => {
@@ -70,13 +80,13 @@ export function useCoverPlan(track: CoverTrack | null | undefined, src?: string 
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [plan])
+  }, [plan, options?.eagerCache])
 
   return plan
 }
 
 /** 单个最佳封面地址（优先本地/缓存），适合背景、桌面歌词、媒体通知等直接使用 URL 的场景。 */
 export function useResolvedCoverUrl(track: CoverTrack | null | undefined, src?: string | null): string {
-  const plan = useCoverPlan(track, src)
+  const plan = useCoverPlan(track, src, { eagerCache: true })
   return plan.items[0]?.url || ''
 }

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { MicVocal, Music2 } from 'lucide-react'
 import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
-import { getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
+import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
 
 interface LyricsViewProps {
@@ -236,6 +236,10 @@ export function LyricsView({
     let lastBoundary = -2
     let lastBoundaryPct = -1
     let lastLegacyPct = -1
+    // 当前句的扫色比例单调递增：只有真实 seek（修订号变化）才允许重置回 0，
+    // 避免 timeupdate 校准或 seek 边界抖动导致左侧几个字反复回闪
+    let lastSeekRev = getPlaybackSeekRevision()
+    let lastRatio = -1
 
     const resetTokens = () => {
       for (const token of tokens) {
@@ -315,7 +319,15 @@ export function LyricsView({
         }
         lastLine = lineEl
         const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
-        paint(lineEl, (nowMs - start) / span)
+        const seekRev = getPlaybackSeekRevision()
+        if (seekRev !== lastSeekRev) {
+          lastSeekRev = seekRev
+          lastRatio = -1
+        }
+        let ratio = Math.max(0, Math.min(1, (nowMs - start) / span))
+        if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
+        lastRatio = ratio
+        paint(lineEl, ratio)
       }
       raf = window.requestAnimationFrame(tick)
     }
