@@ -86,9 +86,9 @@ export function MobileLocalPage() {
   const playTrack = usePlayerStore((s) => s.playTrack)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const tasks = useDownloadsStore((s) => s.tasks)
-  useAutoEnrichLocalTracks(localTracks)
 
   const [scanning, setScanning] = useState(false)
+  const [pendingDeleteKeys, setPendingDeleteKeys] = useState<Set<string>>(() => new Set())
   const [progress, setProgress] = useState<LocalScanProgress | null>(null)
   const [sort, setSort] = useState<SortKey>('default')
   const [sortOpen, setSortOpen] = useState(false)
@@ -107,6 +107,24 @@ export function MobileLocalPage() {
   const autoScannedRef = useRef(false)
   const foldersRef = useRef<string[]>(localFolders)
   foldersRef.current = localFolders
+
+  // 删除确认后先把歌曲从当前页面乐观隐藏，原生删除/MediaStore 同步完成后再落入 store；
+  // 这样即使真实设备上删除系统媒体库耗时较长，列表、计数和“全部播放”也能立刻刷新。
+  // 若删除失败（例如缺少权限或文件被占用），finally 清除 pending key 后条目会自动恢复。
+  const optimisticTracks = useMemo(
+    () => (pendingDeleteKeys.size ? localTracks.filter((t) => !pendingDeleteKeys.has(trackKey(t))) : localTracks),
+    [localTracks, pendingDeleteKeys]
+  )
+  useAutoEnrichLocalTracks(optimisticTracks)
+  const updatePendingDelete = (keys: string[], pending: boolean) => {
+    if (!keys.length) return
+    setPendingDeleteKeys((prev) => {
+      const next = new Set(prev)
+      if (pending) keys.forEach((key) => next.add(key))
+      else keys.forEach((key) => next.delete(key))
+      return next
+    })
+  }
 
   const runScan = async (foldersOverride?: string[], options?: { silent?: boolean }) => {
     if (scanningRef.current) return
@@ -234,16 +252,16 @@ export function MobileLocalPage() {
   const stats = useMemo(() => {
     let duration = 0
     let size = 0
-    for (const t of localTracks) {
+    for (const t of optimisticTracks) {
       duration += t.duration || 0
       size += t.size || 0
     }
-    return { count: localTracks.length, duration, size }
-  }, [localTracks])
+    return { count: optimisticTracks.length, duration, size }
+  }, [optimisticTracks])
 
   const visibleTracks = useMemo(() => {
     const q = filter.trim().toLowerCase()
-    let list = localTracks
+    let list = optimisticTracks
     if (q) {
       list = list.filter(
         (t) =>
@@ -261,9 +279,9 @@ export function MobileLocalPage() {
     else if (sort === 'size') sorted.sort((a, b) => (b.size || 0) - (a.size || 0))
     else if (sort === 'plays') sorted.sort((a, b) => (playCounts.get(trackKey(b)) || 0) - (playCounts.get(trackKey(a)) || 0))
     return sorted
-  }, [localTracks, filter, sort, playCounts])
+  }, [optimisticTracks, filter, sort, playCounts])
 
-  const selectedTracks = useMemo(() => localTracks.filter((t) => selected.has(trackKey(t))), [localTracks, selected])
+  const selectedTracks = useMemo(() => optimisticTracks.filter((t) => selected.has(trackKey(t))), [optimisticTracks, selected])
   const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
   const pausedCount = tasks.filter((t) => t.status === 'paused').length
   const progressPct = progress && progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0
@@ -294,6 +312,8 @@ export function MobileLocalPage() {
     if (!track.filePath) return
     const ok = window.confirm(`确定永久删除本地文件「${track.fileName || track.name}」吗？\n文件将从磁盘删除，无法恢复；同时会从歌单、喜欢与历史中移除。`)
     if (!ok) return
+    const pendingKey = trackKey(track)
+    updatePendingDelete([pendingKey], true)
     try {
       const res = await window.pulque.local.deleteFiles([track.filePath])
       if (res.needPermission) {
@@ -311,27 +331,34 @@ export function MobileLocalPage() {
       toast.success('已删除本地文件', track.name)
     } catch (err) {
       toast.error('删除本地文件失败', safeError(err))
+    } finally {
+      updatePendingDelete([pendingKey], false)
     }
   }
 
   const batchDelete = async () => {
-    if (!selectedTracks.length) return
-    const ok = window.confirm(`确定永久删除选中的 ${selectedTracks.length} 个本地音频文件吗？\n文件将从磁盘删除，无法恢复。`)
+    const targets = selectedTracks.slice()
+    if (!targets.length) return
+    const ok = window.confirm(`确定永久删除选中的 ${targets.length} 个本地音频文件吗？\n文件将从磁盘删除，无法恢复。`)
     if (!ok) return
+    const pendingKeys = targets.map(trackKey)
+    updatePendingDelete(pendingKeys, true)
     try {
-      const paths = selectedTracks.map((t) => t.filePath).filter(Boolean) as string[]
+      const paths = targets.map((t) => t.filePath).filter(Boolean) as string[]
       const res = await window.pulque.local.deleteFiles(paths)
       if (res.needPermission) {
         toast.warning('需要授予「所有文件访问权限」', '请在系统设置中开启后重试删除')
         return
       }
       const failed = new Set(res.failed)
-      const removed = selectedTracks.filter((t) => !t.filePath || !failed.has(t.filePath))
+      const removed = targets.filter((t) => !t.filePath || !failed.has(t.filePath))
       removed.forEach((t) => removeLocalTrack(t.id, true))
       toast.success(`已删除 ${removed.length} 个本地文件`)
       exitSelection()
     } catch (err) {
       toast.error('批量删除文件失败', safeError(err))
+    } finally {
+      updatePendingDelete(pendingKeys, false)
     }
   }
 
@@ -455,9 +482,9 @@ export function MobileLocalPage() {
       currentTrack
         ? currentTrack.source === 'local'
           ? currentTrack
-          : findLocalTrackForOnline(currentTrack, localTracks)
+          : findLocalTrackForOnline(currentTrack, optimisticTracks)
         : null,
-    [currentTrack, localTracks]
+    [currentTrack, optimisticTracks]
   )
 
   const locatePlaying = () => {
@@ -632,8 +659,8 @@ export function MobileLocalPage() {
       {visibleTracks.length === 0 && !scanning ? (
         <div className="qq-sub-empty">
           <QqDownload size={42} />
-          <strong>{localTracks.length ? '没有匹配的本地歌曲' : '还没有本地音乐'}</strong>
-          <span>{localTracks.length ? '换个关键词试试' : '扫描手机里的音频文件，下载完成的歌曲也会自动出现在这里'}</span>
+          <strong>{optimisticTracks.length ? '没有匹配的本地歌曲' : '还没有本地音乐'}</strong>
+          <span>{optimisticTracks.length ? '换个关键词试试' : '扫描手机里的音频文件，下载完成的歌曲也会自动出现在这里'}</span>
           <button type="button" className="qq-empty-pill" onClick={() => runScan().catch(() => undefined)}>
             <QqRefresh size={16} /> 扫描手机音乐
           </button>
@@ -643,7 +670,7 @@ export function MobileLocalPage() {
           ref={listRef}
           items={visibleTracks}
           className="qq-local-list qq-ref-list"
-          estimateRowHeight={Math.max(62, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.17)}
+          estimateRowHeight={55}
           keyOf={(track) => trackKey(track)}
           renderItem={(track) => {
             const key = trackKey(track)

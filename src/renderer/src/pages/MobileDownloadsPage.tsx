@@ -331,7 +331,7 @@ export function MobileDownloadsPage() {
         <div className="qq-dl-list">
           <VirtualList
             items={visible}
-            estimateRowHeight={52}
+            estimateRowHeight={56}
             keyOf={(task) => task.id}
             renderItem={(task) => {
             const vip = Number(task.track.fee || 0) === 1 || Number(task.track.fee || 0) === 4

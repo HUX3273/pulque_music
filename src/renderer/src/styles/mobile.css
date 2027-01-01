@@ -24301,8 +24301,8 @@ html.app-background .mobile-full-player *::after {
   display: block;
   width: 100%;
   overflow: hidden;
-  padding: 7px 0;
-  margin: -7px 0;
+  padding: 9px 0;
+  margin: -9px 0;
   box-sizing: border-box;
 }
 .mobile-full-player .mobile-full-lyrics-body .lyric-text-scroll {
@@ -24319,9 +24319,10 @@ html.app-background .mobile-full-player *::after {
   will-change: transform;
   backface-visibility: hidden;
 }
-/* 长句取消 1.14 倍放大，避免放大后的字形被滚动视口上下/右侧裁切，专注整句可读性 */
+/* 长句保持与其他当前行一致的 1.14 倍放大字号；滚动距离按放大后的视觉宽度计算，
+   clip 的上下留白覆盖放大后的字形高度，不再通过取消放大来规避裁切 */
 .mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text {
-  transform: none !important;
+  transform: scale(1.14) translate3d(0, 0, 0) !important;
 }
 .mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text-scroll {
   transform: translate3d(0, 0, 0);
@@ -24964,4 +24965,501 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   .mobile-full-player .pqq-bgfx *::before {
     animation: none !important;
   }
+}
+
+/* ============================================================
+   1.8.2 歌曲列表条目统一规格
+   基准：我的收藏 .qq-ref-row（标题 14.35px / 副标题 10.44px / 行高约 51px）。
+   带封面列表统一为：封面 44px、标题 14.5px、副标题 10.5px、行高约 55px；
+   偏小的本地 / 歌单管理 / 下载 / 搜索条目放大，偏大的最近播放 / 歌单详情条目收紧。
+   ============================================================ */
+
+/* 本地歌曲 */
+.mobile-shell .qq-local .qq-local-list.qq-ref-list {
+  padding: 4px 12px 0;
+}
+.mobile-shell .qq-local-item {
+  min-height: 55px;
+  padding: 5px 4px;
+  border-radius: 12px;
+}
+.mobile-shell .qq-local-item::after {
+  left: 54px;
+  right: 4px;
+}
+.mobile-shell .qq-local-item-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mobile-shell .qq-local-item-wave {
+  right: 3px;
+  bottom: 3px;
+  width: 15px;
+  height: 15px;
+  padding-bottom: 3px;
+  gap: 1px;
+}
+.mobile-shell .qq-local-item-wave i { width: 2px; }
+.mobile-shell .qq-local-item-wave i:nth-child(1) { height: 6px; }
+.mobile-shell .qq-local-item-wave i:nth-child(2) { height: 9px; }
+.mobile-shell .qq-local-item-wave i:nth-child(3) { height: 7px; }
+.mobile-shell .qq-local-item-body {
+  margin-left: 10px;
+}
+.mobile-shell .qq-local-item-head {
+  gap: 5px;
+}
+.mobile-shell .qq-local-item-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qq-local-badge {
+  font-size: 8.5px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.mobile-shell .qq-local-item-sub {
+  margin-top: 3px;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: #8e8e93;
+}
+.mobile-shell .qq-local-item-artist { color: #9a9aa0; }
+.mobile-shell .qq-local-item-album { color: #73737a; }
+.mobile-shell .qq-local-item-plays {
+  gap: 2px;
+  font-size: 9.5px;
+}
+.mobile-shell .qq-local-item-plays svg {
+  width: 10px;
+  height: 10px;
+}
+.mobile-shell .qq-local-item-dur {
+  padding-left: 3px;
+  font-size: 10px;
+  color: #6b6b72;
+}
+.mobile-shell .qq-local-item-actions {
+  margin-left: 1px;
+}
+.mobile-shell .qq-local-item-actions button {
+  width: 26px;
+  height: 30px;
+}
+.mobile-shell .qq-local-item-actions button svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 下载管理 */
+.mobile-shell .qq-dl-list {
+  padding: 4px 12px 0;
+}
+.mobile-shell .qq-dl-row {
+  min-height: 55px;
+  padding: 5px 2px;
+}
+.mobile-shell .qq-dl-row > * + * { margin-left: 8px; }
+.mobile-shell .qq-dl-cover {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  margin-right: 4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mobile-shell .qq-dl-cover-badge {
+  right: 2px;
+  bottom: 2px;
+  width: 15px;
+  height: 15px;
+  font-size: 9px;
+}
+.mobile-shell .qq-dl-cover-badge svg { width: 9px; height: 9px; }
+.mobile-shell .qq-dl-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qq-dl-title > * + * { margin-left: 4px; }
+.mobile-shell .qq-dl-row .qq-mini-badge {
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 8.5px;
+}
+.mobile-shell .qq-dl-sub {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.mobile-shell .qq-dl-sub > * + * { margin-left: 4px; }
+.mobile-shell .qq-dl-sub svg {
+  width: 11px;
+  height: 11px;
+  margin-right: 3px;
+}
+.mobile-shell .qq-dl-progress {
+  height: 3px;
+  margin-top: 4px;
+}
+.mobile-shell .qq-dl-more {
+  width: 27px;
+  height: 30px;
+}
+.mobile-shell .qq-dl-more svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 歌单管理（我的歌单列表） */
+.mobile-shell .qq-plpage-list {
+  padding: 4px 12px 0;
+}
+.mobile-shell .qq-plpage-row {
+  min-height: 54px;
+  padding: 6px;
+  margin-bottom: 5px;
+  border-radius: 12px;
+}
+.mobile-shell .qq-plpage-row > * + * { margin-left: 8px; }
+.mobile-shell .qq-plpage-cover,
+.mobile-shell .qq-plpage-import-ic {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+.mobile-shell .qq-plpage-cover {
+  margin-right: 3px;
+}
+.mobile-shell .qq-plpage-import-ic svg {
+  width: 20px;
+  height: 20px;
+}
+.mobile-shell .qq-plpage-play {
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+}
+.mobile-shell .qq-plpage-play svg {
+  width: 10px;
+  height: 10px;
+}
+.mobile-shell .qq-plpage-info strong {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qq-plpage-info span {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.mobile-shell .qq-plpage-row-actions > * + * { margin-left: 2px; }
+.mobile-shell .qq-plpage-more {
+  width: 26px;
+  height: 26px;
+}
+.mobile-shell .qq-plpage-more svg {
+  width: 16px;
+  height: 16px;
+}
+.mobile-shell .qq-plpage-row-actions > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 最近播放（由偏大的 85px 行收紧到与收藏一致的阅读密度） */
+.mobile-shell .qq-history-list {
+  padding: 4px 12px 0;
+}
+.mobile-shell .qq-history-row {
+  min-height: 55px;
+  padding: 5px 6px;
+}
+.mobile-shell .qq-history-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  margin-right: 10px;
+}
+.mobile-shell .qq-history-cover > span {
+  right: 3px;
+  bottom: 3px;
+  width: 16px;
+  height: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.mobile-shell .qq-history-cover > span svg {
+  width: 9px;
+  height: 9px;
+}
+.mobile-shell .qq-history-info strong {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qq-history-info span {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.48);
+}
+.mobile-shell .qq-history-actions {
+  margin-left: 4px;
+}
+.mobile-shell .qq-history-actions > * + * { margin-left: 2px; }
+.mobile-shell .qq-history-actions button {
+  width: 30px;
+  height: 30px;
+}
+.mobile-shell .qq-history-actions button svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 歌单详情歌曲行（由 15px/12px、66px 行收紧到统一规格） */
+.mobile-shell .qqp-row {
+  gap: 0;
+  padding: 5px 4px 5px 2px;
+  border-radius: 12px;
+}
+.mobile-shell .qqp-row > * + * { margin-left: 8px; }
+.mobile-shell .qqp-row > .qqp-index {
+  flex: 0 0 28px;
+  width: 28px;
+  margin-left: 0;
+  font-size: 11px;
+}
+.mobile-shell .qqp-row-cover {
+  width: 44px !important;
+  height: 44px !important;
+  border-radius: 10px !important;
+}
+.mobile-shell .qqp-row-cover img { border-radius: 10px; }
+.mobile-shell .qqp-row-main { gap: 3px; }
+.mobile-shell .qqp-row-main strong {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qqp-row-main span {
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.mobile-shell .qqp-dur {
+  font-size: 10px;
+}
+.mobile-shell .qqp-row > .qqp-row-like,
+.mobile-shell .qqp-row > .qqp-row-more {
+  width: 28px;
+  height: 30px;
+}
+.mobile-shell .qqp-row > .qqp-row-like { margin-left: 8px; }
+.mobile-shell .qqp-row > .qqp-row-more {
+  width: 26px;
+  margin-left: 2px;
+  margin-right: -4px;
+}
+.mobile-shell .qqp-row-like svg,
+.mobile-shell .qqp-row-more svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* 搜索结果中的歌曲条目（原先与本地页一样偏小） */
+.mobile-shell .qq-sr-song {
+  min-height: 54px;
+  padding: 5px 0;
+}
+.mobile-shell .qq-sr-song-idx {
+  width: 20px;
+  font-size: 11.5px;
+}
+.mobile-shell .qq-sr-song-cover {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mobile-shell .qq-sr-song-play {
+  right: 3px;
+  bottom: 3px;
+  width: 15px;
+  height: 15px;
+}
+.mobile-shell .qq-sr-song-play svg {
+  width: 8px;
+  height: 8px;
+}
+.mobile-shell .qq-sr-song-info {
+  margin-left: 10px;
+}
+.mobile-shell .qq-sr-song-title > span {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.mobile-shell .qq-sr-badge {
+  margin-left: 4px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 8px;
+}
+.mobile-shell .qq-sr-song-sub {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.mobile-shell .qq-sr-source {
+  margin-left: 4px;
+  padding: 1px 4px;
+  font-size: 8px;
+}
+.mobile-shell .qq-sr-song-dur {
+  margin-left: 4px;
+  font-size: 10px;
+}
+.mobile-shell .qq-sr-song-more {
+  width: 27px;
+  height: 30px;
+  margin-left: 1px;
+}
+.mobile-shell .qq-sr-song-more svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 搜索歌单条目：标题/副标题同步到收藏条目字号，封面略收紧保持与歌曲行一致的节奏 */
+.mobile-shell .qq-sr-pl-row {
+  padding: 8px 0;
+}
+.mobile-shell .qq-sr-pl-cover {
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+.mobile-shell .qq-sr-pl-quality {
+  padding: 2px 5px;
+  border-radius: 0 0 6px 0;
+  font-size: 8px;
+}
+.mobile-shell .qq-sr-pl-info {
+  margin-left: 10px;
+}
+.mobile-shell .qq-sr-pl-info strong {
+  font-size: 14.5px;
+  line-height: 1.3;
+}
+.mobile-shell .qq-sr-pl-info > span {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.mobile-shell .qq-sr-pl-info > em {
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.mobile-shell .qq-sr-chevron {
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+}
+
+/* ============================================================
+   1.8.2 「我的」页顶部个人信息卡片：QQ 音乐暗色模式质感
+   深炭灰底 + 低饱和薄荷绿流光，替代纯黑背景上刺眼的薄荷白卡片
+   ============================================================ */
+.mobile-shell .qq-mc {
+  color: #eef2ef;
+  background:
+    radial-gradient(72% 128% at 100% 0%, rgba(52, 196, 124, 0.16) 0%, rgba(35, 128, 85, 0.075) 40%, rgba(255, 255, 255, 0) 74%),
+    radial-gradient(52% 84% at 56% 2%, rgba(112, 214, 164, 0.07) 0%, rgba(255, 255, 255, 0) 72%),
+    linear-gradient(124deg, #181b1a 0%, #131716 50%, #0f1412 100%);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.065);
+}
+.mobile-shell .qq-mc-bg::before {
+  background: radial-gradient(closest-side, rgba(52, 196, 124, 0.20), rgba(35, 128, 85, 0.085) 58%, transparent 100%);
+  opacity: 0.9;
+}
+.mobile-shell .qq-mc-bg::after {
+  background: radial-gradient(ellipse at 50% 38%, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0) 72%);
+  opacity: 0.8;
+}
+.mobile-shell .qq-mc-watermark {
+  color: rgba(154, 232, 190, 0.085);
+  text-shadow: none;
+}
+.mobile-shell .qq-mc-avatar {
+  background: #232826;
+  color: #dce4df;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.mobile-shell .qq-mc-avatar-badge {
+  background: #3f8cf0;
+  border-color: #121615;
+}
+.mobile-shell .qq-mc-name {
+  color: #f1f4f2;
+}
+.mobile-shell .qq-mc-name svg {
+  color: rgba(255, 255, 255, 0.38);
+}
+.mobile-shell .qq-mc-badge-connect {
+  color: #78e3a3;
+  background: linear-gradient(90deg, rgba(48, 200, 116, 0.22) 0%, rgba(28, 142, 86, 0.16) 100%);
+}
+.mobile-shell .qq-mc-badge-connect:not(.on) {
+  color: rgba(255, 255, 255, 0.64);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.055) 100%);
+}
+.mobile-shell .qq-mc-badge-hifi {
+  color: #e3bf7e;
+  background: linear-gradient(90deg, rgba(227, 191, 126, 0.15) 0%, rgba(205, 164, 96, 0.10) 100%);
+}
+.mobile-shell .qq-mc-badge-streak {
+  color: #f195bf;
+  background: linear-gradient(90deg, rgba(241, 149, 191, 0.15) 0%, rgba(214, 108, 155, 0.10) 100%);
+}
+.mobile-shell .qq-mc-today {
+  color: #f1f4f2;
+}
+.mobile-shell .qq-mc-coin {
+  background: linear-gradient(135deg, #e6c274, #a8772f);
+  color: #1b1508;
+  box-shadow: none;
+}
+.mobile-shell .qq-mc-today em {
+  color: rgba(255, 255, 255, 0.5);
+}
+.mobile-shell .qq-mc-today em svg {
+  color: rgba(255, 255, 255, 0.36);
+}
+.mobile-shell .qq-mc-divider {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.04) 60%, rgba(255, 255, 255, 0.015));
+}
+.mobile-shell .qq-mc-sync {
+  color: #f1f4f2;
+}
+.mobile-shell .qq-mc-sync strong,
+.mobile-shell .qq-mc-is-connected .qq-mc-sync strong,
+.mobile-shell .qq-mc.is-connected .qq-mc-sync strong {
+  color: #56d58a;
+}
+.mobile-shell .qq-mc-sync em {
+  color: rgba(255, 255, 255, 0.54);
+}
+.mobile-shell .qq-mc-actions button {
+  color: rgba(255, 255, 255, 0.72);
+}
+.mobile-shell .qq-mc-act-icon.is-blue { color: #7ab3e8; }
+.mobile-shell .qq-mc-act-icon.is-coral { color: #e58a8a; }
+.mobile-shell .qq-mc-act-icon.is-orange { color: #e2ae6b; }
+.mobile-shell .qq-mc-actions em {
+  color: rgba(255, 255, 255, 0.64);
 }

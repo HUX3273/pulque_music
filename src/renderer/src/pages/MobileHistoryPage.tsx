@@ -118,7 +118,7 @@ export function MobileHistoryPage() {
         <VirtualList
           items={history}
           className="qq-history-list"
-          estimateRowHeight={Math.max(44, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.12)}
+          estimateRowHeight={56}
           keyOf={(entry) => entry.id}
           renderItem={(entry) => {
             const track = entry.track

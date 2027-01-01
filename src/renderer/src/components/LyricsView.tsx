@@ -4,6 +4,7 @@ import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
 import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
+import { longLyricScrollOffset, measureLongLyricLayout } from '@/lib/lyricsLongLine'
 import { QqLoading } from './QqLoading'
 import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
 
@@ -279,13 +280,15 @@ export function LyricsView({
       if (scroller && clip && textEl) {
         const contentWidth = textEl.offsetWidth
         const viewWidth = clip.clientWidth
-        // 放大后的整行超出可视宽度时改为单行横向滚动，并取消放大避免上下被裁切
-        const needsSingleLine = contentWidth * 1.14 > viewWidth + 1
+        // 当前行会用 scale(1.14) 放大；必须按放大后的视觉宽度判断是否需要横向滚动并计算滚动距离，
+        // 长句也保持与其他当前行一致的放大字号，不能为了单行滚动而取消放大。
+        const layout = measureLongLyricLayout(contentWidth, viewWidth)
+        const needsSingleLine = layout.needsSingleLine
         lineEl.classList.toggle('is-long', needsSingleLine)
         scrollEl = scroller
         scrollLineEl = lineEl
         clipWidth = viewWidth
-        maxScrollX = needsSingleLine ? Math.max(0, contentWidth - viewWidth) : 0
+        maxScrollX = layout.maxScrollX
         lastScrollX = -1
         scroller.style.transform = ''
       } else {
@@ -298,7 +301,8 @@ export function LyricsView({
 
     const applyScroll = (playhead: number) => {
       if (!scrollEl || maxScrollX <= 1) return
-      const next = Math.max(0, Math.min(maxScrollX, playhead - clipWidth * 0.42))
+      // playhead 是未放大的布局坐标，需要按当前行 1.14 倍视觉缩放映射后再算滚动位置
+      const next = longLyricScrollOffset(playhead, clipWidth, maxScrollX)
       if (lastScrollX >= 0 && Math.abs(next - lastScrollX) < 0.4) return
       lastScrollX = next
       scrollEl.style.transform = `translate3d(${(-next).toFixed(2)}px, 0, 0)`

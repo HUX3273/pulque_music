@@ -235,7 +235,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
               <VirtualList
                 ref={listRef}
                 items={tracks}
-                estimateRowHeight={58}
+                estimateRowHeight={55}
                 keyOf={(track, idx) => `${trackSelectKey(track)}:${idx}`}
                 renderItem={(track: Track, idx) => {
                   // 先自动匹配本机曲库（索引 O(1)），命中后展示本地封面并走本地资源链路

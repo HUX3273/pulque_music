@@ -17,6 +17,7 @@
 | 播放页/歌词页 QQ 音乐动态背景色板 | `useCoverTint` / `paletteFromSeed` | `src/renderer/src/lib/coverTint.ts` |
 | 页面内嵌并列子页横滑（自动高度） | `SwipePager autoHeight` | `src/renderer/src/components/SwipePager.tsx` |
 | 歌词滚动列表（同步/静态/纯音乐/头部插槽） | `LyricsView` | `src/renderer/src/components/LyricsView.tsx` |
+| 长歌词放大/横向滚动几何计算 | `measureLongLyricLayout` / `longLyricScrollOffset` | `src/renderer/src/lib/lyricsLongLine.ts` |
 | 顶部操作按钮、底部工具条风格 | `mobile.css` 1.7.19 段 | `src/renderer/src/styles/mobile.css` |
 
 导入示例：
@@ -90,3 +91,36 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 2. 动态背景光斑使用预渲染 radial-gradient + 合成层 `will-change: transform`，不要给大容器加 `backdrop-filter`；`contain: layout paint style` 仅加在确定裁剪的滚动/面板容器，歌词行用 `layout style` 避免裁掉文字阴影。
 3. 长列表文字动画用 `MarqueeText`（WAAPI/合成线程），不要恢复 JS 每帧写 `style.transform`；未溢出元素不创建合成层。
 4. 系统媒体信息/通知栏封面用 `subscribeCoverKey` + rAF 命令式更新，避免封面缓存完成时整页重渲染。
+
+## 8. 歌曲列表统一规格、即时删除与长歌词滚动（1.8.2）
+
+### 列表条目基准
+
+以「我的收藏」歌曲行 `.qq-ref-row` 为移动端列表密度基准（实测行高约 51px、标题 14.35px、副标题 10.44px）。其余带封面的歌曲列表统一为：**封面 42–44px（圆角 10px）、标题 14.5px / 700、副标题 10.5px、行高约 54–56px、更多按钮 26–27×30px / 18px 图标**，不要各页另起一套字号：
+
+| 页面 / 列表 | 选择器 | 规格 |
+| --- | --- | --- |
+| 我的收藏（基准，不改） | `.qq-ref-row` | 50.6px 行高、14.35 / 10.44px |
+| 本地歌曲 | `.qq-local-item` | 55px 行高、44px 封面、14.5 / 10.5px |
+| 下载管理 | `.qq-dl-row` | 55px 行高、42px 封面、14.5 / 10.5px |
+| 歌单管理 | `.qq-plpage-row` | 54px 行高、42px 封面、14.5 / 10.5px |
+| 最近播放 | `.qq-history-row` | 55px 行高、44px 封面、14.5 / 10.5px |
+| 歌单详情歌曲行 | `.qqp-row` | 54px 行高、44px 封面、14.5 / 10.5px |
+| 搜索歌曲 / 搜索歌单 | `.qq-sr-song` / `.qq-sr-pl-row` | 54px 行高、42px / 46px 封面、14.5 / 10.5px |
+
+统一规格集中在 `mobile.css` 末尾「1.8.2 歌曲列表条目统一规格」段；`VirtualList` 的 `estimateRowHeight` 与实测保持一致（本地 55、历史 56、歌单详情 55、下载 56），新增列表请直接复用这些行规格和估算值。
+
+### 本地歌曲删除乐观刷新
+
+`MobileLocalPage` 的 `pendingDeleteKeys` / `optimisticTracks` 在用户确认删除后立即把条目从当前列表、统计、全部播放、空态和定位目标中隐藏；原生 `deleteFiles` 成功后才真正 `removeLocalTrack`，失败或需要权限时在 `finally` 清除 pending 自动恢复条目并提示。批量删除走同一条乐观隐藏链路，不要改回等原生回调后再刷新。
+
+### 「我的」页用户信息卡暗色风格
+
+`.qq-mc` 使用深炭灰渐变底（`#181b1a → #131716 → #0f1412`）+ 低饱和薄荷绿径向流光 + 低对比描边，徽章/动作图标全部改为暗色半透明底或低饱和前景色，避免纯黑页面上的亮白卡片造成刺眼反差。
+
+### 长歌词放大与横向滚动
+
+- 几何计算统一走 `lyricsLongLine.ts`：`LYRIC_ACTIVE_SCALE = 1.14`；先用未缩放宽度判断是否超过 `viewWidth`，再按**放大后的视觉宽度**（`txtW * 1.14`）计算 `maxScrollX = max(0, visualWidth - clipWidth)`，不要用未放大宽度算导致右端被裁。
+- `longLyricScrollOffset(playhead, start, end, maxScrollX)` 把播放进度映射到视觉坐标；当前行 `.lyric-line.active.is-long .lyric-text` 必须保留 `scale(1.14)` 叠加横向 `translate3d`，**不要用 `transform: none !important` 取消放大**。
+- `.lyric-text-clip` 上下预留 9px padding/margin，避免放大后的字形上下被裁；长句滚动到最右时文字右边缘应与裁剪框右边缘对齐（无右侧溢出）。
+
