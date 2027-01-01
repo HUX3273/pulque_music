@@ -38,6 +38,7 @@ import { recordSearchResultClick } from '@/lib/searchPersonalization'
 import { openTrackMenu } from '@/lib/menus'
 import { Cover } from '@/components/Cover'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
+import { VirtualList } from '@/components/VirtualList'
 import { SwipePager } from '@/components/SwipePager'
 
 const HOT_SEARCHES = ['爱久见人心', '晴天', '起风了', '夜曲', '稻香', '光年之外', '演员', '孤勇者', '后来', '小幸运', '海阔天空', '富士山下']
@@ -790,7 +791,13 @@ export function MobileSearchPage() {
               </div>
             ) : (
               <>
-                <div className="qq-sr-song-list qq-sr-song-list-full">{results.map((t, i) => renderSong(t, i))}</div>
+                <VirtualList
+                  items={results}
+                  className="qq-sr-song-list qq-sr-song-list-full"
+                  estimateRowHeight={54}
+                  keyOf={(track, i) => `${track.source}:${track.id}:${i}`}
+                  renderItem={(track, i) => renderSong(track, i)}
+                />
                 <InfiniteScrollTrigger
                   hasMore={hasMore}
                   loading={loadingMore}

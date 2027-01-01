@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.provider.Settings;
 import android.graphics.Bitmap;
@@ -313,6 +314,46 @@ public class PlaybackService extends Service {
     private MediaSession mediaSession;
     private boolean foregroundActive = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    /** 锁屏/长时间后台时 JS 定时器会被 Chromium 节流到分钟级；每 4s 主动唤醒页面同步真实进度并让看门狗尽快发现欠载 */
+    private static final long KEEPALIVE_INTERVAL_MS = 4000L;
+    private final Runnable keepAliveRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isPlaying) return;
+            // 重新确认电源/网络锁仍持有（部分系统在 Doze/省电模式切换后会静默失效）
+            setSustainedPlayback(true);
+            boolean screenOn = true;
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) screenOn = pm.isInteractive();
+            } catch (Exception ignored) {
+            }
+            // 熄屏时部分机型不会回调 Activity onStop（appInForeground 仍为 true），必须结合屏幕状态判断
+            if (!appInForeground || !screenOn) {
+                PulqueNativePlugin.evaluateGlobal(
+                        "(function(){try{window.dispatchEvent(new CustomEvent('pulque:native-keepalive'));}catch(e){}})();");
+            }
+        }
+    };
+
+    private void scheduleKeepAlive() {
+        if (!isPlaying) return;
+        mainHandler.removeCallbacks(keepAliveRunnable);
+        mainHandler.postDelayed(keepAliveRunnable, KEEPALIVE_INTERVAL_MS);
+    }
+
+    private void cancelKeepAlive() {
+        mainHandler.removeCallbacks(keepAliveRunnable);
+    }
+
+    private void startForegroundMedia(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+        foregroundActive = true;
+    }
     private final Runnable actionRetryRunnable = new Runnable() {
         @Override
         public void run() {
@@ -392,6 +433,8 @@ public class PlaybackService extends Service {
             }
         } catch (Exception ignored) {
         }
+        if (active) scheduleKeepAlive();
+        else cancelKeepAlive();
     }
 
     @Override
@@ -597,7 +640,7 @@ public class PlaybackService extends Service {
         if (mediaSession != null) updateSession();
         if (foregroundActive) {
             try {
-                startForeground(NOTIFICATION_ID, buildNotification());
+                startForegroundMedia(buildNotification());
             } catch (Exception ignored) {
             }
         }
@@ -691,8 +734,7 @@ public class PlaybackService extends Service {
     private void ensureForeground() {
         if (foregroundActive) return;
         try {
-            startForeground(NOTIFICATION_ID, buildNotification());
-            foregroundActive = true;
+            startForegroundMedia(buildNotification());
         } catch (Exception ignored) {
         }
     }
@@ -845,14 +887,12 @@ public class PlaybackService extends Service {
                     coverBitmap = scaled;
                     failedCoverUrl = "";
                     updateSession();
-                    startForeground(NOTIFICATION_ID, buildNotification());
-                    foregroundActive = true;
+                    startForegroundMedia(buildNotification());
                 } else {
                     failedCoverUrl = url;
                     // 下载失败也立即刷新一次，保证不会回退显示上一首的旧图
                     updateSession();
-                    startForeground(NOTIFICATION_ID, buildNotification());
-                    foregroundActive = true;
+                    startForegroundMedia(buildNotification());
                 }
             });
         }).start();
@@ -1063,8 +1103,7 @@ public class PlaybackService extends Service {
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(true);
             updateSession();
-            startForeground(NOTIFICATION_ID, buildNotification());
-            foregroundActive = true;
+            startForegroundMedia(buildNotification());
             sendAction("play");
             return START_STICKY;
         } else if (ACTION_PAUSE.equals(action)) {
@@ -1075,8 +1114,7 @@ public class PlaybackService extends Service {
             if (lyricOverlay != null) lyricOverlay.update(lyricState);
             setSustainedPlayback(false);
             updateSession();
-            startForeground(NOTIFICATION_ID, buildNotification());
-            foregroundActive = true;
+            startForegroundMedia(buildNotification());
             sendAction("pause");
             return START_STICKY;
         } else if (ACTION_NEXT.equals(action)) {
@@ -1099,8 +1137,7 @@ public class PlaybackService extends Service {
             return START_STICKY;
         }
         updateSession();
-        startForeground(NOTIFICATION_ID, buildNotification());
-        foregroundActive = true;
+        startForegroundMedia(buildNotification());
         return START_STICKY;
     }
 

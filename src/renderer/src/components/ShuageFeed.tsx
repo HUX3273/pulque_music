@@ -43,6 +43,8 @@ interface ShuageFeedProps {
   canSwipeNextTab?: boolean
   canSwipePrevTab?: boolean
   embedded?: boolean
+  /** 嵌入首页分页器时，只有当前落在刷歌页才运行定时器/歌词拉取/预取 */
+  active?: boolean
 }
 
 function feedTime(seconds?: number): string {
@@ -252,7 +254,8 @@ export function ShuageFeed({
   onSwipeTab,
   canSwipeNextTab = false,
   canSwipePrevTab = false,
-  embedded = false
+  embedded = false,
+  active: pageActive = true
 }: ShuageFeedProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const pagerRef = useRef<HTMLDivElement | null>(null)
@@ -370,7 +373,7 @@ export function ShuageFeed({
   // 轻量定时器：只更新进度条 DOM（不触发 React 重渲染），歌词行变化时才触发一次重渲染。
   // 这样刷歌页在播放过程中不会每 250ms 重渲染三页大图层，首页横向拖动停在中途也不会闪烁。
   useEffect(() => {
-    if (!track) return
+    if (!pageActive || !track) return
     const lyricDriftKey = () => {
       const t = usePlayerStore.getState().currentTrack
       if (!t) return ''
@@ -392,17 +395,17 @@ export function ShuageFeed({
     const timer = window.setInterval(tick, 160)
     return () => window.clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.source, track?.id, lyricCache, lyricLoadingMap])
+  }, [pageActive, track?.source, track?.id, lyricCache, lyricLoadingMap])
 
   
   useEffect(() => {
-    if (!track) return
+    if (!pageActive || !track) return
     useLyricsStore.getState().fetch(track).catch(() => undefined)
-  }, [track?.source, track?.id])
+  }, [pageActive, track?.source, track?.id])
 
   // Prefetch next track: play url cache + lyric + cover image
   useEffect(() => {
-    if (!nextTrack) return
+    if (!pageActive || !nextTrack) return
     if (track && nextTrack.source === track.source && nextTrack.id === track.id) return
     try {
       const quality = useSettingsStore.getState().settings.playQuality || 320
@@ -424,11 +427,12 @@ export function ShuageFeed({
         img.src = preloadUrl
       }
     }
-  }, [nextTrack?.source, nextTrack?.id])
+  }, [pageActive, nextTrack?.source, nextTrack?.id])
 
   // 预热当前 / 上一首 / 下一首的封面（手动换源后的封面优先，否则音源自带图），
   // 上下滑入时背景与封面直接出图，不再出现「空图 / 占位闪一下 / 旧图延后」。
   useEffect(() => {
+    if (!pageActive) return
     const list = [track, nextTrack, prevTrack].filter(Boolean) as Track[]
     const overrides = useLibraryStore.getState().coverOverrides || {}
     for (const t of list) {
@@ -445,7 +449,7 @@ export function ShuageFeed({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.source, track?.id, nextTrack?.source, nextTrack?.id, prevTrack?.source, prevTrack?.id])
+  }, [pageActive, track?.source, track?.id, nextTrack?.source, nextTrack?.id, prevTrack?.source, prevTrack?.id])
 
   const pageHeight = () => rootRef.current?.clientHeight || window.innerHeight || 700
 

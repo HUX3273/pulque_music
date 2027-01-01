@@ -1318,6 +1318,142 @@ audioEngine.onDuration = (seconds) => {
   }
 }
 
+// ===== 后台/锁屏播放健康看门狗 =====
+// 长时间熄屏后，系统省电/Doze 可能让 Wi-Fi 射频降速、Chromium 媒体管线欠载，表现为连续卡顿或进度停滞；
+// 原生前台服务在 JS 定时器被节流时会主动派发 pulque:native-keepalive，本看门狗据此（以及前台低频定时）
+// 检查音频真实进度：一旦发现欠载/停滞，自动重新解析流地址并从当前进度续播，无需用户解锁或手动点重试。
+let healthSampleAt = 0
+let healthSamplePos = -1
+let healthLastAdvanceAt = 0
+let healthLastPos = -1
+let healthLowRateStreak = 0
+let healthRecovering = false
+let healthLastRecoverAt = 0
+let healthRecoverCount = 0
+const HEALTH_LOW_RATE_WINDOW_MS = 3500
+const HEALTH_STALL_MS = 10000
+const HEALTH_RECOVER_COOLDOWN_MS = 12_000
+
+async function recoverPlaybackHealth(reason: string, positionSec: number): Promise<void> {
+  if (healthRecovering || appExiting) return
+  const s = usePlayerStore.getState()
+  if (!s.isPlaying || !s.currentTrack || s.isLoading) return
+  const now = Date.now()
+  // 连续恢复失败时逐步拉长重试间隔，避免弱网/无网环境下频繁重新解析
+  const backoff = HEALTH_RECOVER_COOLDOWN_MS * Math.pow(2, Math.min(3, Math.max(0, healthRecoverCount - 1)))
+  if (now - healthLastRecoverAt < Math.min(75_000, backoff)) return
+  healthRecovering = true
+  healthLastRecoverAt = now
+  healthRecoverCount += 1
+  healthSampleAt = 0
+  healthSamplePos = -1
+  healthLastAdvanceAt = 0
+  healthLastPos = -1
+  healthLowRateStreak = 0
+  try {
+    let index = s.currentIndex
+    if (index < 0 || !s.queue[index] || s.queue[index].source !== s.currentTrack.source || s.queue[index].id !== s.currentTrack.id) {
+      index = s.queue.findIndex((t) => t.source === s.currentTrack!.source && t.id === s.currentTrack!.id)
+    }
+    const startAt = Math.max(0, Number.isFinite(positionSec) ? positionSec : s.currentTime / 1000)
+    // 后台停滞/连续欠载：强制刷新播放地址并重新装载，从当前位置无缝续播
+    await startTrack(index >= 0 ? index : 0, startAt, true)
+  } catch {
+    // 失败则由下一次原生心跳继续尝试，不打扰后台静默恢复流程
+  } finally {
+    healthRecovering = false
+    healthLastAdvanceAt = Date.now()
+  }
+}
+
+/**
+ * 检查当前播放是否健康。可高频调用（每秒一次或原生心跳触发），只有每 4.5s 才做一次滑动窗口吞吐统计。
+ * 返回 true 表示健康，false 表示已触发恢复或未在播放。
+ */
+export function checkPlaybackHealth(trigger = 'timer'): boolean {
+  if (appExiting) return false
+  const s = usePlayerStore.getState()
+  if (!s.isPlaying || !s.currentTrack || s.isLoading || healthRecovering) {
+    healthSampleAt = 0
+    healthSamplePos = -1
+    healthLastAdvanceAt = 0
+    healthLastPos = -1
+    healthLowRateStreak = 0
+    return false
+  }
+  const a = audioEngine.audio
+  const now = Date.now()
+  const actual = audioEngine.getPlaybackTime()
+  // 无论后台定时器是否被节流，都先把真实进度校准回 store，避免进度记忆/歌词/通知停在旧位置
+  if (actual != null) {
+    if (Math.abs(actual * 1000 - s.currentTime) > 1200) {
+      lastTimeUpdatePerf = performance.now()
+      usePlayerStore.setState({ currentTime: actual * 1000 })
+    }
+  }
+  if (a.error) {
+    void recoverPlaybackHealth('error', actual ?? s.currentTime / 1000)
+    return false
+  }
+  if (a.ended) {
+    usePlayerStore.getState().handleEnded()
+    return false
+  }
+  if (a.paused) {
+    // 系统静默挂起媒体管线（非用户暂停、非音频焦点打断，因为 store 仍认为在播放）：先尝试原地续播
+    audioEngine.play().catch(() => {
+      void recoverPlaybackHealth('paused', actual ?? s.currentTime / 1000)
+    })
+    return false
+  }
+  if (actual == null) return false
+  if (healthLastPos < 0 || Math.abs(actual - healthLastPos) > 0.35) {
+    healthLastPos = actual
+    healthLastAdvanceAt = now
+  }
+  if (healthSampleAt === 0 || healthSamplePos < 0) {
+    healthSampleAt = now
+    healthSamplePos = actual
+    return true
+  }
+  const elapsed = now - healthSampleAt
+  if (elapsed >= HEALTH_LOW_RATE_WINDOW_MS) {
+    const advanced = actual - healthSamplePos
+    const rate = Math.max(0.5, Number(s.rate) || 1)
+    const expected = (elapsed / 1000) * rate
+    // 正常播放窗口内进度应约等于经过时间；低于 55% 说明连续欠载/卡顿（而非一次 seek 或缓冲）
+    if (advanced >= -0.25 && advanced < expected * 0.55) {
+      healthLowRateStreak += 1
+      if (healthLowRateStreak >= 2) {
+        healthLowRateStreak = 0
+        void recoverPlaybackHealth('stutter', actual)
+        return false
+      }
+    } else {
+      healthLowRateStreak = 0
+      // 已经稳定流畅播放超过 30s，恢复正常重试节奏
+      if (healthRecoverCount > 0 && now - healthLastRecoverAt > 30_000) healthRecoverCount = 0
+    }
+    healthSampleAt = now
+    healthSamplePos = actual
+  }
+  const stalledFor = now - healthLastAdvanceAt
+  const stalledThreshold = a.readyState < 3 || s.isBuffering ? 8000 : HEALTH_STALL_MS
+  if (stalledFor >= stalledThreshold && healthLastAdvanceAt > 0) {
+    void recoverPlaybackHealth('stalled', actual)
+    return false
+  }
+  return true
+}
+
+/** 读取当前真实音频位置（秒），供原生心跳同步通知栏/锁屏进度。 */
+export function getActualPlaybackPositionSec(): number {
+  const s = usePlayerStore.getState()
+  const live = audioEngine.getPlaybackTime()
+  if (live != null) return live
+  return Math.max(0, s.currentTime / 1000)
+}
+
 /**
  * 桌面歌词专用：在两次 timeupdate 之间按单调时钟外推当前播放位置，
  * 让悬浮歌词的逐字高亮与音频保持同步，避免最多约 250ms 的 timeupdate 采样延迟；

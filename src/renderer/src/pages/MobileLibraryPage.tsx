@@ -10,7 +10,6 @@ import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
-import { MarqueeText } from '@/components/MarqueeText'
 import { Modal } from '@/components/Modal'
 import { SwipePager } from '@/components/SwipePager'
 import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqNote, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
@@ -646,17 +645,17 @@ export function MobileLibraryPage() {
                   {c.kind === 'playlist' && <span className="qq-recent-kind">歌单</span>}
                 </div>
               </div>
-              <div className="qq-recent-title"><MarqueeText text={c.title} speed={28} hold={1500} holdStart={600} /></div>
+              <div className="qq-recent-title"><span className="qq-recent-title-text">{c.title}</span></div>
               <div className="qq-recent-sub">
                 {c.kind === 'playlist' ? (
                   <span className="qq-recent-sub-list">
                     <QqQueue size={12} />
-                    <MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} />
+                    <span className="qq-recent-sub-text">{c.sub}</span>
                   </span>
                 ) : (
                   <span className="qq-recent-sub-track">
                     <QqNote size={12} />
-                    <MarqueeText text={c.sub} speed={26} hold={1500} holdStart={600} />
+                    <span className="qq-recent-sub-text">{c.sub}</span>
                   </span>
                 )}
               </div>

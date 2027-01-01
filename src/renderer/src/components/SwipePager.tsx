@@ -60,15 +60,25 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     }
   }
 
-  const syncPanelVisibility = (idx: number) => {
+  /**
+   * 静止时只保留当前面板参与绘制，其余面板 visibility:hidden（仍保留布局高度）：
+   * 之前初始挂载从未调用可见性同步，收藏页 778 首/512 专辑/325 歌手三个大列表全部 visible，
+   * 即使只显示歌曲页，滚动时浏览器仍会为另外两个面板 rasterize，帧率直接腰斩。
+   * 横滑/切页时才临时放开当前页与目标页（拖动时含左右相邻页），落定后重新收起。
+   */
+  const setPanelsVisible = (keep: number[]) => {
     const track = trackRef.current
     if (!track) return
     const total = track.children.length
     for (let i = 0; i < total; i++) {
       const child = track.children[i] as HTMLElement
-      if (Math.abs(i - idx) > 1) child.classList.add('swipe-pager-away')
+      if (keep.indexOf(i) === -1) child.classList.add('swipe-pager-away')
       else child.classList.remove('swipe-pager-away')
     }
+  }
+
+  const syncPanelVisibility = (idx: number) => {
+    setPanelsVisible([idx])
   }
 
   const clearClip = () => {
@@ -110,7 +120,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       viewport.style.clipPath = `inset(${topInset.toFixed(1)}px 0px ${bottomInset.toFixed(1)}px 0px)`
     }
     viewport.classList.add('is-sliding')
-    syncPanelVisibility(idx)
+    setPanelsVisible([idx - 1, idx, idx + 1])
   }
 
   /**
@@ -123,24 +133,36 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     const track = trackRef.current
     if (!track) return
     const width = widthRef.current || measure()
+    const offset = (-pos * width + dx).toFixed(2)
     if (withTransition) {
+      // 仅在真正做切页位移时提升为合成层；静止态用普通 2D 偏移，避免首次挂载就为
+      // 整条 track 建 GPU 图层（旧版 WebView 软件光栅下会让整页首次绘制卡住数秒）
+      const viewport = viewportRef.current
+      if (viewport) viewport.classList.add('is-sliding')
       track.style.transition = `transform ${MOTION_SETTLE_MS}ms ${MOTION_EASE}`
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current)
       settleTimerRef.current = window.setTimeout(() => {
         settleTimerRef.current = null
-        // 过渡结束后清掉 inline transition，避免后续外部布局/缩放变更被误过渡
+        // 过渡结束后清掉 inline transition/合成层提示，避免后续外部布局/缩放变更被误过渡
         const tr = trackRef.current
-        if (tr) tr.style.transition = ''
+        if (tr) {
+          tr.style.transition = ''
+          const w = widthRef.current || measure()
+          tr.style.transform = `translateX(${(-indexRef.current * w).toFixed(2)}px)`
+        }
         endSlide()
         // 吸附动画完全结束后再同步自适应高度：避免横滑 360ms 期间同时做高度过渡导致
         // WebView 逐帧重排，落页瞬间出现左右弹闪或掉帧
         syncAutoHeight(indexRef.current)
+        // 落定后收起非当前面板，静止滚动时只绘制当前面板
+        syncPanelVisibility(indexRef.current)
       }, SETTLE_RESET_MS)
+      track.style.transform = `translate3d(${offset}px, 0, 0)`
     } else {
       track.style.transition = 'none'
+      track.style.transform = `translateX(${offset}px)`
     }
     lastPaintPosRef.current = pos - dx / Math.max(1, width)
-    track.style.transform = `translate3d(${(-pos * width + dx).toFixed(2)}px, 0, 0)`
   }
 
   /** 跟手帧专用：只改 transform，零样式读取、零子页遍历 */
@@ -199,6 +221,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
     measure()
     posRef.current = index
     paint(index, 0, false)
+    syncPanelVisibility(index)
     if (autoHeight) syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -220,13 +243,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       for (let i = 0; i < track.children.length; i++) ro.observe(track.children[i] as HTMLElement)
     }
     observeChildren()
-    const mo = typeof MutationObserver !== 'undefined'
-      ? new MutationObserver(() => {
-          observeChildren()
-          scheduleAutoHeight()
-        })
-      : null
-    mo?.observe(track, { childList: true, subtree: true, characterData: true })
     const onResize = () => scheduleAutoHeight()
     window.addEventListener('resize', onResize)
     return () => {
@@ -235,7 +251,6 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
         heightRafRef.current = 0
       }
       ro?.disconnect()
-      mo?.disconnect()
       window.removeEventListener('resize', onResize)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -244,8 +259,10 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
   // 外部切换（点击 tab 等）
   useEffect(() => {
     if (Math.abs(posRef.current - index) < 0.001) return
+    const prev = Math.round(posRef.current)
     posRef.current = index
-    syncPanelVisibility(index)
+    // 动画期间旧面板与新面板都要保持可见，否则跨多页切换时旧页面会瞬间消失留下空底
+    setPanelsVisible([prev, index])
     paint(index, 0, true)
     syncAutoHeight(index)
     // eslint-disable-next-line react-hooks/exhaustive-deps

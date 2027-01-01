@@ -57,9 +57,8 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .mobile-shell .mobile-page-wrap > * {
-    animation: motionPageIn 0.36s var(--ease-motion-out) backwards;
-  }
+  /* 路由入场统一由外层 .mobile-page-wrap 的 pqRouteEnter 负责：
+     旧版外层 + 直接子元素叠加两层位移/缩放动画，既重复位移又增加合成层开销，已合并为单层。 */
   .mobile-shell .mobile-full-player {
     animation: motionFullIn 0.42s var(--ease-motion-out) both;
   }

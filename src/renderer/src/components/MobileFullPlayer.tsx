@@ -52,6 +52,7 @@ import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 import { AUDIO_EFFECT_PRESETS, applyAudioEffect, getAudioEffectPreset } from '@/lib/audioEffects'
 import { saveImageToDevice } from '@/lib/saveImage'
 import { Cover } from './Cover'
+import { VirtualList } from './VirtualList'
 import { MobileSongDetailPage, useSongDetailPrefetch } from './MobileSongDetailPage'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
@@ -149,8 +150,9 @@ const MobileQueueList = memo(function MobileQueueList({
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue)
   const clearQueue = usePlayerStore((s) => s.clearQueue)
   const setSheet = usePlayerStore((s) => s.setFullPlayerSheet)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   return (
-    <div className="mobile-queue-list">
+    <div className="mobile-queue-list" ref={scrollRef}>
       {queue.length > 0 && (
         <div className="mobile-queue-head" style={{ justifyContent: 'flex-end' }}>
           <button type="button" onClick={() => { clearQueue(); setSheet(null) }}>
@@ -158,30 +160,36 @@ const MobileQueueList = memo(function MobileQueueList({
           </button>
         </div>
       )}
-      {queue.map((t, i) => {
-        const active = i === currentIndex || Boolean(currentTrackId && t.id === currentTrackId && t.source === currentTrackSource)
-        return (
-          <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
-            <Cover src={t.pic} seed={t.name} track={t} size={40} radius={10} />
-            <div className="mobile-queue-meta">
-              <div>{t.name}</div>
-              <span>{t.artist.join(' / ') || '未知歌手'}</span>
+      <VirtualList
+        items={queue}
+        estimateRowHeight={58}
+        keyOf={(t, i) => `${t.source}:${t.id}:${i}`}
+        scroller={() => scrollRef.current}
+        renderItem={(t, i) => {
+          const active = i === currentIndex || Boolean(currentTrackId && t.id === currentTrackId && t.source === currentTrackSource)
+          return (
+            <div key={`${t.source}:${t.id}:${i}`} className={cn('mobile-queue-item', active && 'active')} onClick={() => { jumpTo(i).catch(() => undefined); setSheet(null) }}>
+              <Cover src={t.pic} seed={t.name} track={t} size={40} radius={10} />
+              <div className="mobile-queue-meta">
+                <div>{t.name}</div>
+                <span>{t.artist.join(' / ') || '未知歌手'}</span>
+              </div>
+              {active && <em>正在播放</em>}
+              <button
+                type="button"
+                className="mobile-queue-remove"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  removeFromQueue(i)
+                }}
+                aria-label="移除"
+              >
+                <QqClose size={15} />
+              </button>
             </div>
-            {active && <em>正在播放</em>}
-            <button
-              type="button"
-              className="mobile-queue-remove"
-              onClick={(e) => {
-                e.stopPropagation()
-                removeFromQueue(i)
-              }}
-              aria-label="移除"
-            >
-              <QqClose size={15} />
-            </button>
-          </div>
-        )
-      })}
+          )
+        }}
+      />
     </div>
   )
 })
@@ -456,6 +464,51 @@ export function MobileFullPlayer() {
   const lyricOffsetMs = currentTrack ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(currentTrack)]?.offsetMs) || 0)) : 0
   const resolvedCoverUrl = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const bgTint = useCoverTint(resolvedCoverUrl, currentTrack?.name || 'pulque')
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  // 背景模糊改为一次性绘制到 64×128 小画布再放大：把 CSS blur(26px) 的逐帧全屏滤镜开销
+  // 降为一次极小离屏采样，呼吸动效只做合成层缩放，旧 WebView 上也能满帧
+  useEffect(() => {
+    const canvas = bgCanvasRef.current
+    if (!canvas || !resolvedCoverUrl) return
+    let cancelled = false
+    const img = new Image()
+    img.decoding = 'async'
+    img.onload = () => {
+      if (cancelled) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      const W = canvas.width
+      const H = canvas.height
+      const iw = img.naturalWidth || 1
+      const ih = img.naturalHeight || 1
+      const scale = Math.max(W / iw, H / ih)
+      const dw = iw * scale
+      const dh = ih * scale
+      const dx = (W - dw) / 2
+      const dy = (H - dh) / 2
+      ctx.clearRect(0, 0, W, H)
+      try {
+        ctx.filter = 'blur(4px)'
+      } catch {
+        // 老内核不支持 ctx.filter 时靠低分辨率放大天然柔化
+      }
+      // 轻微外扩避免模糊后四周出现透明边
+      const grow = 1.3
+      ctx.drawImage(img, dx - (dw * (grow - 1)) / 2, dy - (dh * (grow - 1)) / 2, dw * grow, dh * grow)
+      try {
+        ctx.filter = 'none'
+      } catch {
+        // ignore
+      }
+    }
+    img.onerror = () => undefined
+    img.src = resolvedCoverUrl
+    return () => {
+      cancelled = true
+      img.onload = null
+      img.onerror = null
+    }
+  }, [resolvedCoverUrl])
   const dragXRef = useRef(0)
   const dragRafRef = useRef(0)
   const suppressClickRef = useRef(false)
@@ -1377,7 +1430,7 @@ export function MobileFullPlayer() {
       <div className="mobile-full-bg" style={bgTintStyle}>
         {resolvedCoverUrl && (
           <div className="mobile-full-bg-cover" aria-hidden="true">
-            <img src={resolvedCoverUrl} alt="" draggable={false} />
+            <canvas ref={bgCanvasRef} width={64} height={128} className="mobile-full-bg-canvas" />
           </div>
         )}
         <span className="mobile-full-bg-vignette" aria-hidden="true" />

@@ -14,13 +14,16 @@ export function MarqueeText({
   className,
   speed = 36,
   hold = 2000,
-  holdStart = 800
+  holdStart = 800,
+  paused = false
 }: {
   text: string
   className?: string
   speed?: number
   hold?: number
   holdStart?: number
+  /** 暂停时完全取消合成层动画（如迷你播放条在未播放状态不再空耗合成帧） */
+  paused?: boolean
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const innerRef = useRef<HTMLSpanElement | null>(null)
@@ -49,12 +52,14 @@ export function MarqueeText({
       if (disposed) return
       stop()
       if (document.visibilityState === 'hidden' || !visible || !inView) return
+      if (paused) return
       if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
       // 仅在文本真正溢出时测量；transform 动画不影响布局尺寸
       const wrapWidth = wrap.clientWidth
       if (wrapWidth <= 0) return
       const overflow = inner.scrollWidth - wrapWidth
-      if (overflow <= 2) return
+      // 仅超出几个像素时来回跑既看不出滚动效果，又会让合成层整帧常驻
+      if (overflow <= 12) return
 
       const pxPerSec = Math.max(8, speed)
       const scrollMs = Math.max(1600, (overflow / pxPerSec) * 1000)
@@ -157,7 +162,7 @@ export function MarqueeText({
       resizeObserver?.disconnect()
       intersectionObserver?.disconnect()
     }
-  }, [text, speed, hold, holdStart])
+  }, [text, speed, hold, holdStart, paused])
 
   return (
     <div ref={wrapRef} className={`qq-marquee${className ? ` ${className}` : ''}`}>

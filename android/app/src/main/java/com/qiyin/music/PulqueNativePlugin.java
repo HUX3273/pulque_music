@@ -24,6 +24,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -145,6 +146,27 @@ public class PulqueNativePlugin extends Plugin {
 
     public static void emitDesktopLyricVisible(final boolean visible) {
         emitEvent("desktopLyricVisible", visible, 0f, 0f, null);
+    }
+
+    /**
+     * 从原生服务向 WebView 注入一段脚本（主线程执行）。
+     * 锁屏/长时间后台后 Chromium 会把页面定时器节流到分钟级，播放保活心跳改由原生驱动，
+     * 即使 JS setInterval 被冻结也能按时唤醒页面做进度同步与断流自愈。
+     */
+    public static void evaluateGlobal(final String script) {
+        final PulqueNativePlugin plugin = pluginRef;
+        if (plugin == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (plugin.getBridge() != null && plugin.getBridge().getWebView() != null) {
+                        plugin.getBridge().getWebView().evaluateJavascript(script, null);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        });
     }
 
     public static void emitDesktopLyricLocked(final boolean locked) {
@@ -2640,6 +2662,69 @@ public class PulqueNativePlugin extends Plugin {
     public void stopPlaybackService(PluginCall call) {
         try {
             PlaybackService.stopImmediately(getContext());
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    /** 查询本应用是否已加入系统“忽略电池优化”白名单（影响锁屏/后台长时播放稳定性）。 */
+    @PluginMethod
+    public void isIgnoringBatteryOptimizations(PluginCall call) {
+        boolean ignoring = true;
+        boolean powerSave = false;
+        try {
+            Context ctx = getContext();
+            if (ctx != null && Build.VERSION.SDK_INT >= 23) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    ignoring = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                    powerSave = pm.isPowerSaveMode();
+                }
+            }
+        } catch (Exception e) {
+            ignoring = false;
+        }
+        JSObject ret = new JSObject();
+        ret.put("ignoring", ignoring);
+        ret.put("powerSaveMode", powerSave);
+        call.resolve(ret);
+    }
+
+    /** 弹出系统“忽略电池优化”授权确认框；无此入口的机型回退到系统电池优化列表页。 */
+    @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        try {
+            final Activity activity = getActivity();
+            final Context ctx = getContext();
+            if (activity != null && ctx != null && Build.VERSION.SDK_INT >= 23) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(ctx.getPackageName())) {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+                    try {
+                        activity.startActivity(intent);
+                    } catch (Exception noDialog) {
+                        Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                        activity.startActivity(fallback);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    /** 打开系统应用详情页：国产 ROM 若没有标准电池优化开关，可在这里把“省电策略”设为无限制。 */
+    @PluginMethod
+    public void openApplicationDetailsSettings(PluginCall call) {
+        try {
+            final Activity activity = getActivity();
+            final Context ctx = getContext();
+            if (activity != null && ctx != null) {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+                activity.startActivity(intent);
+            }
         } catch (Exception ignored) {
         }
         call.resolve();

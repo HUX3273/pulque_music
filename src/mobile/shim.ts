@@ -274,6 +274,27 @@ export function installMobileShim(): void {
       },
       setAudioEffect: async (options: { preset: string }) => {
         return PulqueNative.setAudioEffect(options)
+      },
+      isIgnoringBatteryOptimizations: async () => {
+        try {
+          return await (PulqueNative as any).isIgnoringBatteryOptimizations()
+        } catch {
+          return { ignoring: true, powerSaveMode: false }
+        }
+      },
+      requestIgnoreBatteryOptimizations: async () => {
+        try {
+          await (PulqueNative as any).requestIgnoreBatteryOptimizations()
+        } catch {
+          // ignore
+        }
+      },
+      openApplicationDetailsSettings: async () => {
+        try {
+          await (PulqueNative as any).openApplicationDetailsSettings()
+        } catch {
+          // ignore
+        }
       }
     },
     store: {

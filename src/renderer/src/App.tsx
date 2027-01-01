@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopLyricPayload, LocalChangeEvent, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore, flushLibraryPersistence } from '@/store/library'
-import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover } from '@/store/player'
+import { checkPlaybackHealth, getActualPlaybackPositionSec, getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover } from '@/store/player'
 import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResources'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
@@ -66,8 +66,8 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ de
 const ArtistPage = lazy(() => import('@/pages/ArtistPage').then((m) => ({ default: m.ArtistPage })))
 const AlbumPage = lazy(() => import('@/pages/AlbumPage').then((m) => ({ default: m.AlbumPage })))
 import { MobileHomePage } from '@/pages/MobileHomePage'
+import { MobileLibraryPage } from '@/pages/MobileLibraryPage'
 const MobileSearchPage = lazy(() => import('@/pages/MobileSearchPage').then((m) => ({ default: m.MobileSearchPage })))
-const MobileLibraryPage = lazy(() => import('@/pages/MobileLibraryPage').then((m) => ({ default: m.MobileLibraryPage })))
 const MobileAiLabPage = lazy(() => import('@/pages/MobileAiLabPage').then((m) => ({ default: m.MobileAiLabPage })))
 import { isFavoriteTrack } from '@/lib/localSync'
 import { installSearchPersonalization } from '@/lib/searchPersonalization'
@@ -305,6 +305,29 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<any | null>(null)
+  // 首页 / 我的 两个常驻根页面保持挂载：切 tab 只切换显隐并重播入场动画，避免每次重建整页造成掉帧与状态丢失
+  const rootKind = page.name === 'home' || page.name === 'library' ? page.name : null
+  const [rootCache, setRootCache] = useState<string[]>(() => (rootKind ? [rootKind] : []))
+  const rootCacheRef = useRef(rootCache)
+  const rootRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const rootScrollRef = useRef<Record<string, number>>({})
+  const prevRootKindRef = useRef<string | null>(rootKind)
+  const prevPageRef = useRef(page)
+  // 根页面常驻后仍会用 memo 隔离父级重渲染，切 tab 时只切换显隐，不再执行两个整页的 render
+  const RootHome = useMemo(
+    () =>
+      memo(function RootHome({ active }: { active: boolean }) {
+        return <MobileHomePage active={active} />
+      }),
+    []
+  )
+  const RootLibrary = useMemo(
+    () =>
+      memo(function RootLibrary() {
+        return <MobileLibraryPage />
+      }),
+    []
+  )
 
   const theme = useSettingsStore((s) => s.settings.theme)
   const accent = useSettingsStore((s) => s.settings.accent)
@@ -382,38 +405,58 @@ export default function App() {
 
   // 更新检查只在用户主动打开设置里的“检查更新”时发起，不在冷启动后台偷偷联网。
 
-  // 空闲时预热安卓端高频子页面与播放器代码块，首次进入时不再等待动态 import 导致过渡空窗/卡顿
+  // 冷启动完成后逐个预取子页面代码块：一次只评估一个模块，避免十几个大 chunk 同时编译
+  // 抢占主线程/软件光栅队列，导致刚启动的几秒内切页、滚动突然卡住数秒
   useEffect(() => {
     if (!isMobileApp()) return
     let cancelled = false
-    const warm = () => {
-      if (cancelled) return
-      const jobs = [
-        import('@/components/MobileFullPlayer'),
-        import('@/pages/MobileLikedPage'),
-        import('@/pages/MobileLocalPage'),
-        import('@/pages/MobilePlaylistsPage'),
-        import('@/pages/MobileSettingsPage'),
-        import('@/pages/MobileHistoryPage'),
-        import('@/pages/MobileSquarePage'),
-        import('@/pages/MobileDownloadsPage'),
-        import('@/pages/MobilePlaylistPage'),
-        import('@/pages/MobileArtistPage'),
-        import('@/pages/UserPlaylistPage'),
-        import('@/pages/MobileSearchPage'),
-        import('@/pages/MobileLibraryPage'),
-        import('@/pages/MobileAiLabPage')
-      ]
-      for (const job of jobs) job.catch(() => undefined)
-    }
+    const jobs: Array<() => Promise<unknown>> = [
+      () => import('@/components/MobileFullPlayer'),
+      () => import('@/pages/MobileLikedPage'),
+      () => import('@/pages/MobileLocalPage'),
+      () => import('@/pages/MobilePlaylistsPage'),
+      () => import('@/pages/MobileSettingsPage'),
+      () => import('@/pages/MobileHistoryPage'),
+      () => import('@/pages/MobileSquarePage'),
+      () => import('@/pages/MobileDownloadsPage'),
+      () => import('@/pages/MobilePlaylistPage'),
+      () => import('@/pages/MobileArtistPage'),
+      () => import('@/pages/UserPlaylistPage'),
+      () => import('@/pages/MobileSearchPage'),
+      () => import('@/pages/MobileAiLabPage')
+    ]
     const w = window as any
     let idleId: number | undefined
     let timerId: number | undefined
-    if (typeof w.requestIdleCallback === 'function') {
-      idleId = w.requestIdleCallback(warm, { timeout: 2600 })
-    } else {
-      timerId = window.setTimeout(warm, 1400)
+    let index = 0
+    const scheduleNext = (delay: number) => {
+      if (cancelled) return
+      if (delay > 0) {
+        timerId = window.setTimeout(() => {
+          timerId = undefined
+          scheduleNext(0)
+        }, delay)
+        return
+      }
+      if (typeof w.requestIdleCallback === 'function') {
+        idleId = w.requestIdleCallback(runOne, { timeout: 5000 })
+      } else {
+        timerId = window.setTimeout(runOne, 260)
+      }
     }
+    const runOne = () => {
+      if (cancelled || index >= jobs.length) return
+      const job = jobs[index++]
+      Promise.resolve()
+        .then(job)
+        .catch(() => undefined)
+        .finally(() => {
+          if (cancelled) return
+          scheduleNext(360)
+        })
+    }
+    // 启动后先让首页首屏动画与图片加载彻底安静下来，再按空闲帧逐个加载
+    scheduleNext(3200)
     return () => {
       cancelled = true
       if (idleId !== undefined && typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(idleId)
@@ -471,9 +514,45 @@ export default function App() {
     return () => window.removeEventListener('pulque:back', onBack)
   }, [])
 
-  useEffect(() => {
-    mainRef.current?.scrollTo({ top: 0 })
-  }, [page])
+  useLayoutEffect(() => {
+    const main = mainRef.current
+    const prev = prevPageRef.current
+    const prevKind = prev.name === 'home' || prev.name === 'library' ? prev.name : null
+    if (main) {
+      const prevEl = prevKind ? rootRefs.current[prevKind] : null
+      const nextEl = rootKind ? rootRefs.current[rootKind] : null
+      // 根页面各自是独立滚动容器：切 tab 时分别记住/恢复滚动位置，互不串位
+      if (prevKind && prevKind !== rootKind && prevEl) rootScrollRef.current[prevKind] = prevEl.scrollTop
+      if (nextEl) nextEl.scrollTop = rootScrollRef.current[rootKind!] || 0
+      if (!rootKind && prev !== page) main.scrollTop = 0
+    }
+    if (rootKind) {
+      if (!rootCacheRef.current.includes(rootKind)) {
+        rootCacheRef.current = [...rootCacheRef.current, rootKind]
+        setRootCache(rootCacheRef.current)
+      }
+      // 常驻页从隐藏恢复显示时手动重播与路由一致的入场动画（未重新挂载所以 CSS 动画不会自动重播）
+      if (prevRootKindRef.current !== rootKind) {
+        const el = rootRefs.current[rootKind]?.firstElementChild as HTMLElement | null
+        if (el && typeof el.animate === 'function') {
+          try {
+            // 仅做透明度过渡：无需为整页建立位移合成层，切换根页面时不会重新栅格化大图层
+            el.animate([{ opacity: 0 }, { opacity: 1 }], {
+              duration: 220,
+              easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+            })
+          } catch {
+            // ignore
+          }
+        }
+      }
+      prevRootKindRef.current = rootKind
+    } else {
+      prevRootKindRef.current = null
+    }
+    prevPageRef.current = page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, rootKind])
 
   useEffect(() => {
     const stopAutoSync = useSyncStore.getState().startAutoSync()
@@ -787,10 +866,57 @@ export default function App() {
     const timer = window.setInterval(() => {
       if (quitInFlightRef.current) return
       const p = usePlayerStore.getState()
-      playback.updateProgress({ position: p.currentTime || 0, isPlaying: p.isPlaying })
+      if (p.isPlaying) checkPlaybackHealth('timer')
+      const posMs = getActualPlaybackPositionSec() * 1000
+      playback.updateProgress({ position: Number.isFinite(posMs) ? posMs : p.currentTime || 0, isPlaying: p.isPlaying })
     }, 1000)
     return () => window.clearInterval(timer)
   }, [currentTrack?.id, currentTrack?.source])
+
+  // 锁屏/长时间后台时，Chromium 会把页面定时器节流到分钟级；
+  // 原生前台服务每 12s 无进度回报就主动派发此事件，用来同步进度并触发播放健康看门狗。
+  useEffect(() => {
+    if (!isMobileApp()) return
+    const onNativeKeepAlive = () => {
+      if (quitInFlightRef.current) return
+      const p = usePlayerStore.getState()
+      if (p.isPlaying) checkPlaybackHealth('keepalive')
+      const posMs = getActualPlaybackPositionSec() * 1000
+      ;(window.pulque as any).playback?.updateProgress?.({
+        position: Number.isFinite(posMs) ? posMs : p.currentTime || 0,
+        isPlaying: p.isPlaying
+      })
+    }
+    window.addEventListener('pulque:native-keepalive', onNativeKeepAlive)
+    return () => window.removeEventListener('pulque:native-keepalive', onNativeKeepAlive)
+  }, [])
+
+  // 首次播放时如尚未加入「忽略电池优化」白名单，主动弹出一次系统确认框：
+  // 未加白名单时长时间熄屏会进入 Doze，系统会限制后台网络与 CPU，造成在线音频持续卡顿。
+  useEffect(() => {
+    if (!isMobileApp() || !isPlaying) return
+    const key = 'pulque_battery_whitelist_prompt_v1'
+    try {
+      if (localStorage.getItem(key)) return
+    } catch {
+      return
+    }
+    const app = (window.pulque?.app as any) || {}
+    if (typeof app.isIgnoringBatteryOptimizations !== 'function') return
+    Promise.resolve(app.isIgnoringBatteryOptimizations())
+      .then((res: any) => {
+        if (res?.ignoring) return
+        window.setTimeout(() => {
+          try {
+            localStorage.setItem(key, '1')
+          } catch {
+            // ignore
+          }
+          Promise.resolve(app.requestIgnoreBatteryOptimizations?.()).catch(() => undefined)
+        }, 1200)
+      })
+      .catch(() => undefined)
+  }, [isPlaying])
 
   useEffect(() => {
     if (!isMobileApp()) return
@@ -1057,12 +1183,34 @@ export default function App() {
       <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}${isShuage ? ' qq-shuage-shell' : ''}`}>{!hideHeader && <MobileHeader />}
         <DesktopLyricRuntime />
         <main className="mobile-main" ref={mainRef}>
-          <div
-            key={`rt:${page.name}:${'id' in page ? page.id : ''}:${'sub' in page ? page.sub || '' : ''}:${'query' in page ? page.query || '' : ''}`}
-            className={`mobile-page-wrap pq-route-enter${qqRoot ? ' qq-wrap' : ''}${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}
-          >
-            <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>{renderMobilePage()}</Suspense>
+          <div className="mobile-root-stage" style={rootKind ? undefined : { display: 'none' }} aria-hidden={!rootKind}>
+            {(rootKind && !rootCache.includes(rootKind) ? [...rootCache, rootKind] : rootCache).map((kind) => {
+              const active = rootKind === kind
+              return (
+                <div
+                  key={`root:${kind}`}
+                  ref={(el) => {
+                    rootRefs.current[kind] = el
+                  }}
+                  className={`mobile-page-wrap pq-route-enter qq-wrap qq-root-page qq-root-${kind}`}
+                  style={active ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
+                  aria-hidden={!active}
+                >
+                  <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>
+                    {kind === 'home' ? <RootHome active={active} /> : <RootLibrary />}
+                  </Suspense>
+                </div>
+              )
+            })}
           </div>
+          {!rootKind && (
+            <div
+              key={`rt:${page.name}:${'id' in page ? page.id : ''}:${'sub' in page ? page.sub || '' : ''}:${'query' in page ? page.query || '' : ''}`}
+              className={`mobile-page-wrap pq-route-enter${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}
+            >
+              <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>{renderMobilePage()}</Suspense>
+            </div>
+          )}
         </main>
         {!hideMini && <MobileMiniPlayer />}
         {!isQqSubpage && !isSearchPage && <MobileNav />}

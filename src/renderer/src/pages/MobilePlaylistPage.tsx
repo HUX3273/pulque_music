@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart, Loader2 } from 'lucide-react'
 import type { OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
@@ -9,7 +9,7 @@ import { cn, formatCount, formatDuration, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
 import { BatchBar } from '@/components/BatchBar'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
-import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
+import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
 import { openTrackMenu } from '@/lib/menus'
 import { recordRecentPlaylist } from '@/lib/recentPlaylists'
 import { findLocalTrackForOnline, isFavoriteTrack } from '@/lib/localSync'
@@ -35,10 +35,10 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [descOpen, setDescOpen] = useState(false)
-  const [visibleCount, setVisibleCount] = useState(60)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [locateKey, setLocateKey] = useState<string | null>(null)
+  const listRef = useRef<VirtualListHandle | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -63,9 +63,9 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   useEffect(() => {
     setData(null)
     setDescOpen(false)
-    setVisibleCount(60)
     setSelectionMode(false)
     setSelected(new Set())
+    setLocateKey(null)
     // 页面切换动画先落地，再异步取数渲染：下一帧才开始请求，避免阻塞切页首帧
     let cancelled = false
     const raf = window.requestAnimationFrame(() => {
@@ -79,7 +79,6 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
   }, [id])
 
   const tracks = data?.tracks || []
-  const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount])
   const selectedTracks = useMemo(() => tracks.filter((t) => selected.has(trackSelectKey(t))), [tracks, selected])
   const downloadable = useMemo(() => selectedTracks.filter((t) => t.source !== 'local'), [selectedTracks])
   const allSelected = tracks.length > 0 && tracks.every((t) => selected.has(trackSelectKey(t)))
@@ -120,15 +119,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
     }
     const rowKey = trackSelectKey(tracks[index])
     setLocateKey(rowKey)
-    setVisibleCount((count) => Math.max(count, index + 4))
-    const scroll = (attempt: number) => {
-      window.requestAnimationFrame(() => {
-        const row = document.querySelector<HTMLElement>(`.qqp-page .qqp-row[data-track-key="${CSS.escape(rowKey)}"]`)
-        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        else if (attempt < 12) scroll(attempt + 1)
-      })
-    }
-    scroll(0)
+    listRef.current?.scrollToIndex(index, { align: 'center', behavior: 'smooth' })
     window.setTimeout(() => setLocateKey((cur) => (cur === rowKey ? null : cur)), 1800)
   }
 
@@ -251,115 +242,117 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
               </button>
             </div>
             <div className="qqp-tracks">
-              {visibleTracks.map((track: Track, idx) => {
-                // 先自动匹配本机曲库（索引 O(1)），命中后展示本地封面并走本地资源链路
-                const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
-                const isCurrent = Boolean(
-                  currentTrack &&
-                    ((currentTrack.id === track.id && currentTrack.source === track.source) ||
-                      (localMatch &&
-                        currentTrack.source === 'local' &&
-                        (currentTrack.id === localMatch.id ||
-                          (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
-                )
-                const liked = isFavoriteTrack(favorites, track)
-                const key = trackSelectKey(track)
-                const checked = selected.has(key)
-                return (
-                  <div
-                    key={`${track.source}:${track.id}:${idx}`}
-                    data-track-key={key}
-                    className={cn('qqp-row', isCurrent && 'playing', checked && 'selected', locateKey === key && 'locate-flash')}
-                    onClick={() => {
-                      if (selectionMode) {
-                        setSelected((prev) => {
-                          const next = new Set(prev)
-                          if (next.has(key)) next.delete(key)
-                          else next.add(key)
-                          return next
-                        })
-                      } else {
-                        playTrack(track, tracks).catch(() => undefined)
-                      }
-                    }}
-                  >
-                    {selectionMode ? (
-                      <button
-                        type="button"
-                        className={cn('qqp-check', checked && 'checked')}
-                        onClick={(e) => {
-                          e.stopPropagation()
+              <VirtualList
+                ref={listRef}
+                items={tracks}
+                estimateRowHeight={58}
+                keyOf={(track, idx) => `${trackSelectKey(track)}:${idx}`}
+                renderItem={(track: Track, idx) => {
+                  // 先自动匹配本机曲库（索引 O(1)），命中后展示本地封面并走本地资源链路
+                  const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
+                  const isCurrent = Boolean(
+                    currentTrack &&
+                      ((currentTrack.id === track.id && currentTrack.source === track.source) ||
+                        (localMatch &&
+                          currentTrack.source === 'local' &&
+                          (currentTrack.id === localMatch.id ||
+                            (currentTrack.filePath && currentTrack.filePath === localMatch.filePath))))
+                  )
+                  const liked = isFavoriteTrack(favorites, track)
+                  const key = trackSelectKey(track)
+                  const checked = selected.has(key)
+                  return (
+                    <div
+                      key={`${track.source}:${track.id}:${idx}`}
+                      data-track-key={key}
+                      className={cn('qqp-row', isCurrent && 'playing', checked && 'selected', locateKey === key && 'locate-flash')}
+                      onClick={() => {
+                        if (selectionMode) {
                           setSelected((prev) => {
                             const next = new Set(prev)
                             if (next.has(key)) next.delete(key)
                             else next.add(key)
                             return next
                           })
-                        }}
-                        aria-label={checked ? '取消选择' : '选择歌曲'}
-                      >
-                        {checked ? <Check size={14} strokeWidth={3} /> : null}
-                      </button>
-                    ) : (
-                      <span className="qqp-index">
-                        {isCurrent && isPlaying ? (
-                          <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
-                        ) : (
-                          String(idx + 1).padStart(2, '0')
-                        )}
-                      </span>
-                    )}
-                    <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
-                    <div className="qqp-row-main">
-                      <strong>{track.name}</strong>
-                      <span>
-                        {(track.artist || []).join(' / ') || '未知歌手'}
-                        {track.album ? ` · ${track.album}` : ''}
-                      </span>
-                    </div>
-                    {!selectionMode && track.duration ? <span className="qqp-dur">{formatDuration(track.duration)}</span> : null}
-                    {!selectionMode && (
-                      <>
+                        } else {
+                          playTrack(track, tracks).catch(() => undefined)
+                        }
+                      }}
+                    >
+                      {selectionMode ? (
                         <button
                           type="button"
-                          className={cn('qqp-row-like', liked && 'active')}
+                          className={cn('qqp-check', checked && 'checked')}
                           onClick={(e) => {
                             e.stopPropagation()
-                            const added = toggleFavorite(track)
-                            toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
-                          }}
-                          aria-label={liked ? '取消喜欢' : '喜欢'}
-                        >
-                          <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
-                        </button>
-                        <button
-                          type="button"
-                          className="qqp-row-more"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                            openTrackMenu(track, {
-                              x: rect.right - 4,
-                              y: rect.bottom + 4,
-                              list: tracks,
-                              onPlay: () => playTrack(track, tracks).catch(() => undefined)
+                            setSelected((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(key)) next.delete(key)
+                              else next.add(key)
+                              return next
                             })
                           }}
-                          aria-label="更多操作"
+                          aria-label={checked ? '取消选择' : '选择歌曲'}
                         >
-                          <MoreVertical size={18} />
+                          {checked ? <Check size={14} strokeWidth={3} /> : null}
                         </button>
-                      </>
-                    )}
-                  </div>
-                )
-              })}
+                      ) : (
+                        <span className="qqp-index">
+                          {isCurrent && isPlaying ? (
+                            <span className="qqp-eq" aria-hidden="true"><i /><i /><i /></span>
+                          ) : (
+                            String(idx + 1).padStart(2, '0')
+                          )}
+                        </span>
+                      )}
+                      <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
+                      <div className="qqp-row-main">
+                        <strong>{track.name}</strong>
+                        <span>
+                          {(track.artist || []).join(' / ') || '未知歌手'}
+                          {track.album ? ` · ${track.album}` : ''}
+                        </span>
+                      </div>
+                      {!selectionMode && track.duration ? <span className="qqp-dur">{formatDuration(track.duration)}</span> : null}
+                      {!selectionMode && (
+                        <>
+                          <button
+                            type="button"
+                            className={cn('qqp-row-like', liked && 'active')}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              const added = toggleFavorite(track)
+                              toast[added ? 'success' : 'info'](added ? '已添加到我喜欢' : '已取消喜欢', track.name)
+                            }}
+                            aria-label={liked ? '取消喜欢' : '喜欢'}
+                          >
+                            <Heart size={18} fill={liked ? 'currentColor' : 'none'} />
+                          </button>
+                          <button
+                            type="button"
+                            className="qqp-row-more"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                              openTrackMenu(track, {
+                                x: rect.right - 4,
+                                y: rect.bottom + 4,
+                                list: tracks,
+                                onPlay: () => playTrack(track, tracks).catch(() => undefined)
+                              })
+                            }}
+                            aria-label="更多操作"
+                          >
+                            <MoreVertical size={18} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )
+                }}
+              />
             </div>
-            <InfiniteScrollTrigger
-              hasMore={visibleCount < tracks.length}
-              onLoadMore={() => setVisibleCount((c) => Math.min(tracks.length, c + 60))}
-              endText={`已经到底啦 · 共 ${tracks.length} 首歌曲`}
-            />
+            <div className="qqp-list-end">已经到底啦 · 共 {tracks.length} 首歌曲</div>
           </>
         )}
       </div>

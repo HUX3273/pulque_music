@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
 import { clearLyricsCache, getLyricsCacheStats, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
+import { isMobileApp } from '@/lib/platform'
 import { cn, formatBytes, formatDateTime, safeError } from '@/lib/utils'
 import { maskCloudPhone } from '@shared/cloudPhone'
 import { clearAllCoverCache, getCoverCacheStats, getCoverCacheStatsAsync, useCoverCacheVersion } from '@/lib/coverCache'
@@ -220,6 +221,32 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
     }
   }, [coverCacheVersion])
   const [lastClean, setLastClean] = useState<AutoCleanResult | null>(() => getLastAutoCleanResult())
+  const [batteryState, setBatteryState] = useState<{ ignoring: boolean; powerSaveMode?: boolean } | null>(null)
+  const refreshBatteryState = () => {
+    if (!isMobileApp()) {
+      setBatteryState({ ignoring: true })
+      return
+    }
+    const app = (window.pulque?.app as any) || {}
+    if (typeof app.isIgnoringBatteryOptimizations !== 'function') {
+      setBatteryState({ ignoring: true })
+      return
+    }
+    Promise.resolve(app.isIgnoringBatteryOptimizations())
+      .then((res: any) => setBatteryState({ ignoring: Boolean(res?.ignoring), powerSaveMode: Boolean(res?.powerSaveMode) }))
+      .catch(() => undefined)
+  }
+  useEffect(() => {
+    refreshBatteryState()
+    const onBack = () => refreshBatteryState()
+    document.addEventListener('visibilitychange', onBack)
+    window.addEventListener('pulque:native-foreground', onBack)
+    return () => {
+      document.removeEventListener('visibilitychange', onBack)
+      window.removeEventListener('pulque:native-foreground', onBack)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [cleaningNow, setCleaningNow] = useState(false)
   const lastCleanSummary = (() => {
     if (!lastClean) return ''
@@ -411,6 +438,49 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
           sub={settings.musicFreeUrl || 'https://moro.cn.mt/plugins/index.json'}
           right={<QqChevronRight size={22} />}
           onClick={openMusicFreeUrl}
+        />
+      </div>
+
+      <div className="qq-set-group-label">播放与后台</div>
+      <div className="qq-set-group">
+        <SetRow
+          title="锁屏后台播放保护"
+          sub={
+            batteryState?.ignoring
+              ? '已加入系统电池优化白名单 · 长时间熄屏也能保持稳定在线播放'
+              : '未加入白名单 · 长时间熄屏可能被系统限制网络或 CPU 导致卡顿，点击允许后台运行'
+          }
+          right={
+            <>
+              <span className={cn('qq-set-status-pill', batteryState?.ignoring && 'online')}>
+                {batteryState === null ? '检测中' : batteryState.ignoring ? '已开启' : '去开启'}
+              </span>
+              <QqChevronRight size={22} />
+            </>
+          }
+          onClick={() => {
+            if (batteryState?.ignoring) {
+              toast.info('后台播放保护已开启', '系统已允许 PQ音乐 在锁屏和后台持续稳定运行')
+              return
+            }
+            const fn = (window.pulque.app as any)?.requestIgnoreBatteryOptimizations
+            if (typeof fn !== 'function') return
+            Promise.resolve(fn())
+              .then(() => {
+                toast.info('请在系统弹窗中点击「允许」', '允许后返回 PQ音乐 即自动生效')
+                window.setTimeout(refreshBatteryState, 1500)
+              })
+              .catch(() => undefined)
+          }}
+        />
+        <SetRow
+          title="省电策略与自启动"
+          sub="部分机型需在应用详情中把省电策略设为「无限制」，并允许自启动 / 后台运行"
+          right={<QqChevronRight size={22} />}
+          onClick={() => {
+            const fn = (window.pulque.app as any)?.openApplicationDetailsSettings
+            if (typeof fn === 'function') Promise.resolve(fn()).catch(() => undefined)
+          }}
         />
       </div>
 

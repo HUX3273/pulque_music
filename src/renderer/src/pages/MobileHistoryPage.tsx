@@ -6,6 +6,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { VirtualList } from '@/components/VirtualList'
 import {
   QqAddPlaylist,
   QqDownload,
@@ -114,8 +115,12 @@ export function MobileHistoryPage() {
           <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'home' })}>去听歌</button>
         </div>
       ) : (
-        <div className="qq-history-list">
-          {history.map((entry) => {
+        <VirtualList
+          items={history}
+          className="qq-history-list"
+          estimateRowHeight={Math.max(44, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.12)}
+          keyOf={(entry) => entry.id}
+          renderItem={(entry) => {
             const track = entry.track
             const fav = isFavoriteInLookup(favoriteLookup, track)
             return (
@@ -153,8 +158,8 @@ export function MobileHistoryPage() {
                 </div>
               </div>
             )
-          })}
-        </div>
+          }}
+        />
       )}
     </div>
   )

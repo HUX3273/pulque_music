@@ -13,6 +13,7 @@ import { formatBytes, formatDateTime, formatEta, formatSpeed, safeError } from '
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { BatchBar } from '@/components/BatchBar'
 import { Cover } from '@/components/Cover'
+import { VirtualList } from '@/components/VirtualList'
 import {
   QqCheckList,
   QqChevronLeft,
@@ -320,7 +321,11 @@ export function MobileDownloadsPage() {
         </div>
       ) : (
         <div className="qq-dl-list">
-          {visible.map((task) => {
+          <VirtualList
+            items={visible}
+            estimateRowHeight={52}
+            keyOf={(task) => task.id}
+            renderItem={(task) => {
             const vip = Number(task.track.fee || 0) === 1 || Number(task.track.fee || 0) === 4
             const hq = (task.actualBr || task.quality || 0) >= 320 || task.track.lossless
             const isActive = task.status === 'downloading' || task.status === 'resolving' || task.status === 'queued' || task.status === 'processing'
@@ -379,7 +384,8 @@ export function MobileDownloadsPage() {
                 )}
               </div>
             )
-          })}
+            }}
+          />
         </div>
       )}
       {selectionMode && (

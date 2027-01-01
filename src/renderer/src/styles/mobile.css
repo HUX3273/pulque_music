@@ -1777,6 +1777,42 @@
   padding: 0 0 calc(var(--u) * 60);
   max-width: none;
 }
+/* 首页/我的双根页：常驻同一舞台、各自独立滚动，切 tab 只切换 visibility，避免 display:none 触发整页重排重绘 */
+.mobile-shell.qq-root-shell .mobile-main {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+.mobile-shell .mobile-root-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+.mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  animation: none;
+}
+.mobile-shell .mobile-root-stage > .qq-root-home {
+  display: flex;
+  flex-direction: column;
+}
+.mobile-shell .mobile-root-stage > .qq-root-home > * {
+  flex: 1;
+  min-height: 0;
+}
+.mobile-shell .mobile-root-stage > .qq-root-library {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
+}
 .mobile-shell.qq-root-shell .mobile-main {
   padding-top: calc(var(--u) * 112 + env(safe-area-inset-top));
 }
@@ -2768,6 +2804,21 @@
 .qq-recent-title .qq-marquee,
 .qq-recent-sub .qq-marquee {
   width: 100%;
+}
+/* 我的页卡片标题改为静态省略：连续跑马灯在旧内核 WebView 上会让整页常驻重绘，拖慢所有帧 */
+.qq-recent-title-text {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qq-recent-sub-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .qq-recent-sub {
   margin-top: calc(var(--u) * 8);
@@ -5784,6 +5835,13 @@
 .mobile-shell .qq-mini-title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+}
+.qq-mini-title-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Mobile playlist detail fixes (legacy desktop page inside mobile shell) */
@@ -11025,7 +11083,6 @@
   display: flex;
   width: 100%;
   height: 100%;
-  will-change: transform;
 }
 .swipe-pager-track > * {
   flex: 0 0 100%;
@@ -17723,18 +17780,16 @@
  * 1.7.20 全站横滑 SwipePager：GPU 合成跟手、无缩放重栅格、减少每帧样式写入
  * ========================================================================== */
 .swipe-pager {
-  contain: layout paint style;
-  isolation: isolate;
+  /* 不再用 contain:paint / isolation：旧版 WebView 软件光栅下会给分页器建独立渲染表面，首次显示卡数秒 */
+  contain: layout style;
 }
-.swipe-pager-track {
+.swipe-pager.is-sliding .swipe-pager-track {
   will-change: transform;
   backface-visibility: hidden;
-  transform: translate3d(0, 0, 0);
 }
 .swipe-pager .swipe-pager-track > * {
   transform: none;
   opacity: 1;
-  backface-visibility: hidden;
 }
 .swipe-pager.swipe-pager-auto {
   height: auto;
@@ -17943,6 +17998,10 @@
 .qq-home-pager .qq-home-page-away {
   visibility: hidden !important;
   pointer-events: none !important;
+}
+/* 隐藏的首页分页停止子元素 CSS 动画，避免后台持续占用主线程/合成器 */
+.qq-home-pager .qq-home-page-away * {
+  animation-play-state: paused !important;
 }
 .mobile-shell .qq-home > .qq-home-pager { contain: layout paint style; isolation: isolate; }
 .qq-home-track { backface-visibility: hidden; }
@@ -19554,7 +19613,7 @@
   inset: 0;
   border-radius: 13px;
   background: linear-gradient(150deg, rgba(94, 104, 102, 0.95), rgba(44, 50, 48, 0.95));
-  transform: translate3d(7px, -5px, 0) scale(0.92);
+  transform: translate(7px, -5px) scale(0.92);
   transform-origin: 50% 60%;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
@@ -19564,7 +19623,7 @@
   inset: 0;
   border-radius: inherit;
   background: linear-gradient(160deg, rgba(62, 207, 114, 0.42), rgba(18, 26, 22, 0.9));
-  transform: translate3d(6px, -4px, 0) scale(0.94);
+  transform: translate(6px, -4px) scale(0.94);
   z-index: -1;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
@@ -20353,10 +20412,18 @@
 
 /* ---------- 全站切页：操作即进入，动画不等待取数 ---------- */
 .mobile-shell .pq-route-enter {
-  animation: pqRouteEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: pqRouteEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 @keyframes pqRouteEnter {
-  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.994); }
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.992); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+/* 子页面（收藏/本地/歌单/设置等推入式导航）采用 QQ 音乐式右侧轻推入场，与主 Tab 的淡入上浮区分层次 */
+.mobile-shell .mobile-page-wrap.qq-subpage-wrap.pq-route-enter {
+  animation-name: pqSubpageEnter;
+}
+@keyframes pqSubpageEnter {
+  from { opacity: 0; transform: translate3d(18px, 0, 0) scale(0.992); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 .mobile-shell .pq-route-loading {
@@ -20732,6 +20799,12 @@
   color: #74e49a;
 }
 .mobile-shell .qqp-tracks { margin: 0 -2px; }
+.mobile-shell .qqp-list-end {
+  padding: calc(var(--u) * 34) 0 calc(var(--u) * 40);
+  text-align: center;
+  font-size: calc(var(--u) * 26);
+  color: rgba(255, 255, 255, 0.32);
+}
 .mobile-shell .qqp-row {
   display: flex;
   align-items: center;
@@ -20780,7 +20853,7 @@
   height: 48px !important;
   border-radius: 10px !important;
   overflow: hidden;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  contain: layout paint style;
 }
 .mobile-shell .qqp-row-cover img { border-radius: 10px; }
 .mobile-shell .qqp-row-main {
@@ -22588,6 +22661,26 @@
 .mobile-full-player.bg-fx-off .mobile-full-shade {
   animation: none !important;
 }
+/* 1.8.0 播放背景：低分辨率预模糊画布，替代全屏 CSS blur 滤镜（CPU 软件光栅下极贵） */
+.mobile-full-player .mobile-full-bg > .mobile-full-bg-cover canvas.mobile-full-bg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0.92;
+  transform: scale(1.26);
+  transform-origin: 50% 46%;
+  filter: none !important;
+  animation: pqBgBreath 13s ease-in-out -2.2s infinite alternate;
+  will-change: transform;
+}
+.mobile-full-player.bg-fx-off .mobile-full-bg > .mobile-full-bg-cover canvas.mobile-full-bg-canvas {
+  animation: none !important;
+  will-change: auto !important;
+  transform: scale(1.22);
+  opacity: 0.9;
+}
 html.app-background .mobile-full-player *,
 html.app-background .mobile-full-player *::before,
 html.app-background .mobile-full-player *::after {
@@ -22886,7 +22979,6 @@ html.app-background .mobile-full-player *::after {
   border-radius: 48% 52% 60% 42%;
   background: radial-gradient(closest-side, rgba(112, 231, 183, 0.42), rgba(164, 242, 212, 0.2) 58%, transparent 100%);
   transform: rotate(-14deg);
-  filter: blur(1.5px);
 }
 .mobile-shell .qq-mc-bg::after {
   content: '';
@@ -22896,9 +22988,8 @@ html.app-background .mobile-full-player *::after {
   width: 44%;
   height: 78%;
   border-radius: 50%;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0));
+  background: radial-gradient(ellipse at 50% 38%, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0) 72%);
   transform: rotate(-8deg);
-  filter: blur(8px);
   opacity: 0.62;
 }
 .mobile-shell .qq-mc-watermark {

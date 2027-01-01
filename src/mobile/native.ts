@@ -60,6 +60,9 @@ export interface PulqueNativePlugin {
   updatePlaybackState(options: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number }): Promise<void>
   updatePlaybackProgress(options: { position: number; isPlaying: boolean }): Promise<void>
   stopPlaybackService(): Promise<void>
+  isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean; powerSaveMode?: boolean }>
+  requestIgnoreBatteryOptimizations(): Promise<void>
+  openApplicationDetailsSettings(): Promise<void>
   addListener(eventName: string, listener: (data: any) => void): Promise<{ remove: () => void }>
   probeAudio(options: { url: string; headers?: Record<string, string> }): Promise<{ status: number; contentType?: string; contentLength?: string; contentRange?: string; bytesBase64?: string }>
   embedTags(options: { path: string; title: string; artist: string; album?: string; coverUrl?: string; lyric?: string }): Promise<{ cover?: boolean; lyric?: boolean; warning?: string }>

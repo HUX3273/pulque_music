@@ -108,7 +108,7 @@ function todayKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-export function MobileHomePage() {
+export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
   const initialDataRef = useRef<HomeData | null>(readHomeCache())
   const [data, setData] = useState<HomeData | null>(initialDataRef.current)
   const [loading, setLoading] = useState(!initialDataRef.current)
@@ -127,12 +127,9 @@ export function MobileHomePage() {
   const homeSlideTimerRef = useRef<number | null>(null)
   const tabsBarRef = useRef<HTMLDivElement | null>(null)
   const tabElsRef = useRef<(HTMLButtonElement | null)[]>([])
-  const [mountedPages, setMountedPages] = useState<number[]>(() => {
-    const set = new Set<number>([initialTabIndex])
-    if (initialTabIndex > 0) set.add(initialTabIndex - 1)
-    if (initialTabIndex < HOME_TABS.length - 1) set.add(initialTabIndex + 1)
-    return Array.from(set).sort((a, b) => a - b)
-  })
+  // 只挂载当前页；相邻页在用户真正横滑/点击切换时再按需挂载，
+  // 避免首页首帧就渲染刷歌（整屏高斯模糊背景 + 三帧 + 定时器）和乐馆。
+  const [mountedPages, setMountedPages] = useState<number[]>(() => [initialTabIndex])
   const mountedRef = useRef<Set<number>>(new Set(mountedPages))
   const [hidePrograms, setHidePrograms] = useState(false)
   const initialTracksRef = useRef<Record<string, Track[]> | null>(null)
@@ -645,6 +642,16 @@ export function MobileHomePage() {
     })
   }
 
+  /** 首页横滑性能 + 后台节能：非当前页始终 visibility:hidden，横滑时才放行相邻页预览 */
+  const syncAwayPages = (activeIdx: number, keepNear = false) => {
+    const track = trackRef.current
+    if (!track) return
+    for (let i = 0; i < track.children.length; i++) {
+      const near = keepNear && Math.abs(i - activeIdx) <= 1
+      track.children[i].classList.toggle('qq-home-page-away', i !== activeIdx && !near)
+    }
+  }
+
   /** 首页横滑性能：过渡期间只让“起点/终点及其相邻页”可见，其余整页 visibility:hidden（保留滚动状态与布局） */
   const homeSlideBegin = (from: number, to: number) => {
     const viewport = pagerRef.current
@@ -664,11 +671,8 @@ export function MobileHomePage() {
   const homeSlideEnd = () => {
     homeSlideTimerRef.current = null
     const viewport = pagerRef.current
-    const track = trackRef.current
     if (viewport) viewport.classList.remove('is-sliding')
-    if (track) {
-      for (let i = 0; i < track.children.length; i++) track.children[i].classList.remove('qq-home-page-away')
-    }
+    syncAwayPages(indexRef.current, false)
   }
 
   const homeSlideScheduleEnd = () => {
@@ -704,13 +708,7 @@ export function MobileHomePage() {
       track.style.transition = 'none'
       track.style.transform = `translate3d(${-indexRef.current * width}px, 0, 0)`
     }
-  }, [])
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      for (let i = 0; i < HOME_TABS.length; i++) ensureMounted(i)
-    }, 1200)
-    return () => window.clearTimeout(timer)
+    syncAwayPages(indexRef.current, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -764,8 +762,6 @@ export function MobileHomePage() {
       lastDx = 0
       pendingDx = 0
       dragWidth = viewport.clientWidth || window.innerWidth || 412
-      ensureMounted(indexRef.current - 1)
-      ensureMounted(indexRef.current + 1)
     }
 
     const onMove = (e: TouchEvent) => {
@@ -778,6 +774,9 @@ export function MobileHomePage() {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
         if (Math.abs(dx) >= Math.abs(dy) * 1.12) {
           locked = 'h'
+          // 确认是横向滑动后再挂载相邻页，避免普通纵向滚动也提前挂载整屏刷歌
+          ensureMounted(indexRef.current - 1)
+          ensureMounted(indexRef.current + 1)
           const track = trackRef.current
           if (track) {
             track.style.transition = 'none'
@@ -1245,6 +1244,7 @@ export function MobileHomePage() {
             {mountedPages.includes(1) && (
               <ShuageFeed
                 embedded
+                active={active && index === 1}
                 loading={swipeLoading}
                 onSwipe={switchSwipe}
                 onRefresh={() => {
@@ -1256,7 +1256,7 @@ export function MobileHomePage() {
           </section>
 
           <section className="qq-home-page" aria-hidden={index !== 2}>
-            {mountedPages.includes(2) && <MobileSquarePage embedded active={index === 2} />}
+            {mountedPages.includes(2) && <MobileSquarePage embedded active={active && index === 2} />}
           </section>
         </div>
       </div>

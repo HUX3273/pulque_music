@@ -11,6 +11,7 @@ import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
+import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
 import { FolderOpen, Image as ImageIcon, Loader2, Plus, X } from 'lucide-react'
 import type { CoverCandidate } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
@@ -96,15 +97,13 @@ export function MobileLocalPage() {
   const [selectionMode, setSelectionMode] = useState(false)
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [renderLimit, setRenderLimit] = useState(80)
   const [matchingCovers, setMatchingCovers] = useState(false)
   const [matchProgress, setMatchProgress] = useState<{ done: number; total: number; matched: number } | null>(null)
-  const loadMoreRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<VirtualListHandle | null>(null)
   const scanningRef = useRef(false)
   const silentScanRef = useRef(false)
   const lastSilentScanRef = useRef(0)
   const autoScannedRef = useRef(false)
-  const listRef = useRef<HTMLDivElement | null>(null)
   const foldersRef = useRef<string[]>(localFolders)
   foldersRef.current = localFolders
 
@@ -262,29 +261,6 @@ export function MobileLocalPage() {
     else if (sort === 'plays') sorted.sort((a, b) => (playCounts.get(trackKey(b)) || 0) - (playCounts.get(trackKey(a)) || 0))
     return sorted
   }, [localTracks, filter, sort, playCounts])
-
-  const shownTracks = useMemo(() => visibleTracks.slice(0, Math.min(renderLimit, visibleTracks.length)), [visibleTracks, renderLimit])
-  // 只在筛选 / 排序 / 重新扫描变化时重置分页；不能用 localTracks 引用做依赖，
-  // 否则后台自动补全元数据（enrich/replace）每次都会把已加载的 600 首截断回 80 首，
-  // 表现为下滑时闪屏、回跳、永远滑不到底。
-  useEffect(() => {
-    setRenderLimit(80)
-  }, [filter, sort, lastScanAt])
-  useEffect(() => {
-    const el = loadMoreRef.current
-    if (!el || renderLimit >= visibleTracks.length) return
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setRenderLimit((v) => Math.min(visibleTracks.length, v + 100))
-        }
-      },
-      { rootMargin: '500px 0px' }
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [renderLimit, visibleTracks.length])
 
   const selectedTracks = useMemo(() => localTracks.filter((t) => selected.has(trackKey(t))), [localTracks, selected])
   const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
@@ -494,27 +470,12 @@ export function MobileLocalPage() {
       return
     }
     const key = trackKey(locateTarget)
-    const scrollToTarget = () => {
-      const rows = listRef.current?.querySelectorAll<HTMLElement>('.qq-local-row')
-      let el: HTMLElement | null = null
-      if (rows) {
-        for (const row of Array.from(rows)) {
-          if (row.dataset.trackKey === key) {
-            el = row
-            break
-          }
-        }
-      }
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      else toast.info('当前歌曲不在当前列表中', locateTarget.name)
-    }
     const index = visibleTracks.findIndex((t) => trackKey(t) === key)
-    if (index >= renderLimit) {
-      setRenderLimit(index + 60)
-      window.requestAnimationFrame(() => window.requestAnimationFrame(scrollToTarget))
+    if (index < 0) {
+      toast.info('当前歌曲不在当前列表中', locateTarget.name)
       return
     }
-    scrollToTarget()
+    listRef.current?.scrollToIndex(index, { align: 'center', behavior: 'smooth' })
   }
 
   const handleBack = () => {
@@ -682,8 +643,13 @@ export function MobileLocalPage() {
           </button>
         </div>
       ) : (
-        <div className="qq-local-list qq-ref-list" ref={listRef}>
-          {shownTracks.map((track) => {
+        <VirtualList
+          ref={listRef}
+          items={visibleTracks}
+          className="qq-local-list qq-ref-list"
+          estimateRowHeight={Math.max(44, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.122)}
+          keyOf={(track) => trackKey(track)}
+          renderItem={(track) => {
             const key = trackKey(track)
             const playing = currentTrack?.source === track.source && currentTrack?.id === track.id
             const fav = isFavoriteInLookup(favoriteLookup, track)
@@ -745,13 +711,8 @@ export function MobileLocalPage() {
                 )}
               </div>
             )
-          })}
-          {renderLimit < visibleTracks.length && (
-            <div className="qq-local-more" ref={loadMoreRef}>
-              已显示 {shownTracks.length} / {visibleTracks.length} 首，继续滑动加载更多
-            </div>
-          )}
-        </div>
+          }}
+        />
       )}
 
       {locateTarget && <LocatePlayingButton onClick={locatePlaying} />}

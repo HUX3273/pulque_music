@@ -13,6 +13,7 @@ import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
 import { DuplicateCleanupSheet } from '@/components/DuplicateCleanupSheet'
 import { SwipePager } from '@/components/SwipePager'
+import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
 import { favoriteKey, findLocalTrackForOnline, isSameTrack } from '@/lib/localSync'
 import {
   QqAddPlaylist,
@@ -80,6 +81,7 @@ export function MobileLikedPage() {
   const [selectionMode, setSelectionMode] = useState(false)
   const [dedupeOpen, setDedupeOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const songListRef = useRef<VirtualListHandle | null>(null)
 
   const playCounts = useMemo(() => {
     const map = new Map<string, number>()
@@ -239,22 +241,17 @@ export function MobileLikedPage() {
       toast.info('还没有正在播放的歌曲')
       return
     }
-    const target = visibleTracks.find((t) => isSameTrack(t, currentTrack))
-    if (!target) {
+    const targetIndex = visibleTracks.findIndex((t) => isSameTrack(t, currentTrack))
+    if (targetIndex < 0) {
       toast.info('当前歌曲不在收藏列表中', currentTrack.name)
       return
     }
-    const key = trackKey(target)
-    const rows = document.querySelectorAll<HTMLElement>('.qq-liked-list .qq-ref-row')
-    let el: HTMLElement | null = null
-    for (const row of Array.from(rows)) {
-      if (row.dataset.trackKey === key) {
-        el = row
-        break
-      }
-    }
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    else toast.info('当前歌曲不在当前列表中', target.name)
+    const target = visibleTracks[targetIndex]
+    if (tab !== 'songs') setTab('songs')
+    window.setTimeout(() => {
+      songListRef.current?.scrollToIndex(targetIndex, { align: 'center', behavior: 'smooth' })
+    }, tab !== 'songs' ? 80 : 0)
+    void target
   }
 
   const handleBack = () => {
@@ -371,8 +368,13 @@ export function MobileLikedPage() {
               )}
             </div>
           ) : (
-            <div className="qq-liked-list qq-ref-list">
-              {visibleTracks.map((track, idx) => {
+            <VirtualList
+              ref={songListRef}
+              items={visibleTracks}
+              className="qq-liked-list qq-ref-list"
+              estimateRowHeight={Math.max(44, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.122)}
+              keyOf={(track) => trackKey(track)}
+              renderItem={(track, idx) => {
                 const key = trackKey(track)
                 const localMatch = track.source !== 'local' ? findLocalTrackForOnline(track, localTracks) : null
                 const playing = Boolean(
@@ -445,52 +447,72 @@ export function MobileLikedPage() {
                     )}
                   </div>
                 )
-              })}
-            </div>
+              }}
+            />
           )}
         </>
       </div>
 
       <div className="qq-liked-pane" role="tabpanel" aria-label="专辑">
-        <div className="qq-group-list">
-          {albums.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏专辑</strong><span>收藏歌曲后会自动按专辑归类</span></div>}
-          {albums.map((al) => (
-            <button
-              key={al.name}
-              type="button"
-              className="qq-group-row"
-              onClick={() => playAll(al.tracks, 0).catch(() => undefined)}
-            >
-              <div className="qq-group-cover"><Cover src={al.cover} seed={al.name} /></div>
-              <div className="qq-group-info">
-                <strong>{al.name}</strong>
-                <span>{al.tracks[0]?.artist.join(' / ') || '未知歌手'} · {al.tracks.length} 首</span>
-              </div>
-              <QqChevronRight size={22} />
-            </button>
-          ))}
-        </div>
+        {albums.length === 0 ? (
+          <div className="qq-group-list">
+            <div className="qq-sub-empty"><strong>暂无收藏专辑</strong><span>收藏歌曲后会自动按专辑归类</span></div>
+          </div>
+        ) : (
+          <VirtualList
+            items={albums}
+            className="qq-group-list"
+            estimateRowHeight={Math.max(72, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.21)}
+            overscan={6}
+            keyOf={(al) => al.name}
+            renderItem={(al) => (
+              <button
+                key={al.name}
+                type="button"
+                className="qq-group-row"
+                onClick={() => playAll(al.tracks, 0).catch(() => undefined)}
+              >
+                <div className="qq-group-cover"><Cover src={al.cover} seed={al.name} /></div>
+                <div className="qq-group-info">
+                  <strong>{al.name}</strong>
+                  <span>{al.tracks[0]?.artist.join(' / ') || '未知歌手'} · {al.tracks.length} 首</span>
+                </div>
+                <QqChevronRight size={22} />
+              </button>
+            )}
+          />
+        )}
       </div>
 
       <div className="qq-liked-pane" role="tabpanel" aria-label="歌手">
-        <div className="qq-group-list">
-          {artists.length === 0 && <div className="qq-sub-empty"><strong>暂无收藏歌手</strong><span>收藏歌曲后会自动按歌手归类</span></div>}
-          {artists.map((ar) => (
-            <button
-              key={ar.name}
-              type="button"
-              className="qq-group-row"
-              onClick={() => playAll(ar.tracks, 0).catch(() => undefined)}
-            >
-              <div className="qq-group-cover round"><Cover src={ar.cover} seed={ar.name} /></div>
-              <div className="qq-group-info">
-                <strong>{ar.name}</strong>
-                <span>{ar.tracks.length} 首收藏歌曲</span>
-              </div>
-              <QqChevronRight size={22} />
-            </button>
-          ))}
-        </div>
+        {artists.length === 0 ? (
+          <div className="qq-group-list">
+            <div className="qq-sub-empty"><strong>暂无收藏歌手</strong><span>收藏歌曲后会自动按歌手归类</span></div>
+          </div>
+        ) : (
+          <VirtualList
+            items={artists}
+            className="qq-group-list"
+            estimateRowHeight={Math.max(72, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.21)}
+            overscan={6}
+            keyOf={(ar) => ar.name}
+            renderItem={(ar) => (
+              <button
+                key={ar.name}
+                type="button"
+                className="qq-group-row"
+                onClick={() => playAll(ar.tracks, 0).catch(() => undefined)}
+              >
+                <div className="qq-group-cover round"><Cover src={ar.cover} seed={ar.name} /></div>
+                <div className="qq-group-info">
+                  <strong>{ar.name}</strong>
+                  <span>{ar.tracks.length} 首收藏歌曲</span>
+                </div>
+                <QqChevronRight size={22} />
+              </button>
+            )}
+          />
+        )}
       </div>
 
       <div className="qq-liked-pane" role="tabpanel" aria-label="歌单">

@@ -419,10 +419,14 @@ export function MobileSquarePage({ embedded = false, active = true }: MobileSqua
         </div>
 
         {loading ? (
-          <div className="qq-square-loading">
-            <Loader2 size={22} className="spin" />
-            <span>正在加载歌单…</span>
-          </div>
+          active || !embedded ? (
+            <div className="qq-square-loading">
+              <Loader2 size={22} className="spin" />
+              <span>正在加载歌单…</span>
+            </div>
+          ) : (
+            <div className="qq-square-loading-static" aria-hidden="true" />
+          )
         ) : error ? (
           <div className="qq-square-empty">
             <p>歌单加载失败：{error}</p>
