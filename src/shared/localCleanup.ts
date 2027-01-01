@@ -8,7 +8,61 @@ export type LocalCleanupReasonCode =
   | 'low-bitrate'
   | 'small-file'
   | 'low-sample-rate'
-  | 'corrupt';
+  | 'corrupt'
+  | 'whitelist';
+
+export type LocalCleanupWhitelistInput = Iterable<string> | Record<string, unknown> | null | undefined;
+
+export interface LocalCleanupOptions {
+  /** 本地音乐体检白名单：只跳过低质/片段/损坏检测，查重仍然生效 */
+  whitelist?: LocalCleanupWhitelistInput;
+}
+
+/** 白名单主键：优先使用本地曲目 id（持久化到 localCleanupWhitelist 的 key） */
+export function localCleanupTrackKey(track: Pick<Track, 'id' | 'filePath'> | null | undefined): string {
+  const id = String(track?.id || '').trim();
+  if (id) return id;
+  const path = String(track?.filePath || '').trim().replace(/\\/g, '/').toLowerCase();
+  return path ? `path:${path}` : '';
+}
+
+export function buildLocalCleanupWhitelistSet(input: LocalCleanupWhitelistInput): Set<string> {
+  const set = new Set<string>();
+  if (!input) return set;
+  if (typeof input === 'string') {
+    const key = input.trim();
+    if (key) set.add(key);
+    return set;
+  }
+  if (typeof (input as Iterable<string>)[Symbol.iterator] === 'function') {
+    for (const item of input as Iterable<string>) {
+      const key = String(item || '').trim();
+      if (key) set.add(key);
+    }
+    return set;
+  }
+  for (const key of Object.keys(input as Record<string, unknown>)) {
+    const trimmed = String(key || '').trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return set;
+}
+
+export function isLocalCleanupWhitelisted(
+  track: Pick<Track, 'id' | 'filePath' | 'source'> | null | undefined,
+  whitelist: LocalCleanupWhitelistInput
+): boolean {
+  if (!track || track.source !== 'local') return false;
+  if (whitelist instanceof Set && whitelist.size === 0) return false;
+  const set = whitelist instanceof Set ? (whitelist as Set<string>) : buildLocalCleanupWhitelistSet(whitelist);
+  if (!set.size) return false;
+  const key = localCleanupTrackKey(track);
+  if (key && set.has(key)) return true;
+  if (String(track.id || '').trim() && set.has(String(track.id).trim())) return true;
+  const path = String(track.filePath || '').trim();
+  if (path && (set.has(path) || set.has(`path:${path.replace(/\\/g, '/').toLowerCase()}`))) return true;
+  return false;
+}
 
 export interface LocalCleanupReason {
   code: LocalCleanupReasonCode;
@@ -633,7 +687,8 @@ function compareQuality(a: Track, b: Track): number {
   return (b.metaVerified ? 1 : 0) - (a.metaVerified ? 1 : 0);
 }
 
-export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
+export function analyzeLocalTracks(tracks: Track[], options: LocalCleanupOptions = {}): LocalCleanupReport {
+  const whitelistSet = buildLocalCleanupWhitelistSet(options.whitelist);
   const locals = (tracks || []).filter((t) => t && t.source === 'local');
   const reasonsMap = new Map<string, LocalCleanupReason[]>();
   const suggested = new Map<string, boolean>();
@@ -727,8 +782,9 @@ export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
     }
   }
 
-  // 试听片段 / 低质 / 损坏检测
+  // 试听片段 / 低质 / 损坏检测；白名单曲目跳过这些质量检测，但仍保留上方查重结果
   for (const t of locals) {
+    if (whitelistSet.size && isLocalCleanupWhitelisted(t, whitelistSet)) continue;
     const key = keyOf(t);
     const nameText = `${t.name || ''} ${t.fileName || ''} ${t.album || ''}`;
     const hasTrialKeyword = TRIAL_PATTERN.test(nameText);

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import type { DesktopLyricPayload } from '@shared/types'
+import type { DesktopLyricPayload, LocalChangeEvent, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore, flushLibraryPersistence } from '@/store/library'
@@ -310,6 +310,9 @@ export default function App() {
   const accent = useSettingsStore((s) => s.settings.accent)
   const reduceMotion = useSettingsStore((s) => s.settings.reduceMotion)
   const settings = useSettingsStore((s) => s.settings)
+  const downloadDir = settings.downloadDir
+  const localFolders = useLibraryStore((s) => s.localFolders)
+  const localFiles = useLibraryStore((s) => s.localFiles)
 
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
@@ -503,6 +506,58 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    // 订阅主进程/原生层推送的本地文件增量变化：增删改只更新受影响曲目，整体接近即时且开销极低。
+    const local = window.pulque.local as any
+    const onLocalChanged = (event: LocalChangeEvent) => {
+      if (!event) return
+      if (event.snapshot) {
+        useLibraryStore.getState().setLocalTracks(event.snapshot, Date.now())
+        return
+      }
+      if (event.upserted?.length || event.removedPaths?.length) {
+        useLibraryStore.getState().applyLocalFileChanges(event.upserted || [], event.removedPaths || [])
+      }
+      if (event.full) {
+        // 无法局部对账（首次基线建立/大批量变化/监听错误）时由 App 统一静默全量校准，
+        // 即使本地页当前未挂载也不会漏掉外部文件变化。
+        const lib = useLibraryStore.getState()
+        const mobile = isMobileApp()
+        const folders = mobile
+          ? lib.localFolders
+          : Array.from(new Set([useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]))
+        const files = mobile ? [] : lib.localFiles
+        Promise.resolve(window.pulque.local.scan(folders, files))
+          .then((res) => {
+            if (!res || !Array.isArray(res.tracks)) return
+            const latest = useLibraryStore.getState()
+            const prevKeys = new Set(latest.localTracks.map((t) => `${t.filePath || ''}|${t.id}`))
+            const sameSet =
+              latest.localTracks.length === res.tracks.length &&
+              res.tracks.every((t: Track) => prevKeys.has(`${t.filePath || ''}|${t.id}`))
+            latest.setLocalTracks(res.tracks, sameSet ? latest.lastScanAt || Date.now() : Date.now())
+          })
+          .catch(() => undefined)
+      }
+    }
+    const onChanged = local?.onChanged
+    const off = typeof onChanged === 'function' ? onChanged(onLocalChanged) : () => undefined
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, [])
+
+  useEffect(() => {
+    // 只监听当前下载目录/本地音乐文件夹与单文件父目录，由 fs.watch / MediaStore ContentObserver 驱动刷新。
+    const local = window.pulque.local as any
+    if (typeof local?.watch !== 'function') return
+    // Android 端只传文件夹选择器返回的 document tree URI；downloadDir 是相对路径，不能当 URI 解析。
+    const folders = isMobileApp()
+      ? localFolders
+      : Array.from(new Set([downloadDir, ...localFolders].filter(Boolean) as string[]))
+    Promise.resolve(local.watch(folders, localFiles)).catch(() => undefined)
+  }, [downloadDir, localFolders, localFiles])
+
+  useEffect(() => {
     let localRefreshTimer: ReturnType<typeof setTimeout> | null = null
     const completedHandled = new Set<string>()
     const pendingLocalReplacements = new Map<string, string>() // oldPath -> newPath
@@ -514,53 +569,16 @@ export default function App() {
         pendingLocalReplacements.set(replacement.oldPath, replacement.newPath)
       }
       if (localRefreshTimer) clearTimeout(localRefreshTimer)
-      localRefreshTimer = setTimeout(async () => {
+      localRefreshTimer = setTimeout(() => {
         localRefreshTimer = null
         try {
-          const mobile = isMobileApp()
-          if (mobile) {
-            // 本地页条目已在完成回调里即时插入；这里只后台通知系统媒体库并轻量同步收藏/歌单关联，
-            // 不做整机 MediaStore 扫描，避免下载完成后卡五秒才看到新歌。
-            const scanMedia = (window.pulque.local as any).scanMediaFiles
-            if (typeof scanMedia === 'function' && paths.length) {
-              void Promise.resolve(scanMedia(paths)).catch(() => undefined)
-            }
-            try {
-              const state = useLibraryStore.getState()
-              state.setLocalTracks(state.localTracks, state.lastScanAt || Date.now())
-            } catch {
-              // ignore
-            }
-            pendingLocalReplacements.clear()
-            return
+          const scanMedia = (window.pulque.local as any).scanMediaFiles
+          if (typeof scanMedia === 'function' && paths.length) {
+            void Promise.resolve(scanMedia(paths)).catch(() => undefined)
           }
-          const lib = useLibraryStore.getState()
-          const folders = Array.from(
-            new Set(
-              [useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]
-            )
-          )
-          const oldTracksByPath = new Map<string, any>()
-          for (const oldPath of pendingLocalReplacements.keys()) {
-            const old = lib.localTracks.find((t) => t.filePath === oldPath)
-            if (old) oldTracksByPath.set(oldPath, old)
-          }
-          const res = await window.pulque.local.scan(folders, lib.localFiles)
-          useLibraryStore.getState().setLocalTracks(res.tracks, Date.now())
-          if (pendingLocalReplacements.size) {
-            const latest = useLibraryStore.getState()
-            for (const [oldPath, newPath] of [...pendingLocalReplacements.entries()]) {
-              const newTrack =
-                latest.localTracks.find((t) => t.filePath === newPath) ||
-                latest.localTracks.find(
-                  (t) => t.filePath && newPath && t.filePath.endsWith('/' + newPath.split('/').pop())
-                )
-              if (newTrack) {
-                latest.rebindLocalTrackFile(oldPath, oldTracksByPath.get(oldPath) || null, newTrack)
-              }
-              pendingLocalReplacements.delete(oldPath)
-            }
-          }
+          // 本地条目已在完成回调里即时插入，文件监听会在落盘后按增量事件校准元数据；
+          // 不再做整库全量扫描/查重，避免下载完成后的卡顿与资源消耗。
+          pendingLocalReplacements.clear()
         } catch {
           // 下载完成后刷新本地曲库失败不打断播放
         }

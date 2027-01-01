@@ -238,6 +238,32 @@ describe('本地音乐体检', () => {
     expect(areLocalTracksDuplicate(base, live)).toBe(false)
   })
 
+  it('白名单歌曲跳过低质/试听/损坏检测，但仍参与查重', () => {
+    const low = local({ id: 'local:wl-low', name: '夜曲', bitrate: 64_000, size: 2_000_000 })
+    const preview = local({ id: 'local:wl-preview', name: '七里香 试听', duration: 30_000, bitrate: 128_000, size: 500_000 })
+    const corrupt = local({ id: 'local:wl-corrupt', name: '损坏文件', duration: 0, size: 120_000, filePath: '/Music/损坏文件.mp3' })
+    const whitelist = {
+      [low.id]: { addedAt: 1 },
+      [preview.id]: { addedAt: 1 },
+      [corrupt.id]: { addedAt: 1 }
+    }
+    const cleanReport = analyzeLocalTracks([low, preview, corrupt], { whitelist })
+    expect(cleanReport.items).toHaveLength(0)
+    expect(cleanReport.summary.flagged).toBe(0)
+    expect(cleanReport.summary.lowQuality).toBe(0)
+    expect(cleanReport.summary.previews).toBe(0)
+
+    const better = local({ id: 'local:wl-better', name: '夜曲', bitrate: 320_000, size: 9_000_000, format: 'FLAC', lossless: true, filePath: '/Music/夜曲-hq.flac' })
+    const dupReport = analyzeLocalTracks([low, better], { whitelist: { [low.id]: { addedAt: 1 } } })
+    const wlItem = dupReport.items.find((i) => i.track.id === low.id)
+    expect(wlItem).toBeTruthy()
+    expect(wlItem?.suggestedDelete).toBe(true)
+    expect(wlItem?.reasons.some((r) => r.code === 'duplicate')).toBe(true)
+    expect(wlItem?.reasons.some((r) => r.code === 'low-bitrate')).toBe(false)
+    expect(dupReport.summary.duplicates).toBe(1)
+    expect(dupReport.summary.lowQuality).toBe(0)
+  })
+
   it('确认弹层方案与本地体检使用同一查重结果，并给出保留项与重复分组', () => {
     const full: Track = local({
       id: 'local:sub1',

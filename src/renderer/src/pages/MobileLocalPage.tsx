@@ -189,7 +189,11 @@ export function MobileLocalPage() {
     if (autoScannedRef.current) return
     autoScannedRef.current = true
     const timer = window.setTimeout(() => {
-      if (!scanningRef.current) runScanRef.current(undefined, { silent: true }).catch(() => undefined)
+      if (scanningRef.current) return
+      // 文件监听已负责日常即时更新；仅在首次启动或距上次扫描较久时做一次静默校准
+      const lastScan = useLibraryStore.getState().lastScanAt || 0
+      if (useLibraryStore.getState().localTracks.length && Date.now() - lastScan < 60_000) return
+      runScanRef.current(undefined, { silent: true }).catch(() => undefined)
     }, 300)
     return () => window.clearTimeout(timer)
     // 每次进入本地音乐页自动静默刷新新歌，无需用户手动点扫描
@@ -199,7 +203,10 @@ export function MobileLocalPage() {
   useEffect(() => {
     const refreshIfStale = () => {
       if (scanningRef.current) return
-      if (Date.now() - lastSilentScanRef.current < 12_000) return
+      // 已有 ContentObserver 增量监听，前台恢复只做低频兜底校准，避免频繁全量扫描
+      if (Date.now() - lastSilentScanRef.current < 120_000) return
+      const lastScan = useLibraryStore.getState().lastScanAt || 0
+      if (Date.now() - lastScan < 60_000) return
       runScanRef.current(undefined, { silent: true }).catch(() => undefined)
     }
     const onVisibility = () => {

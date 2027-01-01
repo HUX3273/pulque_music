@@ -749,6 +749,14 @@ function registerIpc(): void {
       mainWindow?.webContents.send('local:progress', p)
     })
   )
+  ipcMain.handle('local:watch', (_event, folders: string[], files: string[]) => {
+    localLib.setWatchTargets(folders || [], files || [], (changeEvent) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('local:changed', changeEvent)
+      }
+    })
+    return { ok: true }
+  })
   ipcMain.handle('local:addFolderDialog', async () => {
     const res = await openDialog({
       title: '选择音乐文件夹',
@@ -1057,6 +1065,11 @@ app.on('before-quit', () => {
   isQuitting = true
   try {
     downloads?.shutdown()
+  } catch {
+    // ignore
+  }
+  try {
+    localLib?.stopWatching()
   } catch {
     // ignore
   }

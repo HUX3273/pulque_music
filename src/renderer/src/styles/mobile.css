@@ -7585,6 +7585,13 @@
   padding: calc(var(--u) * 20) calc(var(--u) * 20);
   margin-bottom: calc(var(--u) * 14);
 }
+.local-cleanup-backdrop.mobile .local-cleanup-whitelist-toggle {
+  margin-left: calc(var(--u) * 10);
+  gap: calc(var(--u) * 6);
+  padding: calc(var(--u) * 8) calc(var(--u) * 12);
+  font-size: calc(var(--u) * 19);
+}
+.local-cleanup-backdrop.mobile .local-cleanup-whitelist-toggle svg { width: calc(var(--u) * 22); height: calc(var(--u) * 22); }
 .local-cleanup-backdrop.mobile .local-cleanup-check { width: calc(var(--u) * 40); height: calc(var(--u) * 40); border-radius: calc(var(--u) * 12); margin-right: calc(var(--u) * 18); }
 .local-cleanup-backdrop.mobile .local-cleanup-check svg { width: calc(var(--u) * 26); height: calc(var(--u) * 26); }
 .local-cleanup-backdrop.mobile .local-cleanup-cover {

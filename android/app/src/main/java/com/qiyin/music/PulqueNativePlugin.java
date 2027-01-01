@@ -7,6 +7,7 @@ import android.content.ContentValues;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -58,9 +59,11 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -81,6 +84,25 @@ public class PulqueNativePlugin extends Plugin {
     private static final String MUSIC_SUBDIR = "PQ音乐";
     private PlaybackService.ActionListener actionListener;
     private static volatile PulqueNativePlugin pluginRef;
+
+    // 本地曲库增量监听：MediaStore ContentObserver + 轻量签名对账，只完整解析新增/变更的行。
+    private final Handler audioChangeHandler = new Handler(Looper.getMainLooper());
+    private final Object audioStateLock = new Object();
+    private final Object audioSyncLock = new Object();
+    private final Map<Long, String> audioKnownPaths = new HashMap<>();
+    private final Map<Long, String> audioSignatures = new HashMap<>();
+    private final List<String> audioWatchPrefixes = new ArrayList<>();
+    private ContentObserver audioObserver;
+    private boolean audioObserverRegistered = false;
+    private volatile ExecutorService audioSyncExecutor = Executors.newSingleThreadExecutor();
+    private boolean audioDiffRequested = false;
+    private boolean audioDiffRunning = false;
+    private final Runnable audioChangeFlush = new Runnable() {
+        @Override
+        public void run() {
+            triggerAudioDiffAsync();
+        }
+    };
 
     // 应用内直连下载器：系统 DownloadManager 在某些网络/VPN/勿扰环境下会长期停在 STATUS_PENDING（190），
     // 前端就会一直显示“排队中”。这里改用 OkHttp 流式下载，进度和失败原因完全由应用掌控。
@@ -179,6 +201,10 @@ public class PulqueNativePlugin extends Plugin {
             }
         };
         PlaybackService.setActionListener(actionListener);
+        if (audioSyncExecutor == null || audioSyncExecutor.isShutdown()) {
+            audioSyncExecutor = Executors.newSingleThreadExecutor();
+        }
+        registerAudioObserver();
     }
 
     @Override
@@ -201,6 +227,23 @@ public class PulqueNativePlugin extends Plugin {
     protected void handleOnDestroy() {
         PlaybackService.clearActionListener(actionListener);
         actionListener = null;
+        try {
+            if (audioObserverRegistered && audioObserver != null && getContext() != null) {
+                getContext().getContentResolver().unregisterContentObserver(audioObserver);
+            }
+        } catch (Exception ignored) {
+        }
+        audioObserverRegistered = false;
+        audioObserver = null;
+        audioChangeHandler.removeCallbacks(audioChangeFlush);
+        synchronized (audioSyncLock) {
+            audioDiffRequested = false;
+            audioDiffRunning = false;
+        }
+        if (audioSyncExecutor != null) {
+            audioSyncExecutor.shutdownNow();
+            audioSyncExecutor = null;
+        }
         if (pluginRef == this) pluginRef = null;
         super.handleOnDestroy();
     }
@@ -1298,23 +1341,440 @@ public class PulqueNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setAudioWatchFolders(PluginCall call) {
+        try {
+            List<String> prefixes = new ArrayList<>();
+            JSArray folders = call.getArray("folders");
+            if (folders != null) {
+                for (int i = 0; i < folders.length(); i++) {
+                    String uriStr = folders.optString(i, "");
+                    if (uriStr != null && !uriStr.isEmpty()) {
+                        String prefix = folderPrefix(uriStr);
+                        if (!prefix.isEmpty() && !prefixes.contains(prefix)) prefixes.add(prefix);
+                    }
+                }
+            }
+            synchronized (audioWatchPrefixes) {
+                audioWatchPrefixes.clear();
+                audioWatchPrefixes.addAll(prefixes);
+            }
+            registerAudioObserver();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("设置本地音乐监听失败：" + e.getMessage());
+        }
+    }
+
+    private void registerAudioObserver() {
+        if (audioObserverRegistered) return;
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            audioObserver = new ContentObserver(audioChangeHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    scheduleAudioDiff();
+                }
+
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    scheduleAudioDiff();
+                }
+            };
+            ctx.getContentResolver().registerContentObserver(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    true,
+                    audioObserver
+            );
+            audioObserverRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void scheduleAudioDiff() {
+        audioChangeHandler.removeCallbacks(audioChangeFlush);
+        audioChangeHandler.postDelayed(audioChangeFlush, 320);
+    }
+
+    private void triggerAudioDiffAsync() {
+        final ExecutorService executor;
+        synchronized (audioSyncLock) {
+            audioDiffRequested = true;
+            if (audioDiffRunning) return;
+            audioDiffRunning = true;
+            executor = audioSyncExecutor;
+        }
+        if (executor == null) {
+            synchronized (audioSyncLock) {
+                audioDiffRunning = false;
+                audioDiffRequested = false;
+            }
+            return;
+        }
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        while (true) {
+                            synchronized (audioSyncLock) {
+                                if (!audioDiffRequested) {
+                                    audioDiffRunning = false;
+                                    return;
+                                }
+                                audioDiffRequested = false;
+                            }
+                            try {
+                                processAudioChanges();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        synchronized (audioSyncLock) {
+                            audioDiffRunning = false;
+                        }
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+            synchronized (audioSyncLock) {
+                audioDiffRunning = false;
+                audioDiffRequested = false;
+            }
+        }
+    }
+
+    private void notifyAudioChanged(final JSObject data) {
+        final PulqueNativePlugin plugin = pluginRef;
+        if (plugin == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    plugin.notifyListeners("audioLibraryChanged", data);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private boolean pathMatchesPrefixes(String path, List<String> prefixes) {
+        if (prefixes == null || prefixes.isEmpty()) return true;
+        if (path == null || path.isEmpty()) return false;
+        String lower = path.toLowerCase();
+        for (String prefix : prefixes) {
+            if (prefix != null && !prefix.isEmpty() && lower.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private static String[] audioFullProjection() {
+        return new String[]{
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.ALBUM_ID,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.MIME_TYPE
+        };
+    }
+
+    private static String[] audioLightProjection() {
+        return new String[]{
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.Audio.Media.DATE_MODIFIED
+        };
+    }
+
+    private static String audioRowSignature(Cursor cursor) {
+        long size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE));
+        long duration = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION));
+        long dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED));
+        long dateModified = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED));
+        return size + ":" + duration + ":" + dateAdded + ":" + dateModified;
+    }
+
+    /**
+     * 轻量对账 MediaStore 音频表：只查询 _ID/路径/签名，找出新增、修改、删除的条目；
+     * 仅对变化的条目走完整标签修复解析，避免每次媒体库变化都全量重扫。
+     */
+    private void processAudioChanges() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            ContentResolver resolver = ctx.getContentResolver();
+            Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String baseSelection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " > 3000";
+            Map<Long, String> currentPaths = new HashMap<>();
+            Map<Long, String> currentSigs = new HashMap<>();
+            Cursor cursor = null;
+            try {
+                cursor = resolver.query(collection, audioLightProjection(), baseSelection, null, null);
+                if (cursor != null) {
+                    while (cursor.moveToNext()) {
+                        long id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID));
+                        String path = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA));
+                        if (path == null || path.isEmpty()) continue;
+                        currentPaths.put(id, path);
+                        currentSigs.put(id, audioRowSignature(cursor));
+                    }
+                }
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+
+            boolean hadBaseline;
+            List<Long> changedIds = new ArrayList<>();
+            List<String> removedPaths = new ArrayList<>();
+            List<String> prefixes = new ArrayList<>();
+            synchronized (audioWatchPrefixes) {
+                prefixes.addAll(audioWatchPrefixes);
+            }
+            synchronized (audioStateLock) {
+                hadBaseline = !audioSignatures.isEmpty();
+                if (!hadBaseline) {
+                    audioKnownPaths.clear();
+                    audioKnownPaths.putAll(currentPaths);
+                    audioSignatures.clear();
+                    audioSignatures.putAll(currentSigs);
+                } else {
+                    for (Map.Entry<Long, String> entry : currentSigs.entrySet()) {
+                        String oldSig = audioSignatures.get(entry.getKey());
+                        if (oldSig == null || !oldSig.equals(entry.getValue())) {
+                            changedIds.add(entry.getKey());
+                        }
+                    }
+                    for (Map.Entry<Long, String> entry : audioKnownPaths.entrySet()) {
+                        if (!currentPaths.containsKey(entry.getKey())) {
+                            String removedPath = entry.getValue();
+                            if (removedPath != null && !removedPath.isEmpty() && pathMatchesPrefixes(removedPath, prefixes)) {
+                                removedPaths.add(removedPath);
+                            }
+                        }
+                    }
+                    audioKnownPaths.clear();
+                    audioKnownPaths.putAll(currentPaths);
+                    audioSignatures.clear();
+                    audioSignatures.putAll(currentSigs);
+                }
+            }
+            if (!hadBaseline) {
+                // 首次还没有扫描基线：通知渲染层做一次静默校准，后续变化即可增量处理。
+                JSObject evt = new JSObject();
+                evt.put("full", true);
+                notifyAudioChanged(evt);
+                return;
+            }
+            if (changedIds.size() > 200) {
+                JSObject evt = new JSObject();
+                evt.put("full", true);
+                notifyAudioChanged(evt);
+                return;
+            }
+
+            List<Long> idsToParse = new ArrayList<>();
+            for (Long id : changedIds) {
+                String path = currentPaths.get(id);
+                if (pathMatchesPrefixes(path, prefixes)) idsToParse.add(id);
+            }
+
+            JSArray upserted = new JSArray();
+            if (!idsToParse.isEmpty()) {
+                File coverDir = new File(ctx.getFilesDir(), "local-covers");
+                if (!coverDir.exists()) coverDir.mkdirs();
+                int offset = 0;
+                while (offset < idsToParse.size() && upserted.length() < 200) {
+                    int end = Math.min(idsToParse.size(), offset + 150);
+                    List<Long> chunk = idsToParse.subList(offset, end);
+                    offset = end;
+                    StringBuilder placeholders = new StringBuilder();
+                    String[] args = new String[chunk.size()];
+                    for (int i = 0; i < chunk.size(); i++) {
+                        if (i > 0) placeholders.append(",");
+                        placeholders.append("?");
+                        args[i] = String.valueOf(chunk.get(i));
+                    }
+                    Cursor detail = null;
+                    try {
+                        detail = resolver.query(
+                                collection,
+                                audioFullProjection(),
+                                MediaStore.Audio.Media._ID + " IN (" + placeholders + ")",
+                                args,
+                                null
+                        );
+                        if (detail != null) {
+                            while (detail.moveToNext()) {
+                                boolean allowCover = upserted.length() < 30;
+                                JSObject item = readAudioCursorRow(detail, collection, coverDir, allowCover);
+                                if (item != null) upserted.put(item);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (detail != null) detail.close();
+                    }
+                }
+            }
+
+            if (upserted.length() == 0 && removedPaths.isEmpty()) return;
+            JSObject evt = new JSObject();
+            evt.put("upserted", upserted);
+            JSArray removed = new JSArray();
+            for (String path : removedPaths) removed.put(path);
+            evt.put("removedPaths", removed);
+            notifyAudioChanged(evt);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private JSObject readAudioCursorRow(Cursor cursor, Uri collection, File coverDir, boolean allowCoverExtract) {
+        try {
+            long id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID));
+            String title = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE));
+            String artist = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST));
+            String album = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM));
+            long duration = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION));
+            String path = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA));
+            long size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE));
+            long albumId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID));
+            long dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED));
+            String mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE));
+            if (path == null || path.isEmpty()) return null;
+
+            boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>") || artist.equals("未知歌手");
+            if (album == null || album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
+            String cleanTitle = title == null ? "" : title.trim();
+            String lowerTitle = cleanTitle.toLowerCase();
+            for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
+                if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
+            }
+            boolean hasSeparator = cleanTitle.contains(" - ") || cleanTitle.contains(" – ") || cleanTitle.contains(" — ");
+            boolean downloadedAppFile = path.contains("/Music/PQ音乐/") || path.contains("\\Music\\PQ音乐\\")
+                    || path.contains("/Music/谱雀音乐/") || path.contains("\\Music\\谱雀音乐\\")
+                    || path.contains("/Music/栖音音乐/") || path.contains("\\Music\\栖音音乐\\");
+            boolean suspiciousMeta = looksGarbled(cleanTitle) || looksGarbled(artist) || looksGarbled(album);
+            // 内嵌标签优先：MediaStore 对部分 ID3/GBK 文件会缓存乱码，尤其是本应用下载后重新写入标签的文件。
+            if (unknownArtist || hasSeparator || cleanTitle.isEmpty() || downloadedAppFile || suspiciousMeta) {
+                MediaMetadataRetriever tagReader = new MediaMetadataRetriever();
+                try {
+                    tagReader.setDataSource(path);
+                    String metaTitle = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                    String metaArtist = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                    String metaAlbum = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                    if (metaArtist != null) {
+                        String a = repairGarbledText(metaArtist.trim());
+                        if (!a.isEmpty() && !a.equalsIgnoreCase("<unknown>") && !a.equals("未知歌手")) {
+                            artist = a;
+                            unknownArtist = false;
+                        }
+                    }
+                    if (metaTitle != null) {
+                        String t = repairGarbledText(metaTitle.trim());
+                        String tl = t.toLowerCase();
+                        for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
+                            if (tl.endsWith(ext)) { t = t.substring(0, t.length() - ext.length()); break; }
+                        }
+                        if (!t.isEmpty() && !t.equalsIgnoreCase("<unknown>")) cleanTitle = t;
+                    }
+                    if (metaAlbum != null) {
+                        String al = repairGarbledText(metaAlbum.trim());
+                        if (!al.isEmpty() && !al.equalsIgnoreCase("<unknown>") && !al.equals("未知专辑")) album = al;
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        tagReader.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            // 即使内嵌标签也异常，仍对 MediaStore 返回的字段做一次乱码还原兜底
+            cleanTitle = repairGarbledText(cleanTitle).trim();
+            if (artist != null) artist = repairGarbledText(artist.trim());
+            album = repairGarbledText(album).trim();
+            if (album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
+            String[] titleParts = null;
+            for (String sep : new String[]{" - ", " – ", " — "}) {
+                int sepIndex = cleanTitle.indexOf(sep);
+                if (sepIndex > 0) { titleParts = new String[]{cleanTitle.substring(0, sepIndex), cleanTitle.substring(sepIndex + sep.length())}; break; }
+            }
+            if (titleParts != null) {
+                String left = titleParts[0].trim();
+                String right = titleParts[1].trim();
+                if (unknownArtist) {
+                    artist = left;
+                    cleanTitle = right;
+                } else if (artist != null && artist.equalsIgnoreCase(left)) {
+                    cleanTitle = right;
+                } else if (artist != null && artist.equalsIgnoreCase(right)) {
+                    cleanTitle = left;
+                }
+            }
+            if (cleanTitle.isEmpty()) cleanTitle = new File(path).getName();
+            title = cleanTitle;
+            if (unknownArtist && (artist == null || artist.isEmpty())) artist = "未知歌手";
+            if (artist == null || artist.trim().isEmpty()) artist = "未知歌手";
+            String coverPath = null;
+            File coverFile = new File(coverDir, id + ".jpg");
+            if (coverFile.exists() && coverFile.length() > 0) {
+                coverPath = coverFile.getAbsolutePath();
+            } else if (allowCoverExtract) {
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(path);
+                    byte[] pic = mmr.getEmbeddedPicture();
+                    if (pic != null && pic.length > 0) {
+                        FileOutputStream fos = new FileOutputStream(coverFile);
+                        fos.write(pic);
+                        fos.close();
+                        coverPath = coverFile.getAbsolutePath();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        mmr.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            JSObject item = new JSObject();
+            item.put("id", String.valueOf(id));
+            item.put("title", title);
+            item.put("artist", artist);
+            item.put("album", album);
+            item.put("duration", duration);
+            item.put("path", path);
+            item.put("uri", ContentUris.withAppendedId(collection, id).toString());
+            item.put("size", size);
+            item.put("albumId", String.valueOf(albumId));
+            item.put("dateAdded", dateAdded * 1000L);
+            if (mime != null) item.put("mime", mime);
+            if (coverPath != null) item.put("coverPath", coverPath);
+            return item;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @PluginMethod
     public void scanAudio(PluginCall call) {
         JSArray items = new JSArray();
         Cursor cursor = null;
         try {
             Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-            String[] projection = new String[]{
-                    MediaStore.Audio.Media._ID,
-                    MediaStore.Audio.Media.TITLE,
-                    MediaStore.Audio.Media.ARTIST,
-                    MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.DURATION,
-                    MediaStore.Audio.Media.DATA,
-                    MediaStore.Audio.Media.SIZE,
-                    MediaStore.Audio.Media.ALBUM_ID,
-                    MediaStore.Audio.Media.DATE_ADDED,
-                    MediaStore.Audio.Media.MIME_TYPE
-            };
+            String[] projection = audioFullProjection();
             List<String> folderPrefixes = new ArrayList<>();
             try {
                 JSArray folders = call.getArray("folders");
@@ -1323,7 +1783,7 @@ public class PulqueNativePlugin extends Plugin {
                         String uriStr = folders.optString(i, "");
                         if (uriStr != null && !uriStr.isEmpty()) {
                             String prefix = folderPrefix(uriStr);
-                            if (!prefix.isEmpty()) folderPrefixes.add(prefix);
+                            if (!prefix.isEmpty() && !folderPrefixes.contains(prefix)) folderPrefixes.add(prefix);
                         }
                     }
                 }
@@ -1335,142 +1795,28 @@ public class PulqueNativePlugin extends Plugin {
             File coverDir = new File(getContext().getFilesDir(), "local-covers");
             if (!coverDir.exists()) coverDir.mkdirs();
             int count = 0;
+            Map<Long, String> scannedPaths = new HashMap<>();
+            Map<Long, String> scannedSigs = new HashMap<>();
             if (cursor != null) {
-                while (cursor.moveToNext() && count < 1500) {
+                while (cursor.moveToNext()) {
                     long id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID));
-                    String title = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE));
-                    String artist = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST));
-                    String album = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM));
-                    long duration = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION));
                     String path = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA));
-                    long size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE));
-                    long albumId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID));
-                    long dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED));
-                    String mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE));
                     if (path == null || path.isEmpty()) continue;
-                    if (!folderPrefixes.isEmpty()) {
-                        String lowerPath = path.toLowerCase();
-                        boolean inSelectedFolder = false;
-                        for (String prefix : folderPrefixes) {
-                            if (lowerPath.startsWith(prefix)) {
-                                inSelectedFolder = true;
-                                break;
-                            }
-                        }
-                        if (!inSelectedFolder) continue;
-                    }
-                    boolean unknownArtist = artist == null || artist.isEmpty() || artist.equals("<unknown>") || artist.equals("未知歌手");
-                    if (album == null || album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
-                    String cleanTitle = title == null ? "" : title.trim();
-                    String lowerTitle = cleanTitle.toLowerCase();
-                    for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
-                        if (lowerTitle.endsWith(ext)) { cleanTitle = cleanTitle.substring(0, cleanTitle.length() - ext.length()); break; }
-                    }
-                    boolean hasSeparator = cleanTitle.contains(" - ") || cleanTitle.contains(" – ") || cleanTitle.contains(" — ");
-                    boolean downloadedAppFile = path.contains("/Music/PQ音乐/") || path.contains("\\Music\\PQ音乐\\")
-                            || path.contains("/Music/谱雀音乐/") || path.contains("\\Music\\谱雀音乐\\")
-                            || path.contains("/Music/栖音音乐/") || path.contains("\\Music\\栖音音乐\\");
-                    boolean suspiciousMeta = looksGarbled(cleanTitle) || looksGarbled(artist) || looksGarbled(album);
-                    // 内嵌标签优先：MediaStore 对部分 ID3/GBK 文件会缓存乱码，尤其是本应用下载后重新写入标签的文件。
-                    if (unknownArtist || hasSeparator || cleanTitle.isEmpty() || downloadedAppFile || suspiciousMeta) {
-                        MediaMetadataRetriever tagReader = new MediaMetadataRetriever();
-                        try {
-                            tagReader.setDataSource(path);
-                            String metaTitle = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
-                            String metaArtist = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
-                            String metaAlbum = tagReader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
-                            if (metaArtist != null) {
-                                String a = repairGarbledText(metaArtist.trim());
-                                if (!a.isEmpty() && !a.equalsIgnoreCase("<unknown>") && !a.equals("未知歌手")) {
-                                    artist = a;
-                                    unknownArtist = false;
-                                }
-                            }
-                            if (metaTitle != null) {
-                                String t = repairGarbledText(metaTitle.trim());
-                                String tl = t.toLowerCase();
-                                for (String ext : new String[]{".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".ape", ".aiff", ".webm"}) {
-                                    if (tl.endsWith(ext)) { t = t.substring(0, t.length() - ext.length()); break; }
-                                }
-                                if (!t.isEmpty() && !t.equalsIgnoreCase("<unknown>")) cleanTitle = t;
-                            }
-                            if (metaAlbum != null) {
-                                String al = repairGarbledText(metaAlbum.trim());
-                                if (!al.isEmpty() && !al.equalsIgnoreCase("<unknown>") && !al.equals("未知专辑")) album = al;
-                            }
-                        } catch (Exception ignored) {
-                        } finally {
-                            try {
-                                tagReader.release();
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                    // 即使内嵌标签也异常，仍对 MediaStore 返回的字段做一次乱码还原兜底
-                    cleanTitle = repairGarbledText(cleanTitle).trim();
-                    if (artist != null) artist = repairGarbledText(artist.trim());
-                    album = repairGarbledText(album).trim();
-                    if (album.isEmpty() || album.equals("<unknown>")) album = "未知专辑";
-                    String[] titleParts = null;
-                    for (String sep : new String[]{" - ", " – ", " — "}) {
-                        int sepIndex = cleanTitle.indexOf(sep);
-                        if (sepIndex > 0) { titleParts = new String[]{cleanTitle.substring(0, sepIndex), cleanTitle.substring(sepIndex + sep.length())}; break; }
-                    }
-                    if (titleParts != null) {
-                        String left = titleParts[0].trim();
-                        String right = titleParts[1].trim();
-                        if (unknownArtist) {
-                            artist = left;
-                            cleanTitle = right;
-                        } else if (artist != null && artist.equalsIgnoreCase(left)) {
-                            cleanTitle = right;
-                        } else if (artist != null && artist.equalsIgnoreCase(right)) {
-                            cleanTitle = left;
-                        }
-                    }
-                    if (cleanTitle.isEmpty()) cleanTitle = new File(path).getName();
-                    title = cleanTitle;
-                    if (unknownArtist && (artist == null || artist.isEmpty())) artist = "未知歌手";
-                    if (artist == null || artist.trim().isEmpty()) artist = "未知歌手";
-                    String coverPath = null;
-                    File coverFile = new File(coverDir, id + ".jpg");
-                    if (coverFile.exists() && coverFile.length() > 0) {
-                        coverPath = coverFile.getAbsolutePath();
-                    } else if (count < 250) {
-                        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-                        try {
-                            mmr.setDataSource(path);
-                            byte[] pic = mmr.getEmbeddedPicture();
-                            if (pic != null && pic.length > 0) {
-                                FileOutputStream fos = new FileOutputStream(coverFile);
-                                fos.write(pic);
-                                fos.close();
-                                coverPath = coverFile.getAbsolutePath();
-                            }
-                        } catch (Exception ignored) {
-                        } finally {
-                            try {
-                                mmr.release();
-                            } catch (Exception ignored) {
-                            }
-                        }
-                    }
-                    JSObject item = new JSObject();
-                    item.put("id", String.valueOf(id));
-                    item.put("title", title);
-                    item.put("artist", artist);
-                    item.put("album", album);
-                    item.put("duration", duration);
-                    item.put("path", path);
-                    item.put("uri", ContentUris.withAppendedId(collection, id).toString());
-                    item.put("size", size);
-                    item.put("albumId", String.valueOf(albumId));
-                    item.put("dateAdded", dateAdded * 1000L);
-                    if (mime != null) item.put("mime", mime);
-                    if (coverPath != null) item.put("coverPath", coverPath);
+                    scannedPaths.put(id, path);
+                    scannedSigs.put(id, audioRowSignature(cursor));
+                    if (count >= 1500) continue;
+                    if (!folderPrefixes.isEmpty() && !pathMatchesPrefixes(path, folderPrefixes)) continue;
+                    JSObject item = readAudioCursorRow(cursor, collection, coverDir, count < 250);
+                    if (item == null) continue;
                     items.put(item);
                     count++;
                 }
+            }
+            synchronized (audioStateLock) {
+                audioKnownPaths.clear();
+                audioKnownPaths.putAll(scannedPaths);
+                audioSignatures.clear();
+                audioSignatures.putAll(scannedSigs);
             }
             JSObject ret = new JSObject();
             ret.put("items", items);
@@ -1481,7 +1827,6 @@ public class PulqueNativePlugin extends Plugin {
             if (cursor != null) cursor.close();
         }
     }
-
     /**
      * 懒提取本地歌曲自身封面（仅读本地文件：缓存 → 同目录 cover/folder/album/front/同名图 → 音频内嵌封面）。
      * 不发起任何网络请求；找不到时返回空对象，由前端再决定是否允许线上匹配兜底。

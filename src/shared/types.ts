@@ -372,7 +372,23 @@ export interface SyncMeta {
   historyClearedAt?: number;
 }
 
+export interface LocalCleanupWhitelistEntry {
+  filePath?: string;
+  name?: string;
+  addedAt: number;
+}
+
+export interface LocalChangeEvent {
+  upserted?: Track[];
+  removedPaths?: string[];
+  /** 完整快照（仅文件监听需要全量兜底时使用） */
+  snapshot?: Track[];
+  /** 无法局部对账，需要渲染层静默全量刷新 */
+  full?: boolean;
+}
+
 export interface LibraryData {
+  localCleanupWhitelist?: Record<string, LocalCleanupWhitelistEntry>;
   favorites: Track[];
   playlists: UserPlaylist[];
   history: HistoryEntry[];

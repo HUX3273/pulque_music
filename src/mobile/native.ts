@@ -46,6 +46,7 @@ export interface PulqueNativePlugin {
   hasAllFilesAccess(): Promise<{ granted: boolean }>
   requestAllFilesAccess(): Promise<void>
   scanAudio(options?: { folders?: string[] }): Promise<{ items: NativeAudioItem[] }>
+  setAudioWatchFolders(options: { folders: string[] }): Promise<{ ok: boolean }>
   pickFolder(): Promise<{ uri?: string; name?: string; cancelled?: boolean }>
   scanMediaFiles(options: { paths: string[] }): Promise<{ ok: boolean }>
   readTextFile(options: { path: string }): Promise<{ text: string }>

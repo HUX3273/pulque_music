@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { AlertTriangle, Check, FileAudio, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react'
 import {
   analyzeLocalTracks,
+  buildLocalCleanupWhitelistSet,
+  isLocalCleanupWhitelisted,
   localTrackQualityGrade,
   type LocalCleanupItem,
   type LocalCleanupReport
@@ -19,7 +21,7 @@ interface LocalCleanupSheetProps {
   onClose: () => void
 }
 
-type CleanupFilter = 'all' | 'duplicate' | 'preview' | 'low' | 'keep'
+type CleanupFilter = 'all' | 'duplicate' | 'preview' | 'low' | 'keep' | 'whitelist'
 
 const EMPTY_REPORT: LocalCleanupReport = {
   items: [],
@@ -40,7 +42,8 @@ const FILTER_LABELS: Record<CleanupFilter, string> = {
   duplicate: '重复',
   preview: '片段',
   low: '低质',
-  keep: '保留'
+  keep: '保留',
+  whitelist: '白名单'
 }
 
 function itemMatchesFilter(item: LocalCleanupItem, filter: CleanupFilter): boolean {
@@ -54,6 +57,8 @@ function itemMatchesFilter(item: LocalCleanupItem, filter: CleanupFilter): boole
 
 export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   const localTracks = useLibraryStore((s) => s.localTracks)
+  const localCleanupWhitelist = useLibraryStore((s) => s.localCleanupWhitelist)
+  const setLocalCleanupWhitelisted = useLibraryStore((s) => s.setLocalCleanupWhitelisted)
   const removeLocalTrack = useLibraryStore((s) => s.removeLocalTrack)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [deleting, setDeleting] = useState(false)
@@ -61,28 +66,72 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   const [filter, setFilter] = useState<CleanupFilter>('all')
   const [rescanTick, setRescanTick] = useState(0)
 
-  const report = useMemo<LocalCleanupReport>(
-    () => (open ? analyzeLocalTracks(localTracks) : EMPTY_REPORT),
-    [localTracks, open, rescanTick]
+  const whitelistSet = useMemo(
+    () => buildLocalCleanupWhitelistSet(localCleanupWhitelist),
+    [localCleanupWhitelist]
   )
 
+  const report = useMemo<LocalCleanupReport>(
+    () => (open ? analyzeLocalTracks(localTracks, { whitelist: localCleanupWhitelist }) : EMPTY_REPORT),
+    [localTracks, localCleanupWhitelist, open, rescanTick]
+  )
+
+  const whitelistedItems = useMemo<LocalCleanupItem[]>(() => {
+    if (!open) return []
+    const reportByTrackId = new Map(report.items.map((item) => [item.track.id, item]))
+    return localTracks
+      .filter((track) => track.source === 'local' && isLocalCleanupWhitelisted(track, whitelistSet))
+      .map((track) => {
+        const existing = reportByTrackId.get(track.id)
+        const base: LocalCleanupItem =
+          existing || {
+            key: `${track.source}:${track.id}`,
+            track,
+            reasons: [],
+            suggestedDelete: false,
+            qualityScore: 0
+          }
+        return {
+          ...base,
+          reasons: [
+            ...base.reasons,
+            {
+              code: 'whitelist' as const,
+              label: '白名单',
+              detail: '已跳过低质/片段/损坏检测，仍参与查重'
+            }
+          ]
+        }
+      })
+  }, [open, localTracks, whitelistSet, report])
+
   const counts = useMemo(() => {
-    const result: Record<CleanupFilter, number> = { all: 0, duplicate: 0, preview: 0, low: 0, keep: 0 }
+    const result: Record<CleanupFilter, number> = { all: 0, duplicate: 0, preview: 0, low: 0, keep: 0, whitelist: 0 }
     for (const item of report.items) {
       result.all++
       for (const key of Object.keys(result) as CleanupFilter[]) {
-        if (key !== 'all' && itemMatchesFilter(item, key)) result[key]++
+        if (key !== 'all' && key !== 'whitelist' && itemMatchesFilter(item, key)) result[key]++
       }
     }
+    result.whitelist = whitelistedItems.length
     return result
-  }, [report])
+  }, [report, whitelistedItems])
+
+  useEffect(() => {
+    if (!open) return
+    setConfirming(false)
+    setFilter('all')
+  }, [open])
 
   useEffect(() => {
     if (!open) return
     setSelected(new Set(report.items.filter((i) => i.suggestedDelete && i.track.filePath).map((i) => i.key)))
-    setConfirming(false)
-    setFilter('all')
   }, [open, report])
+
+  useEffect(() => {
+    if (!open) return
+    if (report.items.length === 0 && whitelistedItems.length > 0) setFilter('whitelist')
+  }, [open, report.items.length, whitelistedItems.length])
 
   useEffect(() => {
     if (!confirming) return
@@ -108,10 +157,13 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
   const selectedItems = selectableItems.filter((i) => selected.has(i.key))
   const selectedBytes = selectedItems.reduce((sum, i) => sum + (i.track.size || 0), 0)
 
-  const visibleItems = report.items.filter((item) => itemMatchesFilter(item, filter))
+  const visibleItems =
+    filter === 'whitelist' ? whitelistedItems : report.items.filter((item) => itemMatchesFilter(item, filter))
 
   const toggle = (item: LocalCleanupItem) => {
+    if (filter === 'whitelist') return
     if (!item.track.filePath) return
+    if (!report.items.some((reportItem) => reportItem.key === item.key)) return
     setConfirming(false)
     setSelected((prev) => {
       const next = new Set(prev)
@@ -212,7 +264,7 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
         <div className="local-cleanup-head">
           <div className="local-cleanup-head-text">
             <h3>本地音乐体检</h3>
-            <p>同文件/同版本查重、试听片段、低码率/小体积与损坏文件，确认后手动勾选清理</p>
+            <p>同文件/同版本查重、试听片段、低码率/小体积与损坏文件，确认后手动勾选清理；白名单仅跳过质量检测，仍参与查重</p>
           </div>
           <button type="button" className="local-cleanup-close" onClick={onClose} disabled={deleting} aria-label="关闭">
             <X size={18} />
@@ -262,7 +314,7 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
           </div>
         </div>
 
-        {report.items.length === 0 ? (
+        {report.items.length === 0 && whitelistedItems.length === 0 ? (
           <div className="local-cleanup-empty">
             <ShieldCheck size={38} />
             <strong>本地音乐很干净</strong>
@@ -281,6 +333,7 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
                   className={`local-cleanup-filter${filter === key ? ' active' : ''}`}
                   onClick={() => {
                     setConfirming(false)
+                    if (key === 'whitelist') setSelected(new Set())
                     setFilter(key)
                   }}
                 >
@@ -291,10 +344,16 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
             </div>
 
             <div className="local-cleanup-toolbar">
-              <span>{filter === 'all' ? `发现 ${report.items.length} 项需要留意，其中 ${summary.flagged} 项建议清理` : `${FILTER_LABELS[filter]}分类下 ${visibleItems.length} 项`}</span>
+              <span>
+                {filter === 'whitelist'
+                  ? `白名单 ${whitelistedItems.length} 首 · 跳过低质/片段/损坏检测，仍参与查重`
+                  : filter === 'all'
+                    ? `发现 ${report.items.length} 项需要留意，其中 ${summary.flagged} 项建议清理`
+                    : `${FILTER_LABELS[filter]}分类下 ${visibleItems.length} 项`}
+              </span>
               <div>
-                <button type="button" onClick={selectSuggested} disabled={deleting}>勾选建议项</button>
-                <button type="button" onClick={selectVisible} disabled={deleting || filter === 'keep'}>勾选本类</button>
+                <button type="button" onClick={selectSuggested} disabled={deleting || filter === 'whitelist'}>勾选建议项</button>
+                <button type="button" onClick={selectVisible} disabled={deleting || filter === 'keep' || filter === 'whitelist'}>勾选本类</button>
                 <button type="button" onClick={() => { setConfirming(false); setSelected(new Set()) }} disabled={deleting}>清空</button>
               </div>
             </div>
@@ -302,8 +361,8 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
             {visibleItems.length === 0 ? (
               <div className="local-cleanup-empty compact">
                 <Sparkles size={26} />
-                <strong>这个分类很干净</strong>
-                <span>切换到其他分类看看</span>
+                <strong>{filter === 'whitelist' ? '还没有白名单歌曲' : '这个分类很干净'}</strong>
+                <span>{filter === 'whitelist' ? '在全部列表里点击「加入白名单」即可跳过质量检测' : '切换到其他分类看看'}</span>
                 <button type="button" className="local-cleanup-btn" onClick={() => setFilter('all')}>查看全部</button>
               </div>
             ) : (
@@ -311,17 +370,33 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
                 {visibleItems.map((item) => {
                   const track = item.track
                   const checked = selected.has(item.key)
-                  const selectable = Boolean(track.filePath)
+                  const selectable = filter !== 'whitelist' && Boolean(track.filePath)
                   const grade = localTrackQualityGrade(track)
+                  const isWhitelisted = isLocalCleanupWhitelisted(track, whitelistSet)
                   return (
-                    <button
+                    <div
                       key={item.key}
-                      type="button"
-                      className={`local-cleanup-item${checked ? ' selected' : ''}${item.suggestedDelete ? ' suggested' : ' keep'}`}
-                      onClick={() => toggle(item)}
-                      disabled={!selectable}
+                      role="button"
+                      tabIndex={selectable ? 0 : -1}
+                      aria-disabled={!selectable}
+                      className={`local-cleanup-item${checked ? ' selected' : ''}${item.suggestedDelete ? ' suggested' : ' keep'}${isWhitelisted ? ' whitelisted' : ''}${filter === 'whitelist' ? ' whitelist-manage' : ''}`}
+                      onClick={() => {
+                        if (selectable) toggle(item)
+                      }}
+                      onKeyDown={(e) => {
+                        if (!selectable) return
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          toggle(item)
+                        }
+                      }}
                     >
-                      <span className={`local-cleanup-check${checked ? ' on' : ''}`}>{checked ? <Check size={13} /> : null}</span>
+                      <span
+                        className={`local-cleanup-check${checked ? ' on' : ''}`}
+                        style={filter === 'whitelist' ? { visibility: 'hidden' } : undefined}
+                      >
+                        {checked ? <Check size={13} /> : null}
+                      </span>
                       <span className="local-cleanup-cover">
                         <FileAudio size={20} />
                       </span>
@@ -329,6 +404,9 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
                         <span className="local-cleanup-title">
                           <strong>{track.name}</strong>
                           <span className={`local-cleanup-grade ${grade.level}`}>{grade.label}</span>
+                          {isWhitelisted ? (
+                            <em className="whitelist"><ShieldCheck size={11} />白名单</em>
+                          ) : null}
                           <em className={item.suggestedDelete ? 'delete' : 'keep'}>
                             {item.suggestedDelete ? <><AlertTriangle size={11} />建议清理</> : <><Sparkles size={11} />建议保留</>}
                           </em>
@@ -350,7 +428,25 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
                         </span>
                         {track.fileName ? <span className="local-cleanup-file">{track.fileName}</span> : null}
                       </span>
-                    </button>
+                      <button
+                        type="button"
+                        className={`local-cleanup-whitelist-toggle${isWhitelisted ? ' on' : ''}`}
+                        title={isWhitelisted ? '移出白名单后将恢复全部体检项目' : '加入白名单：跳过低质/片段/损坏检测，但仍参与查重'}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setConfirming(false)
+                          setLocalCleanupWhitelisted(track, !isWhitelisted)
+                          if (isWhitelisted) {
+                            toast.info('已移出白名单', '将恢复低质/片段/损坏检测')
+                          } else {
+                            toast.success('已加入白名单', '不再参与低质/片段/损坏检测，仍参与查重')
+                          }
+                        }}
+                      >
+                        <ShieldCheck size={12} />
+                        {isWhitelisted ? '移出白名单' : '加白名单'}
+                      </button>
+                    </div>
                   )
                 })}
               </div>

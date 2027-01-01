@@ -394,6 +394,8 @@ export function installMobileShim(): void {
     },
     local: {
       scan: (folders: string[], files: string[]) => mobileLocal.scan(folders, files),
+      watch: (folders: string[], _files: string[]) => mobileLocal.watch(folders),
+      onChanged: (cb: any) => mobileLocal.onChanged(cb),
       onProgress: (cb: any) => mobileLocal.onProgress(cb),
       addFolderDialog: () => mobileLocal.addFolderDialog(),
       scanMediaFiles: async (paths: string[]) => {

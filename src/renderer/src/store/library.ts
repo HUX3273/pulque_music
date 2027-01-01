@@ -1,7 +1,7 @@
 import { create } from 'zustand'
-import type { CoverOverride, HistoryEntry, LibraryData, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import type { CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { buildDuplicateCleanupPlan } from '@shared/localCleanup'
+import { buildDuplicateCleanupPlan, localCleanupTrackKey } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { setManualCover } from '@/lib/coverCache'
@@ -75,6 +75,9 @@ interface LibraryState extends LibraryData {
   clearSearchHistory: () => void
   setLocalTracks: (tracks: Track[], lastScanAt: number) => void
   upsertLocalTrack: (track: Track) => void
+  /** 监听/增量事件：只合并变更的本地文件，不重算全库查重，做到低开销近即时刷新 */
+  applyLocalFileChanges: (upserted: Track[], removedPaths: string[]) => { added: number; updated: number; removed: number }
+  setLocalCleanupWhitelisted: (track: Track, whitelisted: boolean) => void
   addLocalFolder: (folder: string) => void
   removeLocalFolder: (folder: string) => void
   addLocalFiles: (files: string[]) => void
@@ -107,7 +110,64 @@ const EMPTY: LibraryData = {
   coverOverrides: {},
   sourceOverrides: {},
   lyricOffsets: {},
-  dailyPlays: {}
+  dailyPlays: {},
+  localCleanupWhitelist: {}
+}
+
+function sanitizeLocalCleanupWhitelist(raw: unknown): Record<string, LocalCleanupWhitelistEntry> {
+  const out: Record<string, LocalCleanupWhitelistEntry> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const id = String(key || '').trim()
+    if (!id) continue
+    const entry = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+    out[id] = {
+      ...(typeof entry.filePath === 'string' && entry.filePath ? { filePath: entry.filePath } : {}),
+      ...(typeof entry.name === 'string' && entry.name ? { name: entry.name } : {}),
+      addedAt: Number.isFinite(Number(entry.addedAt)) && Number(entry.addedAt) > 0 ? Number(entry.addedAt) : Date.now()
+    }
+  }
+  return out
+}
+
+function localChangePathKey(filePath: string | undefined | null): string {
+  return String(filePath || '').trim().replace(/\\/g, '/').toLowerCase()
+}
+
+function pruneLocalCleanupWhitelist(
+  whitelist: Record<string, LocalCleanupWhitelistEntry> | undefined,
+  tracks: Track[]
+): Record<string, LocalCleanupWhitelistEntry> {
+  const source = whitelist || {}
+  if (!Object.keys(source).length) return source
+  const ids = new Set<string>()
+  const paths = new Set<string>()
+  for (const track of tracks) {
+    if (track?.source !== 'local') continue
+    const key = localCleanupTrackKey(track)
+    if (key) ids.add(key)
+    if (track.id) ids.add(String(track.id))
+    if (track.filePath) paths.add(localChangePathKey(track.filePath))
+  }
+  let changed = false
+  const out: Record<string, LocalCleanupWhitelistEntry> = {}
+  for (const [key, entry] of Object.entries(source)) {
+    const keep = ids.has(key) || (entry?.filePath ? paths.has(localChangePathKey(entry.filePath)) : false)
+    if (keep) out[key] = entry
+    else changed = true
+  }
+  return changed ? out : source
+}
+
+function mergeIncrementalLocalTrack(old: Track, incoming: Track): Track {
+  const oldLocalPic = old.pic && isLocalCoverUrl(old.pic) ? old.pic : ''
+  return {
+    ...incoming,
+    ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
+    pic: incoming.pic || oldLocalPic || old.pic || incoming.online?.pic || null,
+    online: incoming.online || old.online,
+    metaVerified: incoming.metaVerified || old.metaVerified
+  }
 }
 
 function snapshot(state: LibraryState): LibraryData {
@@ -119,6 +179,7 @@ function snapshot(state: LibraryState): LibraryData {
     localTracks: state.localTracks,
     localFolders: state.localFolders,
     localFiles: state.localFiles,
+    localCleanupWhitelist: state.localCleanupWhitelist || {},
     lastScanAt: state.lastScanAt,
     syncMeta: state.syncMeta || {},
     lyricOverrides: state.lyricOverrides || {},
@@ -203,6 +264,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localTracks,
       localFolders: Array.isArray(d.localFolders) ? d.localFolders : [],
       localFiles: Array.isArray(d.localFiles) ? d.localFiles : [],
+      localCleanupWhitelist: pruneLocalCleanupWhitelist(sanitizeLocalCleanupWhitelist(d.localCleanupWhitelist), localTracks),
       lastScanAt: d.lastScanAt,
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
@@ -605,8 +667,100 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       playlists: resolvePlaylistsLocal(state.playlists, merged),
       history: resolveHistoryLocal(state.history, merged),
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
+      localCleanupWhitelist: pruneLocalCleanupWhitelist(state.localCleanupWhitelist, merged),
       lastScanAt
     })
+    schedulePersist()
+  },
+  applyLocalFileChanges: (upserted, removedPaths) => {
+    const state = get()
+    const removedKeys = new Set((removedPaths || []).map(localChangePathKey).filter(Boolean))
+    const incoming = (Array.isArray(upserted) ? upserted : [])
+      .filter((t) => t && t.source === 'local' && t.filePath)
+      .map((t) => normalizeLocalTrackMeta(t))
+    if (!removedKeys.size && !incoming.length) return { added: 0, updated: 0, removed: 0 }
+    const incomingById = new Map<string, Track>()
+    const incomingByPath = new Map<string, Track>()
+    for (const t of incoming) {
+      if (t.id) incomingById.set(t.id, t)
+      const pk = localChangePathKey(t.filePath)
+      if (pk) incomingByPath.set(pk, t)
+    }
+    const consumed = new Set<Track>()
+    const nextTracks: Track[] = []
+    let added = 0
+    let updated = 0
+    let removed = 0
+    for (const old of state.localTracks) {
+      if (old.source !== 'local') {
+        nextTracks.push(old)
+        continue
+      }
+      const pk = localChangePathKey(old.filePath)
+      if (pk && removedKeys.has(pk)) {
+        removed++
+        continue
+      }
+      const match = (pk && incomingByPath.get(pk)) || incomingById.get(old.id)
+      if (match) {
+        consumed.add(match)
+        nextTracks.push(mergeIncrementalLocalTrack(old, match))
+        updated++
+      } else {
+        nextTracks.push(old)
+      }
+    }
+    const fresh = incoming.filter((t) => !consumed.has(t))
+    fresh.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+    added = fresh.length
+    const localTracks = [...fresh, ...nextTracks]
+    const localFiles = removedKeys.size
+      ? state.localFiles.filter((f) => !removedKeys.has(localChangePathKey(f)))
+      : state.localFiles
+    let localCleanupWhitelist = state.localCleanupWhitelist || {}
+    if (removedKeys.size && Object.keys(localCleanupWhitelist).length) {
+      const filteredWhitelist: Record<string, LocalCleanupWhitelistEntry> = {}
+      for (const [key, entry] of Object.entries(localCleanupWhitelist)) {
+        if (entry?.filePath && removedKeys.has(localChangePathKey(entry.filePath))) continue
+        filteredWhitelist[key] = entry
+      }
+      localCleanupWhitelist = pruneLocalCleanupWhitelist(filteredWhitelist, localTracks)
+    }
+    // 只有修改/删除已有曲目时才重算收藏/歌单引用；纯新增（如新下载完成）不会产生任何旧引用，O(1) 完成。
+    const changedExisting = updated > 0 || removed > 0
+    if (!changedExisting && added === 0) return { added: 0, updated: 0, removed: 0 }
+    const patch: Partial<LibraryState> = { localTracks, localFiles, localCleanupWhitelist }
+    if (changedExisting) {
+      patch.favorites = resolveLocalFavorites(state.favorites, localTracks)
+      patch.playlists = resolvePlaylistsLocal(state.playlists, localTracks)
+      patch.history = resolveHistoryLocal(state.history, localTracks)
+    }
+    set(patch)
+    schedulePersist()
+    return { added, updated, removed }
+  },
+  setLocalCleanupWhitelisted: (track, whitelisted) => {
+    if (!track || track.source !== 'local') return
+    const key = localCleanupTrackKey(track)
+    if (!key) return
+    const current = { ...(get().localCleanupWhitelist || {}) }
+    if (whitelisted) {
+      current[key] = {
+        ...(track.filePath ? { filePath: track.filePath } : {}),
+        ...(track.name ? { name: track.name } : {}),
+        addedAt: current[key]?.addedAt || Date.now()
+      }
+    } else {
+      delete current[key]
+      if (track.id && track.id !== key) delete current[track.id]
+      if (track.filePath) {
+        const normalizedPath = localChangePathKey(track.filePath)
+        for (const [k, entry] of Object.entries(current)) {
+          if (entry?.filePath && localChangePathKey(entry.filePath) === normalizedPath) delete current[k]
+        }
+      }
+    }
+    set({ localCleanupWhitelist: current })
     schedulePersist()
   },
   upsertLocalTrack: (track) => {
@@ -657,10 +811,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       t.id === trackId ||
       Boolean(track?.filePath && t.filePath === track.filePath) ||
       Boolean(t.source === 'local' && targetSyncId && localSyncId(t) === targetSyncId)
+    const localTracksAfterRemove = state.localTracks.filter((t) => t.id !== trackId)
+    const localCleanupWhitelistAfterRemove = pruneLocalCleanupWhitelist(state.localCleanupWhitelist, localTracksAfterRemove)
     if (!removeFromCollections) {
       set({
-        localTracks: state.localTracks.filter((t) => t.id !== trackId),
-        localFiles: track?.filePath ? state.localFiles.filter((f) => f !== track.filePath) : state.localFiles
+        localTracks: localTracksAfterRemove,
+        localFiles: track?.filePath ? state.localFiles.filter((f) => f !== track.filePath) : state.localFiles,
+        localCleanupWhitelist: localCleanupWhitelistAfterRemove
       })
       schedulePersist()
       return
@@ -690,8 +847,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     const history = state.history.filter((h) => !matches(h.track))
     set({
-      localTracks: state.localTracks.filter((t) => t.id !== trackId),
+      localTracks: localTracksAfterRemove,
       localFiles: track?.filePath ? state.localFiles.filter((f) => f !== track.filePath) : state.localFiles,
+      localCleanupWhitelist: localCleanupWhitelistAfterRemove,
       favorites,
       playlists,
       history,
@@ -716,6 +874,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localTracks,
       localFolders: Array.isArray(data.localFolders) ? data.localFolders : get().localFolders,
       localFiles: Array.isArray(data.localFiles) ? data.localFiles : get().localFiles,
+      localCleanupWhitelist:
+        data.localCleanupWhitelist !== undefined
+          ? pruneLocalCleanupWhitelist(sanitizeLocalCleanupWhitelist(data.localCleanupWhitelist), localTracks)
+          : pruneLocalCleanupWhitelist(get().localCleanupWhitelist, localTracks),
       lastScanAt: data.lastScanAt ?? get().lastScanAt,
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
       dailyPlays: data.dailyPlays ? sanitizeDailyPlays(data.dailyPlays) : get().dailyPlays

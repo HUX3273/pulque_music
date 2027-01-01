@@ -6,6 +6,7 @@ import type {
   DesktopLyricPayload,
   DownloadQuality,
   DownloadTask,
+  LocalChangeEvent,
   LocalScanProgress,
   PlayerSyncPayload,
   SyncConfigInput,
@@ -118,6 +119,9 @@ const api = {
   local: {
     scan: (folders: string[], files: string[]) =>
       ipcRenderer.invoke('local:scan', folders, files),
+    watch: (folders: string[], files: string[]) =>
+      ipcRenderer.invoke('local:watch', folders, files) as Promise<{ ok: boolean }>,
+    onChanged: (cb: (event: LocalChangeEvent) => void) => on<LocalChangeEvent>('local:changed', cb),
     onProgress: (cb: (p: LocalScanProgress) => void) => on('local:progress', cb),
     addFolderDialog: () => ipcRenderer.invoke('local:addFolderDialog') as Promise<string[]>,
     addFilesDialog: () => ipcRenderer.invoke('local:addFilesDialog') as Promise<string[]>,
