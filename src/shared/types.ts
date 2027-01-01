@@ -17,6 +17,8 @@ export interface Track {
   artist: string[];
   album: string;
   pic?: string | null;
+  /** 用户手动选定的封面；下载/换源时优先级高于音源自带封面 */
+  manualCoverUrl?: string;
   source: MusicSource;
   url_id?: string;
   pic_id?: string;
@@ -299,6 +301,12 @@ export interface DownloadTask {
   tagError?: string;
   coverEmbedded?: boolean;
   lyricsEmbedded?: boolean;
+  /** 下载完成后需要被替换掉的旧本地文件路径（手动换源后选择用新音源覆盖本地资源） */
+  replaceLocalPath?: string;
+  /** 旧本地文件对应的本地曲目 id，用于完成后迁移收藏/歌单引用 */
+  replaceLocalTrackId?: string;
+  /** 已完成替换时记录的旧文件路径，供界面清理旧本地曲目 */
+  replacedLocalPath?: string;
 }
 
 export interface Settings {
@@ -324,6 +332,8 @@ export interface Settings {
   showRightPanel: boolean;
   reduceMotion: boolean;
   autoResumeDownloads: boolean;
+  /** 下载页是否显示已完成任务（跨页面/重启记忆） */
+  downloadsShowCompleted?: boolean;
   avatar?: string;
   displayName?: string;
   lyricsFontSize?: number;

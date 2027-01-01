@@ -96,8 +96,8 @@ const api = {
   },
   downloads: {
     list: () => ipcRenderer.invoke('downloads:list') as Promise<DownloadTask[]>,
-    add: (track: Track, quality: DownloadQuality) =>
-      ipcRenderer.invoke('downloads:add', track, quality) as Promise<DownloadTask>,
+    add: (track: Track, quality: DownloadQuality, options?: { replaceLocalPath?: string; replaceLocalTrackId?: string }) =>
+      ipcRenderer.invoke('downloads:add', track, quality, options) as Promise<DownloadTask>,
     addMany: (tracks: Track[], quality: DownloadQuality) =>
       ipcRenderer.invoke('downloads:addMany', tracks, quality) as Promise<number>,
     pause: (id: string) => ipcRenderer.invoke('downloads:pause', id),
@@ -125,7 +125,12 @@ const api = {
     classifyPaths: (paths: string[]) =>
       ipcRenderer.invoke('local:classifyPaths', paths) as Promise<{ folders: string[]; files: string[] }>,
     reveal: (filePath: string) => ipcRenderer.invoke('local:reveal', filePath),
-    deleteFiles: (paths: string[]) => ipcRenderer.invoke('local:deleteFiles', paths) as Promise<{ deleted: number; failed: string[]; needPermission?: boolean }>
+    deleteFiles: (paths: string[]) => ipcRenderer.invoke('local:deleteFiles', paths) as Promise<{ deleted: number; failed: string[]; needPermission?: boolean }>,
+    deleteDownloadedFile: async (options: { path?: string; uri?: string }) => {
+      if (!options?.path) return { deleted: false, exists: false }
+      const res = await ipcRenderer.invoke('local:deleteFiles', [options.path]) as { deleted: number; failed: string[] }
+      return { deleted: (res?.deleted || 0) > 0, exists: (res?.failed || []).includes(options.path) }
+    }
   },
   lyrics: {
     setVisible: (visible: boolean) => ipcRenderer.invoke('lyrics:setVisible', visible),

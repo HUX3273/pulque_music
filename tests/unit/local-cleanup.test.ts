@@ -166,4 +166,29 @@ describe('本地音乐体检', () => {
       })
     ).toEqual([0, 1, 3])
   })
+
+  it('歌名仅多出音质/版本/歌手等文字时仍能识别重复', () => {
+    const base = local({ id: 'local:t1', name: '晴天', artist: ['周杰伦'], duration: 240_000 })
+    const variants = [
+      local({ id: 'local:t2', name: '晴天 完整版', artist: ['周杰伦'], duration: 240_500 }),
+      local({ id: 'local:t3', name: '晴天（无损版）', artist: ['周杰伦'], duration: 239_400 }),
+      local({ id: 'local:t4', name: '晴天 周杰伦', artist: ['周杰伦'], duration: 240_800 }),
+      local({ id: 'local:t5', name: '周杰伦 - 晴天', artist: ['周杰伦'], duration: 240_600 }),
+      local({ id: 'local:t6', name: '晴天主题曲', artist: ['周杰伦'], duration: 240_200 })
+    ]
+    const report = analyzeLocalTracks([base, ...variants])
+    expect(report.summary.duplicates).toBe(variants.length)
+    const indices = findDuplicateTrackIndices([base, ...variants])
+    expect([...indices].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('近似标题在歌手不同、时长不同或版本不同时不被误合并', () => {
+    const base = local({ id: 'local:u1', name: '晴天', artist: ['周杰伦'], duration: 240_000 })
+    const differentArtist = local({ id: 'local:u2', name: '晴天主题曲', artist: ['其他歌手'], duration: 240_000 })
+    const differentDuration = local({ id: 'local:u3', name: '晴天娃娃', artist: ['周杰伦'], duration: 180_000 })
+    const live = local({ id: 'local:u4', name: '晴天 (Live)', artist: ['周杰伦'], duration: 240_000 })
+    const remix = local({ id: 'local:u5', name: '晴天 Remix', artist: ['周杰伦'], duration: 240_000 })
+    const report = analyzeLocalTracks([base, differentArtist, differentDuration, live, remix])
+    expect(report.summary.duplicates).toBe(0)
+  })
 })

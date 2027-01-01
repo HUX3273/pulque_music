@@ -951,6 +951,101 @@ public class PulqueNativePlugin extends Plugin {
         }
     }
 
+    /**
+     * 静默删除由本应用下载的音频文件（用于手动换源后用新文件替换旧本地资源）。
+     * 优先通过 MediaStore URI 删除（Android 10+ 无需所有文件访问权限），失败再尝试 File 直删，
+     * 全程不跳转权限设置页面。
+     */
+    @PluginMethod
+    public void deleteDownloadedFile(PluginCall call) {
+        try {
+            String path = call.getString("path");
+            String uriStr = call.getString("uri");
+            boolean deleted = false;
+            boolean existed = false;
+            ContentResolver resolver = getContext().getContentResolver();
+            if (uriStr != null && uriStr.startsWith("content://")) {
+                try {
+                    int rows = resolver.delete(Uri.parse(uriStr), null, null);
+                    if (rows > 0) deleted = true;
+                } catch (Exception ignored) {
+                }
+            }
+            if (!deleted && path != null && !path.isEmpty()) {
+                File f = new File(path);
+                existed = f.exists();
+                if (existed) {
+                    try {
+                        deleted = f.delete();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!deleted) {
+                    String name = f.getName();
+                    String[] projections = new String[]{MediaStore.MediaColumns._ID};
+                    // 1) 按绝对路径查 MediaStore
+                    try (Cursor c = resolver.query(
+                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                            projections,
+                            MediaStore.MediaColumns.DATA + "=?",
+                            new String[]{path},
+                            null)) {
+                        if (c != null && c.moveToFirst()) {
+                            long id = c.getLong(0);
+                            Uri item = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
+                            int rows = resolver.delete(item, null, null);
+                            if (rows > 0) deleted = true;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    // 2) 按下载目录相对路径 + 文件名查 MediaStore（Android 10+ DATA 可能不可查询）
+                    if (!deleted && Build.VERSION.SDK_INT >= 29) {
+                        String[] rels = new String[]{
+                                Environment.DIRECTORY_MUSIC + "/" + resolveMusicDir().getName() + "/",
+                                Environment.DIRECTORY_DOWNLOADS + "/",
+                                Environment.DIRECTORY_MUSIC + "/"
+                        };
+                        for (String rel : rels) {
+                            try (Cursor c = resolver.query(
+                                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                                    projections,
+                                    MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                                    new String[]{name, rel},
+                                    null)) {
+                                if (c != null && c.moveToFirst()) {
+                                    long id = c.getLong(0);
+                                    Uri item = ContentUris.withAppendedId(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), id);
+                                    int rows = resolver.delete(item, null, null);
+                                    if (rows > 0) {
+                                        deleted = true;
+                                        break;
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+                if (deleted) {
+                    deleteSiblingLyric(path);
+                } else if (existed) {
+                    // 文件还在但当前无权限删除：返回失败让前端保留新文件并提示，绝不弹权限页打断下载
+                    JSObject ret = new JSObject();
+                    ret.put("deleted", false);
+                    ret.put("exists", true);
+                    call.resolve(ret);
+                    return;
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("deleted", deleted || !existed);
+            ret.put("exists", !deleted && existed);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("删除旧本地文件失败：" + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void deleteFile(PluginCall call) {
         try {
@@ -1506,12 +1601,38 @@ public class PulqueNativePlugin extends Plugin {
             int n;
             while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
             fis.close();
-            String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            String text = decodeTextBytes(bos.toByteArray());
             JSObject ret = new JSObject();
             ret.put("text", text);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("读取文件失败：" + e.getMessage());
+        }
+    }
+
+    /** 读取本地 .lrc/.txt：优先按 BOM 识别 UTF-16/UTF-8，无 BOM 时严格校验 UTF-8，失败则回退 GB18030。 */
+    private static String decodeTextBytes(byte[] bytes) {
+        int n = bytes.length;
+        if (n >= 3 && (bytes[0] & 0xff) == 0xEF && (bytes[1] & 0xff) == 0xBB && (bytes[2] & 0xff) == 0xBF) {
+            return new String(bytes, 3, n - 3, StandardCharsets.UTF_8);
+        }
+        if (n >= 2 && (bytes[0] & 0xff) == 0xFF && (bytes[1] & 0xff) == 0xFE) {
+            return new String(bytes, 2, n - 2, StandardCharsets.UTF_16LE);
+        }
+        if (n >= 2 && (bytes[0] & 0xff) == 0xFE && (bytes[1] & 0xff) == 0xFF) {
+            return new String(bytes, 2, n - 2, StandardCharsets.UTF_16BE);
+        }
+        try {
+            java.nio.charset.CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            return dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (Exception ignored) {
+            try {
+                return new String(bytes, java.nio.charset.Charset.forName("GB18030"));
+            } catch (Exception e2) {
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
         }
     }
 
@@ -1542,6 +1663,17 @@ public class PulqueNativePlugin extends Plugin {
             if (enc == 3) return new String(text, StandardCharsets.UTF_8).trim();
             if (enc == 2) return new String(text, StandardCharsets.UTF_16BE).trim();
             if (enc == 1) {
+                // 兼容 1.7.30 及更早版本写出的旧 USLT：空 descriptor 后多了一个 0x00，
+                // 真正文本从 [00 FF FE ...] 开始，按 UTF-16LE 解码会整体错位成乱码。这里把错位的 0 跳过。
+                if (text.length >= 3 && text[0] == 0 && (text[1] & 0xff) == 0xFF && (text[2] & 0xff) == 0xFE) {
+                    byte[] fixed = new byte[text.length - 1];
+                    System.arraycopy(text, 1, fixed, 0, fixed.length);
+                    text = fixed;
+                } else if (text.length >= 3 && text[0] == 0 && (text[1] & 0xff) == 0xFE && (text[2] & 0xff) == 0xFF) {
+                    byte[] fixed = new byte[text.length - 1];
+                    System.arraycopy(text, 1, fixed, 0, fixed.length);
+                    text = fixed;
+                }
                 java.nio.charset.Charset cs = StandardCharsets.UTF_16LE;
                 int offset = 0;
                 if (text.length >= 2 && (text[0] & 0xff) == 0xFE && (text[1] & 0xff) == 0xFF) {
@@ -2668,8 +2800,8 @@ public class PulqueNativePlugin extends Plugin {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         b.write(0x01);
         b.write("eng".getBytes(StandardCharsets.ISO_8859_1));
-        b.write(0x00);
-        // ID3v2.3 UTF-16 文本的 descriptor 以两个 0x00 结束
+        // encoding(1) + language(3) 之后是 UTF-16 内容描述符；空描述符为 2 个 0x00，随后紧接歌词文本的 BOM。
+        // 之前这里多写了一个 0x00，导致 BOM 与 UTF-16LE 字节整体错位，读出的下载歌词全是乱码。
         b.write(0x00);
         b.write(0x00);
         b.write(0xFF);

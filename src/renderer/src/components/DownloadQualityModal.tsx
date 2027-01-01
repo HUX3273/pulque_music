@@ -76,6 +76,7 @@ export function DownloadQualityModal() {
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const [quality, setQuality] = useState<DownloadQuality>(defaultQuality)
   const [busy, setBusy] = useState(false)
+  const replaceMode = Boolean(dialog?.replaceLocalPath)
 
   useEffect(() => {
     if (dialog) {
@@ -93,6 +94,10 @@ export function DownloadQualityModal() {
     [allTracks, localTracks]
   )
   const { tracks, skippedLocal, skippedBusy } = useMemo(() => {
+    if (replaceMode) {
+      // 替换本地文件模式：当前歌曲虽然已有本地文件，但用户明确要下载新音源替换，不能跳过
+      return { tracks: allTracks.slice(0, 1), skippedLocal: 0, skippedBusy: 0 }
+    }
     const pending: Track[] = []
     let local = 0
     let busy = 0
@@ -114,9 +119,9 @@ export function DownloadQualityModal() {
       pending.push(track)
     }
     return { tracks: pending, skippedLocal: local, skippedBusy: busy }
-  }, [allTracks, localFlags, downloadTasks])
+  }, [allTracks, localFlags, downloadTasks, replaceMode])
   const first = tracks[0]
-  const multiple = allTracks.length > 1
+  const multiple = !replaceMode && allTracks.length > 1
   const skipped = skippedLocal + skippedBusy
   const skippedNote = skipped > 0
     ? `已自动跳过 ${[skippedLocal ? `${skippedLocal} 首本地已有文件` : '', skippedBusy ? `${skippedBusy} 首正在下载` : ''].filter(Boolean).join('、')}的歌曲`
@@ -126,6 +131,20 @@ export function DownloadQualityModal() {
     if (!tracks.length || busy) return
     setBusy(true)
     try {
+      if (replaceMode && dialog?.replaceLocalPath) {
+        const target = tracks[0]
+        const task = await useDownloadsStore.getState().add(target, quality, {
+          replaceLocalPath: dialog.replaceLocalPath,
+          replaceLocalTrackId: dialog.replaceLocalTrackId
+        })
+        if (task.status === 'completed') {
+          toast.info('下载任务已完成', `${target.name} 已存在下载目录`)
+        } else {
+          toast.success('已加入下载队列', `${target.name} · 下载完成后将替换旧本地文件`)
+        }
+        close()
+        return
+      }
       if (tracks.length === 1) {
         const task = await useDownloadsStore.getState().add(tracks[0], quality)
         if (task.status === 'completed') {
@@ -153,22 +172,24 @@ export function DownloadQualityModal() {
     <Modal
       open={Boolean(dialog)}
       onClose={close}
-      title="下载音乐"
+      title={replaceMode ? '替换本地文件' : '下载音乐'}
       subtitle={
-        multiple
-          ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''} · 选择下载音质`
-          : '选择下载音质'
+        replaceMode
+          ? `当前已有本地文件「${dialog?.replaceLocalName || allTracks[0]?.name || ''}」，选择新音源下载音质`
+          : multiple
+            ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''} · 选择下载音质`
+            : '选择下载音质'
       }
       width={560}
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={close} disabled={busy}>
-            {tracks.length ? '取消' : '关闭'}
+            {replaceMode ? '保留本地文件' : tracks.length ? '取消' : '关闭'}
           </button>
           {tracks.length > 0 && (
             <button type="button" className="btn btn-primary" onClick={confirm} disabled={busy}>
               {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />}
-              {multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
+              {replaceMode ? '下载新音源并替换' : multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
             </button>
           )}
         </>
@@ -180,6 +201,14 @@ export function DownloadQualityModal() {
           <span>
             {skippedNote}，无需重复下载。
             {tracks.length === 0 ? '所选歌曲均已存在于本地或下载队列。' : `本次仅下载其余 ${tracks.length} 首。`}
+          </span>
+        </div>
+      )}
+      {replaceMode && (
+        <div className="dialog-note download-replace-note">
+          <Download size={14} />
+          <span>
+            将按所选音质下载当前新音源资源；下载并写入封面/歌词完成后，自动删除旧本地文件并用新文件替换。若取消或下载失败，旧文件会完整保留。
           </span>
         </div>
       )}
@@ -231,8 +260,9 @@ export function DownloadQualityModal() {
       <div className="dialog-note">
         <Download size={14} />
         <span>
-          无损与超清母带会优先通过备用音源解析；若当前歌曲没有对应规格，会自动回退到可用音质并在下载列表中标注。
-          封面与歌词内嵌可在「设置 → 下载」中调整。
+          {replaceMode
+            ? '新文件写入封面/歌词并完成发布后才会删除旧本地文件；取消或下载失败时旧文件完整保留。'
+            : `无损与超清母带会优先通过备用音源解析；若当前歌曲没有对应规格，会自动回退到可用音质并在下载列表中标注。封面与歌词内嵌可在「设置 → 下载」中调整。`}
         </span>
       </div>
     </Modal>

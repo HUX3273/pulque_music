@@ -41,7 +41,7 @@ import { toast } from '@/store/toast'
 import { getLyricWindow, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { isFavoriteTrack } from '@/lib/localSync'
-import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
+import { getDownloadedTrackInfo, getDownloadedLocalFile } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { cn, formatCount, formatTime, sourceLabel } from '@/lib/utils'
@@ -357,6 +357,30 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
     </div>
   )
 })
+
+function formatSleepRemaining(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000))
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function useSleepCountdown(endAt: number | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!endAt) {
+      setNow(Date.now())
+      return
+    }
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [endAt])
+  return now
+}
 
 export function MobileFullPlayer() {
   const open = usePlayerStore((s) => s.fullPlayerOpen)
@@ -753,9 +777,19 @@ export function MobileFullPlayer() {
   const favoriteCount = trackFavoriteCount(currentTrack)
   const downloadTasks = useDownloadsStore((s) => s.tasks)
   const downloadedInfo = getDownloadedTrackInfo(currentTrack, downloadTasks, localTracks)
+  const downloadedLocalFile = getDownloadedLocalFile(currentTrack, downloadTasks, localTracks)
+  // 已下载本地资源的歌曲手动换源到在线音源后，下载按钮不再只是提示“已下载”，
+  // 而是弹出选择：保留旧本地文件，或下载当前新音源并替换旧本地文件。
+  const canReplaceLocal = Boolean(
+    downloadedInfo && downloadedLocalFile && currentTrack && currentTrack.source !== 'local'
+  )
   const ModeIcon = mode === 'shuffle' ? QqShuffle : mode === 'repeat-one' ? (props: any) => <QqRepeat {...props} one /> : mode === 'repeat-all' ? QqRepeat : QqQueue
   const busy = isLoading || isBuffering
   const sleepActive = Boolean(sleepTimerEndAt || sleepTimerAfterTrack)
+  const sleepNow = useSleepCountdown(sleepTimerEndAt)
+  const sleepCountdownText = sleepTimerEndAt
+    ? formatSleepRemaining(Math.max(0, sleepTimerEndAt - sleepNow))
+    : ''
 
   const closeMoreSheet = () => {
     if (moreClosing) return
@@ -1209,6 +1243,64 @@ export function MobileFullPlayer() {
     }
   }
 
+  const handleDeleteCurrentLocalFile = async () => {
+    const target = downloadedLocalFile
+    if (!target?.filePath) {
+      toast.info('当前歌曲没有本地文件')
+      return
+    }
+    const displayName = target.fileName || target.filePath.split('/').pop() || currentTrack?.name || '本地文件'
+    const ok = window.confirm(`确定永久删除本地文件「${displayName}」吗？\n文件将从磁盘删除，无法恢复；同时会从歌单、喜欢与历史中移除。`)
+    if (!ok) return
+    closeMoreNow()
+    try {
+      // 优先走 MediaStore/文件直删：下载资源由本应用创建，无需「所有文件访问权限」即可删除。
+      // 仅当智能删除失败时，再回退到旧的 deleteFiles（必要时提示授权）。
+      let deleted = false
+      try {
+        const smart = await window.pulque.local.deleteDownloadedFile({ path: target.filePath })
+        deleted = Boolean(smart?.deleted)
+      } catch {
+        deleted = false
+      }
+      if (!deleted) {
+        const res = await window.pulque.local.deleteFiles([target.filePath])
+        if (res.deleted > 0) deleted = true
+        else if (res.needPermission) {
+          toast.warning('需要授予「所有文件访问权限」', '请在系统设置中开启后重试删除')
+          return
+        } else if (res.failed?.includes(target.filePath)) {
+          toast.error('删除文件失败', '文件可能已被移动或占用')
+          return
+        }
+      }
+      const lib = useLibraryStore.getState()
+      const localTrack =
+        target.localTrack ||
+        lib.localTracks.find((t) => t.source === 'local' && t.filePath === target.filePath)
+      const localId = localTrack?.id
+      if (localId) lib.removeLocalTrack(localId, true)
+      const player = usePlayerStore.getState()
+      if (
+        player.currentTrack &&
+        player.currentTrack.source === 'local' &&
+        (player.currentTrack.filePath === target.filePath || player.currentTrack.id === localId)
+      ) {
+        player.stop()
+      }
+      const taskIds = useDownloadsStore
+        .getState()
+        .tasks.filter((task) => task.filePath === target.filePath)
+        .map((task) => task.id)
+      if (taskIds.length) {
+        await useDownloadsStore.getState().removeMany(taskIds, false).catch(() => undefined)
+      }
+      toast.success('已删除本地文件', displayName)
+    } catch (err) {
+      toast.error('删除本地文件失败', safeError(err))
+    }
+  }
+
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth || 400 : 400
   // 仅在 view 切换时重新生成三页内联样式；纯拖动期间走 rAF 直接写 DOM，避免触发 React 重渲染
   const visual = useMemo(() => getFullPageDragVisual(view, 0, viewportWidth), [view, viewportWidth])
@@ -1319,6 +1411,11 @@ export function MobileFullPlayer() {
             title="睡眠定时"
           >
             <QqMoon size={26} />
+            {sleepActive && (
+              <span className="mobile-sleep-top-count">
+                {sleepTimerAfterTrack ? '本曲后' : sleepCountdownText}
+              </span>
+            )}
           </button>
           <button type="button" className="mobile-full-top-btn" onClick={shareTrack} aria-label="分享" disabled={!currentTrack}>
             <QqShareOut size={26} />
@@ -1433,12 +1530,23 @@ export function MobileFullPlayer() {
                 {downloadedInfo ? (
                   <button
                     type="button"
-                    className="mobile-full-action downloaded"
-                    onClick={() => toast.info('已下载到本地', downloadedInfo.fileName)}
-                    aria-label="已下载到本地"
-                    title="已下载到本地"
+                    className={cn('mobile-full-action downloaded', canReplaceLocal && 'replaceable')}
+                    onClick={() => {
+                      if (canReplaceLocal && currentTrack && downloadedLocalFile) {
+                        openDownloadDialog([currentTrack], currentTrack.name, {
+                          replaceLocalPath: downloadedLocalFile.filePath,
+                          replaceLocalName: downloadedLocalFile.fileName,
+                          replaceLocalTrackId: downloadedLocalFile.localTrack?.id
+                        })
+                        return
+                      }
+                      toast.info('已下载到本地', downloadedInfo.fileName)
+                    }}
+                    aria-label={canReplaceLocal ? '已下载 · 可下载新音源替换本地文件' : '已下载到本地'}
+                    title={canReplaceLocal ? '已下载 · 点击可选择下载新音源替换本地文件' : '已下载到本地'}
                   >
                     <QqDownloadDone size={25} />
+                    {canReplaceLocal && <em className="mobile-full-action-sup">换源</em>}
                   </button>
                 ) : (
                   <button type="button" className="mobile-full-action" onClick={() => openDownloadDialog([currentTrack])} aria-label="下载" title="下载">
@@ -1606,7 +1714,7 @@ export function MobileFullPlayer() {
                     }}
                   >
                     <span className="mm-grid-icon"><Timer size={25} strokeWidth={1.65} /></span>
-                    <span>定时关闭</span>
+                    <span>{sleepActive ? (sleepTimerAfterTrack ? '本曲后关闭' : `定时 ${sleepCountdownText}`) : '定时关闭'}</span>
                   </button>
                   <button
                     type="button"
@@ -1714,6 +1822,20 @@ export function MobileFullPlayer() {
                     <span className="mm-row-label">调节音量</span>
                     <em className="mm-row-value mm-row-volume">{Math.round(volume * 100)}%</em>
                   </button>
+                  {downloadedLocalFile?.filePath && (
+                    <button
+                      type="button"
+                      className="mm-row mm-row-danger"
+                      onClick={() => {
+                        handleDeleteCurrentLocalFile().catch(() => undefined)
+                      }}
+                    >
+                      <Trash2 size={21} strokeWidth={1.6} />
+                      <span className="mm-row-label">删除本地文件</span>
+                      <span className="mm-row-hint">{downloadedLocalFile.fileName || '永久删除'}</span>
+                      <ChevronRight size={18} className="mm-row-arrow" />
+                    </button>
+                  )}
                 </div>
               </>
             ) : moreSub === 'settings' ? (
@@ -2121,7 +2243,14 @@ export function MobileFullPlayer() {
               <div className="mobile-sleep-options">
                 {(sleepTimerEndAt || sleepTimerAfterTrack) && (
                   <div className="mobile-sleep-current">
-                    {sleepTimerAfterTrack ? '播完当前歌曲后暂停' : '到点自动暂停播放'}
+                    {sleepTimerAfterTrack ? (
+                      <span>播完当前歌曲后暂停</span>
+                    ) : (
+                      <>
+                        <span>到点自动暂停播放</span>
+                        <strong>{sleepCountdownText}</strong>
+                      </>
+                    )}
                   </div>
                 )}
                 <button

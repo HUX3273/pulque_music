@@ -288,28 +288,38 @@ async function completeWithTags(task: MobileTask): Promise<void> {
   task.status = 'processing'
   emit()
   schedulePersist()
+  let publishedOk = false
+  let publishError = ''
   try {
     if (task.filePath && /\.mp3$/i.test(task.filePath)) {
       try {
         const track = task.resolvedTrack || task.track
+        // 手动换封面优先级最高：即使解析/回退换了源，也不允许音源自带封面覆盖用户手动选定的封面
+        const manualCover = task.track.manualCoverUrl || task.resolvedTrack?.manualCoverUrl || ''
         let coverUrl = ''
         if (wantCover) {
           // 默认直接使用音源自带图片；只有音源没有封面时才回退单源 pic 接口，不再自动多源换优
-          coverUrl = track.pic || ''
-          if (!coverUrl) {
-            coverUrl = (await withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)) || ''
-          }
+          coverUrl = manualCover || track.pic || ''
         }
-        let lyric = ''
-        if (wantLyric) {
-          const res = await withTimeout(
-            mobileApi.lyricFast(track).catch(() => ({ lyric: '', tlyric: '' })),
-            4500,
-            { lyric: '', tlyric: '' }
-          )
-          lyric = res?.lyric || ''
-          if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
-        }
+        const coverPromise =
+          wantCover && !coverUrl
+            ? withTimeout(mobileApi.pic(track, 500).catch(() => null), 4500, null)
+            : Promise.resolve<string | null>(null)
+        const lyricPromise = wantLyric
+          ? withTimeout(
+              mobileApi
+                .lyric(track)
+                .catch(() =>
+                  mobileApi.lyricFast(track).catch(() => ({ lyric: '', tlyric: '' }))
+                ),
+              9000,
+              { lyric: '', tlyric: '' }
+            )
+          : Promise.resolve({ lyric: '', tlyric: '' })
+        const [fallbackCover, lyricRes] = await Promise.all([coverPromise, lyricPromise])
+        if (wantCover && !coverUrl && fallbackCover) coverUrl = String(fallbackCover)
+        let lyric = lyricRes?.lyric || ''
+        if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
         // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
         const res: any = await withTimeout(
           PulqueNative.embedTags({
@@ -345,18 +355,77 @@ async function completeWithTags(task: MobileTask): Promise<void> {
           task.filePath = published.path
           if (published.uri) task.localUri = published.uri
           if (published.fileName) task.fileName = published.fileName
-        } else if (!task.tagError) {
-          task.tagError = '发布下载文件超时'
+          publishedOk = true
+        } else {
+          publishError = '保存到音乐目录超时，请重试'
         }
       } catch (err: any) {
-        if (!task.tagError) task.tagError = String(err?.message || err || '发布下载文件失败')
+        publishError = String(err?.message || err || '保存到音乐目录失败，请重试')
+      }
+      if (!publishedOk && publishError) {
+        task.tagError = task.tagError ? `${task.tagError}；${publishError}` : publishError
+      }
+    } else {
+      publishError = '下载文件不存在，请重试'
+    }
+    // 手动换源后选择替换本地文件：等新文件成功打标并发布到音乐目录后再静默删除旧文件，
+    // 旧文件删除失败时保留新旧两份，避免数据丢失。取消/删除任务或新文件发布失败时绝不动旧文件。
+    if (publishedOk && task.filePath && task.replaceLocalPath && isTaskCurrent(task)) {
+      const oldPath = task.replaceLocalPath
+      const newPath = task.filePath
+      if (newPath === oldPath) {
+        task.replacedLocalPath = oldPath
+        task.replaceLocalPath = undefined
+      } else {
+        let removed = false
+        try {
+          const del: any = await withTimeout(
+            PulqueNative.deleteDownloadedFile({ path: oldPath }),
+            10000,
+            { deleted: false, exists: true }
+          )
+          removed = Boolean(del?.deleted) || del?.exists === false
+        } catch (err: any) {
+          // 删除接口异常时回退检查文件是否早已不存在
+          try {
+            const check: any = await withTimeout(PulqueNative.fileExists({ path: oldPath }), 3000, { exists: true })
+            if (check && check.exists === false) removed = true
+          } catch {
+            // ignore
+          }
+        }
+        if (removed) {
+          task.replacedLocalPath = oldPath
+          task.replaceLocalPath = undefined
+          // 旧下载记录指向的文件已被替换，移除陈旧完成记录，仅保留本次新下载记录
+          const staleIds = new Set(
+            tasks
+              .filter((t) => t !== task && t.status === 'completed' && t.filePath === oldPath)
+              .map((t) => t.id)
+          )
+          if (staleIds.size) tasks = tasks.filter((t) => !staleIds.has(t.id))
+        } else {
+          task.replaceLocalPath = undefined
+          const note = '新音源已下载，但旧本地文件删除失败，已在下载目录保留新文件'
+          task.tagError = task.tagError ? `${task.tagError}；${note}` : note
+        }
       }
     }
   } finally {
     task.tagging = false
-    markCompleted(task)
-    emit()
-    schedulePersist()
+    // 处理期间任务可能已被取消/删除：绝不能对已移除任务标记完成并触发“下载完成”回调
+    if (isTaskCurrent(task)) {
+      if (publishedOk) {
+        markCompleted(task)
+      } else {
+        task.status = 'error'
+        task.error = publishError || '保存到音乐目录失败，请重试'
+        task.speed = 0
+        task.eta = undefined
+      }
+      emit()
+      schedulePersist()
+    }
     pumpQueue().catch(() => undefined)
   }
 }
@@ -399,7 +468,9 @@ async function reconcile(): Promise<void> {
   let changed = false
   for (const task of tasks) {
     if (!task.nativeId) continue
-    if (task.status === 'completed') continue
+    // 已完成，或正在写入标签/发布公共目录/替换旧文件（processing）时，绝不能再被原生临时路径覆盖：
+    // 否则轮询会把刚发布好的公共文件路径改回应用私有下载路径。
+    if (task.status === 'completed' || task.status === 'processing' || task.tagging) continue
     const info = map.get(task.nativeId)
     if (!info) {
       if (ACTIVE.has(task.status)) {
@@ -552,10 +623,16 @@ function isTaskCurrent(task: MobileTask): boolean {
 
 async function runTask(task: MobileTask): Promise<void> {
   try {
+    // 下载解析优先复用正在播放/刚缓存的直链（不强制刷新），失败后内部会自动放宽匹配并降档重试；
+    // 只有原生下载因地址过期失败后的自动重试（retriedFresh）才强制刷新所有音源。
     // 单个任务解析必须有上限，避免音源接口卡死时占满并发槽导致整个队列一直“排队中”。
-    // 多源回退（网易云/无损/MusicFree/Joox）正常链路可能超过 25s，上限放到 75s 避免误判超时。
     const resolved = await withTimeoutReject(
-      mobileApi.playUrl(task.track, task.quality, true),
+      mobileApi.resolveDownloadUrl(
+        task.track,
+        task.quality,
+        Boolean(task.retriedFresh),
+        () => !isTaskCurrent(task) || task.status !== 'resolving'
+      ),
       75_000,
       '解析下载地址超时，点击重试'
     )
@@ -660,10 +737,39 @@ export const mobileDownloads = {
     return tasks.map(cloneTask).sort((a, b) => b.createdAt - a.createdAt)
   },
 
-  async add(track: Track, quality: DownloadQuality): Promise<DownloadTask> {
+  async add(
+    track: Track,
+    quality: DownloadQuality,
+    options?: { replaceLocalPath?: string; replaceLocalTrackId?: string }
+  ): Promise<DownloadTask> {
     await loadTasks()
     if (track.source === 'local') throw new Error('本地歌曲无需下载')
     const key = taskKey(track, quality)
+    const replaceLocalPath = options?.replaceLocalPath ? String(options.replaceLocalPath).trim() : ''
+    if (replaceLocalPath) {
+      // 替换本地文件场景：即使该音源曾经下载过，也必须重新下载新资源；已有进行中的同曲任务则复用并更新替换目标
+      const active = tasks.find(
+        (t) => taskKey(t.track, t.quality) === key && (ACTIVE.has(t.status) || t.status === 'paused')
+      )
+      if (active) {
+        if (active.replaceLocalPath !== replaceLocalPath || active.replaceLocalTrackId !== options?.replaceLocalTrackId) {
+          active.replaceLocalPath = replaceLocalPath
+          active.replaceLocalTrackId = options?.replaceLocalTrackId
+          emit()
+          schedulePersist()
+          pumpQueue().catch(() => undefined)
+        }
+        return cloneTask(active)
+      }
+      const task = newMobileTask(track, quality, Date.now())
+      task.replaceLocalPath = replaceLocalPath
+      task.replaceLocalTrackId = options?.replaceLocalTrackId
+      tasks.unshift(task)
+      emit()
+      schedulePersist()
+      pumpQueue().catch(() => undefined)
+      return cloneTask(task)
+    }
     const existing = tasks.find((t) => taskKey(t.track, t.quality) === key)
     if (existing) {
       if (existing.status === 'completed') return cloneTask(existing)
@@ -734,6 +840,8 @@ export const mobileDownloads = {
     let changed = false
     for (const task of tasks) {
       if (!set.has(task.id) || !ACTIVE.has(task.status)) continue
+      // 正在打标/发布公共目录的任务已下载完成，跳过暂停让其正常收尾，避免发布后又被恢复流程重复下载
+      if (task.status === 'processing') continue
       if (task.nativeId) {
         oldNativeIds.push(task.nativeId)
         task.nativeId = undefined
@@ -813,11 +921,12 @@ export const mobileDownloads = {
     for (const task of tasks) {
       if (!set.has(task.id)) continue
       targetIds.add(task.id)
+      const wasCompleted = task.status === 'completed'
+      const shouldDelete = deleteFile || !wasCompleted
       // 标记取消：正在异步解析/创建系统任务的流程检测到后立即中止，不再延时后偷偷下载
       task.cancelled = true
       task.status = 'cancelled' as any
       if (task.nativeId) oldNativeIds.push(task.nativeId)
-      const shouldDelete = deleteFile || task.status !== 'completed'
       if (shouldDelete && (task.filePath || task.localUri)) {
         deletePaths.push({ path: task.filePath, uri: task.localUri })
       }
@@ -830,7 +939,15 @@ export const mobileDownloads = {
     pumpQueue().catch(() => undefined)
     const cleanups: Promise<unknown>[] = []
     for (const id of oldNativeIds) cleanups.push(PulqueNative.removeDownload({ id }).catch(() => undefined))
-    for (const p of deletePaths) cleanups.push(PulqueNative.deleteFile(p).catch(() => undefined))
+    for (const p of deletePaths) {
+      // 使用无需“所有文件访问权限”的智能删除（MediaStore/文件直删），避免删除下载资源时跳系统设置页；
+      // 极少数无法删除的文件保留下来即可，不弹权限页打断批量操作。
+      cleanups.push(
+        (PulqueNative as any)
+          .deleteDownloadedFile(p)
+          .catch(() => undefined)
+      )
+    }
     if (cleanups.length) await Promise.allSettled(cleanups)
   },
 

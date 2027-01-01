@@ -143,7 +143,13 @@ function cleanTitlePiece(input: string): string {
     .replace(
       /(?:现场版?|演唱会版?|伴奏版?|伴唱版?|纯音乐版?|消音版?|混音版?|dj版?|翻唱版?|吉他版?|钢琴版?|不插电版?|加速版?|降速版?|慢速版?|慢放版?|重制版?|重录版?|试听版?|片段版?|铃声版?|高潮版?)/g,
       ' '
-    );
+    )
+    // 常见音质/版本/宣传噪声后缀：无损版、完整版、高清版、官方版等，不该让同一首歌查不出重复
+    .replace(
+      /(?:无损音质版?|无损版?|无损音乐|高音质版?|高品音质版?|高品质版?|标准音质版?|流畅音质版?|超清版?|高清版?|杜比全景声版?|全景声版?|完整版?|正式版?|官方版?|原唱版?|原版|纯享版?|精选版?|珍藏版?|经典版?|热门版?|热歌版?|免费版?|歌词版?|动态歌词版?|带歌词版?|加长版|车载版?)/g,
+      ' '
+    )
+    .replace(/\b(?:sq|hq|hires|hi-?res)\b/gi, ' ');
   return norm(base);
 }
 
@@ -192,26 +198,97 @@ export function getTitleInfo(rawName: string): TitleInfo {
   return { base: rawBase, edition: [...editions].sort().join('+'), rawBase, aliases: uniqueAliases };
 }
 
-/** 歌名查重桶键：主歌名 + 别名（跨语言译名/括号原名），带版本标记避免原版/Live/伴奏误合并 */
-export function getTitleLookupKeys(rawName: string): string[] {
+/** 从标题中剥离歌手名（解决「晴天 周杰伦」「周杰伦-晴天」等标题多带歌手名导致查重漏检） */
+function stripArtistNoiseFromTitle(variant: string, artists?: string[]): string[] {
+  const out: string[] = [];
+  const tokens = splitArtistNames(artists || []).filter((t) => t.length >= 2);
+  if (!tokens.length) return out;
+  // 歌手名可能彼此包含，优先剥离更长的名字
+  tokens.sort((a, b) => b.length - a.length);
+  for (const artist of tokens) {
+    let remaining = variant;
+    // 允许歌手名出现在开头/结尾/中间任意位置，但剥离后必须仍保留至少 2 个字的核心歌名
+    if (remaining.includes(artist) && remaining.length - artist.length >= 2) {
+      remaining = remaining.split(artist).join('');
+    }
+    if (remaining && remaining !== variant && remaining.length >= 2) out.push(remaining);
+  }
+  return out;
+}
+
+/** 获取某首歌的可比较歌名变体：核心歌名 + 括号/连字符别名 + 剔除标题内歌手名后的歌名 */
+function titleVariantsForCompare(rawName: string, artists?: string[]): { edition: string; variants: string[] } {
   const info = getTitleInfo(rawName);
-  if (!info.base) return [];
+  const variants = new Set<string>();
+  for (const v of [info.base, ...info.aliases]) {
+    if (v) variants.add(v);
+  }
+  for (const v of [...variants]) {
+    for (const stripped of stripArtistNoiseFromTitle(v, artists)) variants.add(stripped);
+  }
+  variants.delete('');
+  return { edition: info.edition, variants: [...variants] };
+}
+
+/** 歌名查重桶键：精确桶 + 双字模糊锚点桶（标题多几个字时也能召回候选，再交给歌手/时长校验） */
+export function getTitleLookupKeys(rawName: string, artists?: string[]): string[] {
+  const { edition, variants } = titleVariantsForCompare(rawName, artists);
+  if (!variants.length) return [];
   const keys = new Set<string>();
-  for (const variant of [info.base, ...info.aliases]) {
-    if (variant) keys.add(`${variant}|${info.edition}`);
+  for (const variant of variants) {
+    keys.add(`${variant}|${edition}`);
+    if (variant.length >= 2) {
+      // 一字标题无法生成二元组；两字及以上生成所有相邻二元组作为模糊候选召回键
+      const grams = Math.min(variant.length - 1, 12);
+      for (let i = 0; i < grams; i++) {
+        const gram = variant.slice(i, i + 2);
+        if (gram.length === 2) keys.add(`~${gram}|${edition}`);
+      }
+    }
   }
   return [...keys];
 }
 
-/** 两个歌名是否属于同一首歌（同版本、同核心歌名或互为括号译名/别名） */
-export function titlesCompatible(a: string, b: string): boolean {
-  const ia = getTitleInfo(a);
-  const ib = getTitleInfo(b);
-  if (!ia.base || !ib.base) return false;
+/** 两个歌名是否属于同一首歌（同版本、同核心歌名或互为括号译名/别名；支持标题内夹带歌手名/音质噪声） */
+export function titlesCompatible(a: string, b: string, artistsA?: string[], artistsB?: string[]): boolean {
+  const va = titleVariantsForCompare(a, artistsA);
+  const vb = titleVariantsForCompare(b, artistsB);
+  if (!va.variants.length || !vb.variants.length) return false;
   // 版本标记必须一致：现场版/伴奏/Remix 等不会被误当原版
-  if (ia.edition !== ib.edition) return false;
-  const aKeys = new Set([ia.base, ...ia.aliases]);
-  return [ib.base, ...ib.aliases].some((key) => aKeys.has(key));
+  if (va.edition !== vb.edition) return false;
+  const aKeys = new Set(va.variants);
+  return vb.variants.some((key) => aKeys.has(key));
+}
+
+/**
+ * 受控包含式歌名匹配：标题多出一段修饰词（例如「晴天 电影主题曲」）时也认为可比较。
+ * 必须同版本，且多出的部分不能过长/过短，调用方还需用歌手与时长做二次确认。
+ */
+export function titlesFuzzyCompatible(a: string, b: string, artistsA?: string[], artistsB?: string[]): boolean {
+  const va = titleVariantsForCompare(a, artistsA);
+  const vb = titleVariantsForCompare(b, artistsB);
+  if (!va.variants.length || !vb.variants.length) return false;
+  if (va.edition !== vb.edition) return false;
+  for (const x of va.variants) {
+    for (const y of vb.variants) {
+      if (x === y) return true;
+      const shorter = x.length <= y.length ? x : y;
+      const longer = x.length <= y.length ? y : x;
+      if (shorter.length < 2) continue;
+      if (!longer.includes(shorter)) continue;
+      const extra = longer.length - shorter.length;
+      if (extra <= 0) continue;
+      // 多余部分最多 6 个字，且不超过短标题长度的 60%（最少 4 字），避免「晴天」误吞「晴天娃娃」类不同歌名
+      if (extra > 6 || extra > Math.max(4, Math.ceil(shorter.length * 0.6))) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 综合歌名匹配（精确变体或受控包含），供下载/播放跨源匹配复用 */
+export function trackTitlesMatch(a: string, b: string, artistsA?: string[], artistsB?: string[]): boolean {
+  return titlesCompatible(a, b, artistsA, artistsB) || titlesFuzzyCompatible(a, b, artistsA, artistsB);
 }
 
 export function shouldUseLossless(track: Track): boolean {
@@ -338,9 +415,14 @@ function samePhysicalFile(a: Track, b: Track): boolean {
 export function areLocalTracksDuplicate(a: Track, b: Track): boolean {
   if (!a || !b) return false;
   if (samePhysicalFile(a, b)) return true;
-  if (!titlesCompatible(a.name, b.name)) return false;
   if (!artistsCompatible(a.artist, b.artist)) return false;
   if (!durationWithinTolerance(a.duration, b.duration)) return false;
+  const exactTitle = titlesCompatible(a.name, b.name, a.artist, b.artist);
+  if (!exactTitle) {
+    if (!titlesFuzzyCompatible(a.name, b.name, a.artist, b.artist)) return false;
+    // 标题包含式模糊匹配额外要求双方时长都已知且接近（≤3 秒），避免「晴天」与「晴天娃娃」等不同歌误合并
+    if (!a.duration || !b.duration || Math.abs(a.duration - b.duration) > 3000) return false;
+  }
   // 双方都有专辑且完全不同的专辑名，降低误合并可能（同名不同曲）
   const aa = norm(a.album || '');
   const ba = norm(b.album || '');
@@ -388,7 +470,7 @@ export function findDuplicateTrackIndices(tracks: Track[], options: DuplicateTra
     let clusterIndex = -1;
     const exactId = track.id != null ? `${track.source || ''}:${String(track.id)}` : '';
     if (exactId && clusterByExactId.has(exactId)) clusterIndex = clusterByExactId.get(exactId) as number;
-    const lookupKeys = getTitleLookupKeys(track.name || '');
+    const lookupKeys = getTitleLookupKeys(track.name || '', track.artist || []);
     if (clusterIndex < 0) {
       for (const bucketKey of lookupKeys) {
         const candidates = titleBuckets.get(bucketKey) || [];
@@ -472,7 +554,7 @@ export function analyzeLocalTracks(tracks: Track[]): LocalCleanupReport {
   const pathToCluster = new Map<string, number>();
 
   for (const track of locals) {
-    const lookupKeys = getTitleLookupKeys(track.name);
+    const lookupKeys = getTitleLookupKeys(track.name, track.artist || []);
     let clusterIndex = -1;
     const pKey = pathKey(track);
     if (pKey && pathToCluster.has(pKey)) clusterIndex = pathToCluster.get(pKey) as number;

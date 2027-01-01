@@ -42,6 +42,7 @@ export interface PulqueNativePlugin {
   openFolder(options: { path: string }): Promise<void>
   fileExists(options: { path: string }): Promise<{ exists: boolean }>
   deleteFile(options: { path?: string; uri?: string }): Promise<{ deleted?: boolean }>
+  deleteDownloadedFile(options: { path?: string; uri?: string }): Promise<{ deleted?: boolean; exists?: boolean }>
   hasAllFilesAccess(): Promise<{ granted: boolean }>
   requestAllFilesAccess(): Promise<void>
   scanAudio(options?: { folders?: string[] }): Promise<{ items: NativeAudioItem[] }>

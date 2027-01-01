@@ -104,7 +104,8 @@ export async function collectLyricCandidates(
       const fresh = await withTimeout(api.lyricReload(onlineTrack), 8500, { lyric: '', tlyric: '' })
       if (fresh?.lyric) return fresh
     }
-    const fastSupported = onlineTrack.source === 'netease' || onlineTrack.source === 'musicfree'
+    // MusicFree 插件歌词避免“快取超时 + 完整重试”双倍耗时
+    const fastSupported = onlineTrack.source === 'netease'
     if (fastSupported && typeof api.lyricFast === 'function') {
       const fast = await withTimeout(api.lyricFast(onlineTrack), 4500, { lyric: '', tlyric: '' })
       if (fast?.lyric) return fast

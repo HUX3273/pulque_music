@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showRightPanel: true,
   reduceMotion: false,
   autoResumeDownloads: true,
+  downloadsShowCompleted: true,
   avatar: '',
   displayName: '',
   lyricsFontSize: 21,

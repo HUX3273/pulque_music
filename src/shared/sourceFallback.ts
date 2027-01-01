@@ -5,6 +5,12 @@ export interface SourceRaceOptions<T> {
   graceMs?: number
   /** 整个解析链的硬上限，避免慢音源拖死播放或下载 */
   timeoutMs?: number
+  /**
+   * 所有备用音源都已明确失败后，最多再给仍在等待的主音源一点收尾时间；
+   * 超时即结束并中止主音源请求，避免一个卡死的主音源把播放/下载拖到 timeoutMs。
+   * 不设置或 <=0 时保持旧行为（继续等到主音源返回或整体超时）。
+   */
+  settleAfterAlternatesFailMs?: number
   /** 结束后会置为 aborted，供后台任务检查并尽早停止后续网络请求 */
   signal?: { aborted: boolean }
 }
@@ -36,12 +42,15 @@ export function resolveFirstAvailable<T>(
     let degraded: T | null = null
     let graceTimer: ReturnType<typeof setTimeout> | null = null
     let overallTimer: ReturnType<typeof setTimeout> | null = null
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
 
     const cleanup = () => {
       if (graceTimer) clearTimeout(graceTimer)
       if (overallTimer) clearTimeout(overallTimer)
+      if (settleTimer) clearTimeout(settleTimer)
       graceTimer = null
       overallTimer = null
+      settleTimer = null
     }
     const finish = (value: T | null) => {
       if (settled) return
@@ -52,7 +61,16 @@ export function resolveFirstAvailable<T>(
     }
     const maybeFinish = () => {
       if (settled) return
-      if (alternatesStarted && alternatesFinished && primaryFinished) finish(degraded)
+      if (alternatesStarted && alternatesFinished && primaryFinished) {
+        finish(degraded)
+        return
+      }
+      if (alternatesStarted && alternatesFinished && !primaryFinished) {
+        const waitMs = options.settleAfterAlternatesFailMs ?? 0
+        if (waitMs > 0 && !settleTimer) {
+          settleTimer = setTimeout(() => finish(degraded), waitMs)
+        }
+      }
     }
     const accept = (value: T | null | undefined): boolean => {
       if (value == null) return false

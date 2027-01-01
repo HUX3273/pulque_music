@@ -377,7 +377,7 @@ export function installMobileShim(): void {
     },
     downloads: {
       list: () => callDownloads('list'),
-      add: (track: any, quality: any) => callDownloads('add', track, quality),
+      add: (track: any, quality: any, options?: any) => callDownloads('add', track, quality, options),
       addMany: (tracks: any[], quality: any) => callDownloads('addMany', tracks, quality),
       pause: (id: string) => callDownloads('pause', id),
       pauseMany: (ids: string[]) => callDownloads('pauseMany', ids),
@@ -427,20 +427,41 @@ export function installMobileShim(): void {
       reveal: (filePath: string) => mobileLocal.reveal(filePath),
       deleteFiles: async (paths: string[]) => {
         const list = paths || []
-        if (list.length) {
-          try {
-            const access = await PulqueNative.hasAllFilesAccess()
-            if (!access?.granted) {
-              await PulqueNative.requestAllFilesAccess()
-              return { deleted: 0, failed: list, needPermission: true }
-            }
-          } catch {
-            // 旧版原生层没有权限接口时继续尝试直接删除
-          }
-        }
         let deleted = 0
         const failed: string[] = []
+        const remaining: string[] = []
+        // 先走无需“所有文件访问权限”的智能删除：应用自己下载到公共音乐目录的文件
+        // 可以直接通过 MediaStore/路径删除，不再一上来就要求用户去系统设置授权。
         for (const p of list) {
+          try {
+            const res: any = await (PulqueNative as any).deleteDownloadedFile?.({ path: p })
+            if (res && (res.deleted || res.exists === false)) {
+              deleted++
+              continue
+            }
+          } catch {
+            // 旧版原生层无此接口或删除失败，交给后续权限/直删流程
+          }
+          remaining.push(p)
+        }
+        if (!remaining.length) return { deleted, failed }
+        let hasAccess = true
+        try {
+          const access = await PulqueNative.hasAllFilesAccess()
+          hasAccess = Boolean(access?.granted)
+        } catch {
+          // 旧版原生层没有权限接口时继续尝试直接删除
+          hasAccess = true
+        }
+        if (!hasAccess) {
+          try {
+            await PulqueNative.requestAllFilesAccess()
+          } catch {
+            // ignore
+          }
+          return { deleted, failed: remaining, needPermission: true }
+        }
+        for (const p of remaining) {
           try {
             await PulqueNative.deleteFile({ path: p })
             deleted++
@@ -449,6 +470,14 @@ export function installMobileShim(): void {
           }
         }
         return { deleted, failed }
+      },
+      deleteDownloadedFile: async (options: { path?: string; uri?: string }) => {
+        try {
+          const res: any = await (PulqueNative as any).deleteDownloadedFile(options || {})
+          return { deleted: Boolean(res?.deleted), exists: Boolean(res?.exists) }
+        } catch {
+          return { deleted: false, exists: true }
+        }
       }
     },
     lyrics: {

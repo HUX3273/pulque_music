@@ -74,9 +74,15 @@ export interface MusicFreeStorage {
 
 export const SLOW_MUSICFREE_PLATFORM = '拾光·QQ音乐（夏·立夏）'
 
-/** QQ 音乐插件取链会按音质串行请求多次外部接口，慢且容易卡住；调用方应直接走其它音源匹配。 */
+/**
+ * QQ 音乐插件取链会按音质串行请求多次外部接口，慢且容易卡住；调用方应直接走其它音源匹配。
+ * 这里按平台关键字识别而不是只认某个精确字符串，避免插件改名/换版本后慢源判断失效。
+ */
 export function isSlowMusicFreePlatform(platform?: string): boolean {
-  return platform === SLOW_MUSICFREE_PLATFORM
+  const text = String(platform || '').trim().toLowerCase()
+  if (!text) return false
+  if (text === SLOW_MUSICFREE_PLATFORM.toLowerCase()) return true
+  return /(?:^|[^a-z0-9])qq\s*音乐|qqmusic|拾光[·.\-]?qq|落月[·.\-]?qq|tencent\s*music/.test(text) || text === 'qq' || text.startsWith('qq音乐')
 }
 
 export interface MusicFreePluginInfo {
@@ -964,6 +970,102 @@ export class MusicFreeService {
     if (lastReason) {
       // reason retained for callers through null; detailed error is surfaced by validation logs if needed
     }
+    return null
+  }
+
+  /** 复用当前播放刚解析/缓存过的 MusicFree 直链（任意音质），避免播放成功但下载强制刷新失败。 */
+  peekCachedMedia(track: Track, preferredBr?: number): MusicFreeMediaResult | null {
+    if (!track.mfPlatform) return null
+    const id = String(track.mfId || track.id || '')
+    if (!id) return null
+    const prefix = `${track.mfPlatform}:${id}:`
+    const now = Date.now()
+    let best: MusicFreeMediaResult | null = null
+    for (const [key, entry] of this.mediaCache) {
+      if (!key.startsWith(prefix)) continue
+      if (!entry.value || entry.expiresAt <= now + 20_000) continue
+      const value = entry.value
+      if (!best) {
+        best = value
+        continue
+      }
+      if (preferredBr && value.br === preferredBr && best.br !== preferredBr) best = value
+      else if ((!preferredBr || value.br !== preferredBr) && value.br > best.br) best = value
+    }
+    return best
+  }
+
+  /**
+   * QQ 音乐直链快速通道：直接请求 vkeys 单次接口并按 1 次超时预算尝试（不回退整套 5 档音质），
+   * 避免原插件串行等待 5 个 8 秒超时。用于 QQ 导入歌单和其它源都匹配不到时的救援。
+   */
+  async resolveQqFast(
+    track: Track,
+    br = 320,
+    shouldAbort?: () => boolean
+  ): Promise<MusicFreeMediaResult | null> {
+    if (shouldAbort?.()) return null
+    const mid = String(track.mfId || track.url_id || '').trim()
+    if (!mid) return null
+    const key = `${SLOW_MUSICFREE_PLATFORM}:${mid}:fast:${br}`
+    const cached = this.mediaCache.get(key)
+    if (cached && cached.expiresAt > Date.now() && cached.value) return cached.value
+    const ua =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
+    const headers: Record<string, string> = { Referer: 'https://y.qq.com/', 'User-Agent': ua }
+    const codes = br >= 740 ? ['10', '8', '6'] : br >= 192 ? ['8', '6'] : ['6']
+    const deadline = Date.now() + 6500
+    const trialPattern = /\/RS\d{2}[0-9A-Za-z]+\.(?:mp3|flac|m4a|aac)/i
+    for (const code of codes) {
+      if (shouldAbort?.()) return null
+      const remaining = deadline - Date.now()
+      if (remaining < 900) break
+      try {
+        const res = await withTimeout(
+          this.adapter.request({
+            url: `https://api.vkeys.cn/music/tencent/song/link?mid=${encodeURIComponent(mid)}&quality=${code}`,
+            method: 'GET',
+            headers: { ...headers, Accept: 'application/json' },
+            timeout: Math.min(3500, remaining)
+          }),
+          Math.min(3900, remaining),
+          null
+        )
+        if (!res || res.status < 200 || res.status >= 300) continue
+        let body: any = null
+        try {
+          body = JSON.parse(res.text || '')
+        } catch {
+          continue
+        }
+        const rawUrl = String(body?.data?.url || body?.url || '').trim()
+        if (Number(body?.code) !== 0 || !rawUrl || trialPattern.test(rawUrl)) continue
+        const url = rawUrl.replace(/^http:\/\//i, 'https://')
+        const validation = await validateAudioUrl(
+          this.adapter,
+          url,
+          { duration: track.duration },
+          headers,
+          Math.max(1200, Math.min(3000, deadline - Date.now()))
+        )
+        if (!validation.ok) continue
+        const actualBr = code === '10' || code === '13' || code === '14' ? 740 : code === '8' ? 320 : 128
+        const media: MusicFreeMediaResult = {
+          url,
+          br: actualBr,
+          quality: actualBr >= 740 ? '无损' : actualBr >= 320 ? '极高' : '标准',
+          type: code === '10' ? 'flac' : url.toLowerCase().includes('.m4a') ? 'm4a' : 'mp3',
+          size: validation.totalBytes,
+          headers,
+          validation
+        }
+        this.mediaCache.set(key, { expiresAt: Date.now() + 5 * 60_000, value: media })
+        return media
+      } catch {
+        // 尝试下一档音质
+      }
+    }
+    this.mediaCache.set(key, { expiresAt: Date.now() + 15_000, value: null })
     return null
   }
 

@@ -39,6 +39,7 @@ import { toSimplified } from '@shared/tradSimp'
 import { coverQualityScore, describeCoverResolution, isSameSongForCover, pickCoverFromCandidates, upgradeMusicSourceCover, upgradeNeteaseCover } from '@shared/cover'
 import { parseExternalPlaylistInput, resolveExternalPlaylistFromResponse } from '@shared/externalPlaylist'
 import { resolveFirstAvailable } from '@shared/sourceFallback'
+import { artistsCompatible, getTitleInfo, titlesCompatible, titlesFuzzyCompatible } from '@shared/localCleanup'
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -139,6 +140,47 @@ function normalizeText(input: string): string {
 function trackKey(track: Pick<Track, 'name' | 'artist'>): string {
   const artists = (track.artist || []).map(normalizeText).filter(Boolean).sort().join('/')
   return `${normalizeText(track.name)}|${artists}`
+}
+
+/** 搜索用歌名：去掉括号里的无损/完整版等噪声和尾部宣传后缀，保留自然空格便于搜索引擎命中 */
+function searchableTitle(name: string): string {
+  let text = String(name || '')
+    .normalize('NFKC')
+    .trim()
+  text = text.replace(
+    /[（(\[【]\s*(?:无损|完整|高音质|高品|高品质|高清|超清|官方|正式|原版|原唱|纯享|精选|珍藏|经典|热门|热歌|免费|歌词|动态歌词|加长)[^()（）[\]【】]*[)）\]】]/gi,
+    ' '
+  )
+  text = text.replace(
+    /[\s\-_—–~]*(?:无损音质版?|无损版?|无损音乐|高音质版?|高品音质版?|高品质版?|完整版?|正式版?|官方版?|原唱版?|原版|纯享版?|精选版?|珍藏版?|高清版?|超清版?|歌词版?|动态歌词版?)\s*$/gi,
+    ''
+  )
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** 生成跨源搜索词：先搜清理后的「歌名 歌手」，失败再回退歌名/原始标题，避免标题多几个字就搜不到 */
+function buildSearchQueries(track: Pick<Track, 'name' | 'artist'>, relaxed = false): string[] {
+  const raw = String(track.name || '').trim()
+  if (!raw) return []
+  const artist = String(track.artist?.[0] || '').trim()
+  const clean = searchableTitle(raw)
+  const out: string[] = []
+  const push = (value: string) => {
+    const text = value.replace(/\s+/g, ' ').trim()
+    if (text && !out.includes(text)) out.push(text)
+  }
+  push(`${clean} ${artist}`)
+  push(clean)
+  if (relaxed) {
+    push(`${raw} ${artist}`)
+    push(raw)
+    const info = getTitleInfo(raw)
+    if (info.base && info.base !== normalizeText(clean)) {
+      push(info.base)
+      if (artist) push(`${info.base} ${artist}`)
+    }
+  }
+  return out.slice(0, relaxed ? 4 : 2)
 }
 
 function sourceName(source: MusicSource): string {
@@ -302,6 +344,17 @@ class MobileCache {
     if (hit && hit.expiresAt > Date.now()) return hit.value as T
     // 过期条目保留在 mem 中，供断网时通过 getStale 兜底展示
     return undefined
+  }
+
+  /** 按前缀查找仍在有效期内的缓存值（用于跨音质复用刚播放过的直链） */
+  findFreshByPrefix<T>(prefix: string, minValidityMs = 30_000): T[] {
+    const out: T[] = []
+    const now = Date.now()
+    for (const [key, entry] of this.mem) {
+      if (!key.startsWith(prefix)) continue
+      if (entry && entry.expiresAt > now + minValidityMs && entry.value !== undefined) out.push(entry.value as T)
+    }
+    return out
   }
 
   /** 获取过期缓存，用于断网/接口失败时兜底展示上次成功数据。 */
@@ -541,32 +594,55 @@ export class MobileMusicApi {
     return true
   }
 
+  /**
+   * 空结果不应进入持久化缓存：歌词/封面/搜索接口遇到瞬时网络失败时往往返回 null、[] 或空歌词，
+   * 若把这些“失败态”按 12～24 小时缓存，用户网络恢复后仍会长期看不到封面或歌词。
+   */
+  private isEmptyCacheValue(value: unknown): boolean {
+    if (value === null || value === undefined) return true
+    if (typeof value === 'string') return value.trim() === ''
+    if (Array.isArray(value)) return value.length === 0
+    if (typeof value === 'object') {
+      const obj = value as Record<string, any>
+      if (Array.isArray(obj.items) && obj.items.length === 0) return true
+      if ('lyric' in obj && !String(obj.lyric || '').trim() && !String(obj.tlyric || '').trim()) return true
+      if ('url' in obj && !String(obj.url || '').trim()) return true
+    }
+    return false
+  }
+
   private async cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
     // 必须等原生缓存恢复完成再判断命中，否则冷启动会误判未命中并重复联网。
     await this.cache.hydrate()
     const hit = this.cache.get<T>(key)
-    if (hit !== undefined) return hit
+    if (hit !== undefined) {
+      if (!this.isEmptyCacheValue(hit)) return hit
+      // 兼容清理旧版本已经写入磁盘的空/失败态缓存
+      try {
+        this.cache.delete(key)
+      } catch {
+        // ignore
+      }
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       const offlineStale = this.cache.getStale<T>(key)
-      if (offlineStale !== undefined) return offlineStale
+      if (offlineStale !== undefined && !this.isEmptyCacheValue(offlineStale)) return offlineStale
     }
     const running = this.inflight.get(key) as Promise<T> | undefined
     if (running) return running
     const promise = loader()
       .then((value) => {
-        const empty =
-          value && typeof value === 'object' && Array.isArray((value as any).items) && (value as any).items.length === 0
-        if (!empty) {
+        if (!this.isEmptyCacheValue(value)) {
           this.cache.set(key, value, ttlMs)
           return value
         }
         // 断网或接口失败时，部分接口会返回空结果而不是抛错：回退到本地持久化的上次成功数据
         const stale = this.cache.getStale<T>(key)
-        return stale !== undefined ? stale : value
+        return stale !== undefined && !this.isEmptyCacheValue(stale) ? stale : value
       })
       .catch((err) => {
         const stale = this.cache.getStale<T>(key)
-        if (stale !== undefined) return stale
+        if (stale !== undefined && !this.isEmptyCacheValue(stale)) return stale
         throw err
       })
       .finally(() => this.inflight.delete(key))
@@ -1773,7 +1849,8 @@ export class MobileMusicApi {
         if (mf.lyric) return mf
         try {
           const res = await this.searchNetease(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
-          const match = res.items.find((t) => normalizeText(t.name) === normalizeText(track.name))
+          // 多歌词源回退必须同时校验歌名、歌手与时长，避免同名不同歌手的歌词被错误嵌入/展示
+          const match = this.pickBestCandidate(res.items, track, 'netease')
           if (match) {
             const data = await this.neGet(`/api/song/lyric?id=${encodeURIComponent(match.id)}&lv=1&kv=1&tv=-1`)
             const lyric = data?.lrc?.lyric || ''
@@ -1799,7 +1876,7 @@ export class MobileMusicApi {
         }
         try {
           const res = await this.searchNetease(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
-          const match = res.items.find((t) => normalizeText(t.name) === normalizeText(track.name))
+          const match = this.pickBestCandidate(res.items, track, 'netease')
           if (match) {
             const data = await this.neGet(`/api/song/lyric?id=${encodeURIComponent(match.id)}&lv=1&kv=1&tv=-1`)
             const lyric = data?.lrc?.lyric || ''
@@ -1847,11 +1924,23 @@ export class MobileMusicApi {
         }
         return null
       }
+      if (track.source === 'musicfree') {
+        try {
+          const res = await this.searchNetease(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
+          const match = this.pickBestCandidate(res.items, track, 'netease')
+          if (match?.pic) return neImage(match.pic, size) || match.pic
+        } catch {
+          // ignore
+        }
+        return null
+      }
       if (track.source === 'flac') {
         if (track.pic) return toHttps(track.pic)
         try {
           const res = await this.searchFlac(`${track.name} ${track.artist?.[0] || ''}`.trim(), 1, 4)
-          const match = res.items.find((t) => t.id === track.id) || res.items[0]
+          // 先认精确 id，再按歌名/歌手/时长匹配；不能直接拿第一条结果，避免嵌入别的歌的封面
+          const exact = res.items.find((t) => String(t.id) === String(track.id))
+          const match = exact || this.pickBestCandidate(res.items, track, 'flac')
           return match?.pic || null
         } catch {
           return null
@@ -1909,7 +1998,7 @@ export class MobileMusicApi {
       result.sort((a, b) => b.score - a.score)
       return result
     }
-    const key = `covercands:v2:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${size}`
+    const key = `covercands:v3:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${normalizeText(track.album || '')}:${Math.round((track.duration || 0) / 5000)}:${size}`
     const others = await this.cached(key, 12 * 60 * 60_000, async () => {
       const list: CoverCandidate[] = []
       const add = (u: string, source: string, sourceLabel: string, score: number) => {
@@ -1983,7 +2072,7 @@ export class MobileMusicApi {
   async bestCover(track: Track, size = 1000): Promise<string | null> {
     if (track.pic && !track.pic.startsWith('http') && track.source === 'local') return track.pic
     if (track.source === 'local' && !track.name) return track.pic || null
-    const key = `bestcover:v2:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${size}`
+    const key = `bestcover:v3:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${normalizeText(track.album || '')}:${Math.round((track.duration || 0) / 5000)}:${size}`
     return this.cached(key, 24 * 60 * 60_000, async () => {
       const candidates: { url: string; score: number }[] = []
       const push = (url: string | null | undefined, base: number) => {
@@ -2190,50 +2279,202 @@ export class MobileMusicApi {
     return null
   }
 
+  private scoreCandidate(candidate: Track, track: Track, target: 'netease' | 'joox' | 'flac' | 'musicfree'): number {
+    if (!candidate || !candidate.name) return -1
+    const exactName = titlesCompatible(track.name, candidate.name, track.artist, candidate.artist)
+    const fuzzyName = exactName ? false : titlesFuzzyCompatible(track.name, candidate.name, track.artist, candidate.artist)
+    if (!exactName && !fuzzyName) return -1
+    if ((track.artist || []).length && (candidate.artist || []).length && !artistsCompatible(track.artist, candidate.artist)) {
+      return -1
+    }
+    const durDiff = track.duration && candidate.duration ? Math.abs(track.duration - candidate.duration) : 0
+    if (track.duration && candidate.duration) {
+      if (durDiff > 15000) return -1
+      if (fuzzyName && durDiff > 12000) return -1
+    }
+    let sc = exactName ? 6 : 3
+    if (track.duration && candidate.duration) {
+      if (durDiff <= 1500) sc += 4
+      else if (durDiff <= 5000) sc += 2
+    }
+    if (target === 'flac' && candidate.lossless) sc += 2
+    return sc
+  }
+
+  private pickBestCandidate(
+    items: Track[] | undefined,
+    track: Track,
+    target: 'netease' | 'joox' | 'flac' | 'musicfree'
+  ): Track | null {
+    let best: Track | null = null
+    let bestScore = -1
+    for (const candidate of items || []) {
+      const sc = this.scoreCandidate(candidate, track, target)
+      if (sc > bestScore) {
+        bestScore = sc
+        best = candidate
+      }
+    }
+    return bestScore >= 0 ? best : null
+  }
+
+  private playCacheKey(track: Pick<Track, 'source' | 'id'>, br: number): string {
+    return `play:${track.source}:${track.id}:${br}`
+  }
+
+  /** 查找该曲目最近解析过的可用直链：优先复用正在播放时拿到的地址，避免下载强制刷新再次失败 */
+  private getCachedPlayUrlForTrack(track: Track, preferredBr: number, allowAnyQuality = false): PlayUrlResult | null {
+    const now = Date.now()
+    const valid = (hit: PlayUrlResult | undefined) => Boolean(hit?.url && hit.expiresAt > now + 45_000)
+    if (preferredBr > 0) {
+      const exactKey = this.cache.get<PlayUrlResult>(this.playCacheKey(track, preferredBr))
+      if (valid(exactKey)) return exactKey!
+    }
+    const pickBest = (list: PlayUrlResult[]): PlayUrlResult | null => {
+      const usable = list.filter((hit) => valid(hit))
+      if (!usable.length) return null
+      if (preferredBr <= 0) return usable.sort((a, b) => (b.br || 0) - (a.br || 0))[0]
+      return usable.sort((a, b) => {
+        const da = Math.abs((a.br || 0) - preferredBr)
+        const db = Math.abs((b.br || 0) - preferredBr)
+        if (da !== db) return da - db
+        return (b.br || 0) - (a.br || 0)
+      })[0]
+    }
+    if (allowAnyQuality) {
+      const generic = pickBest(
+        this.cache.findFreshByPrefix<PlayUrlResult>(`play:${track.source}:${track.id}:`, 45_000)
+      )
+      if (generic) return generic
+    }
+    if (track.source === 'musicfree') {
+      const media = this.musicFree.peekCachedMedia(track, preferredBr)
+      if (media) {
+        return {
+          url: media.url,
+          streamUrl: media.url,
+          br: media.br,
+          size: media.size,
+          type: media.type,
+          source: 'musicfree',
+          quality: media.quality,
+          headers: media.headers,
+          resolvedTrack: track,
+          expiresAt: now + 4 * 60_000
+        }
+      }
+    }
+    if (track.source === 'netease' || track.source === 'flac' || track.source === 'joox') {
+      const ids = new Set([track.url_id, track.id].map((v) => String(v || '').trim()).filter(Boolean))
+      const hits: PlayUrlResult[] = []
+      for (const id of ids) {
+        hits.push(...this.cache.findFreshByPrefix<PlayUrlResult>(`url:${track.source}:${id}:`, 45_000))
+      }
+      const picked = pickBest(hits)
+      if (picked) return picked
+    }
+    return null
+  }
+
+  private async resolveMusicFreeMatch(
+    match: Track,
+    original: Track,
+    br: number,
+    forceRefresh: boolean,
+    shouldAbort?: () => boolean
+  ): Promise<PlayUrlResult | null> {
+    if (!this.enabledSources.musicfree || shouldAbort?.()) return null
+    if (isSlowMusicFreePlatform(match.mfPlatform)) return null
+    const probeTrack: Track = {
+      ...match,
+      duration: match.duration || original.duration,
+      pic: original.manualCoverUrl || original.pic || match.pic,
+      manualCoverUrl: original.manualCoverUrl,
+      album: original.album || match.album
+    }
+    const media = await this.musicFree
+      .resolveMedia(probeTrack, br, forceRefresh, shouldAbort)
+      .catch(() => null)
+    if (!media || shouldAbort?.()) return null
+    return {
+      url: media.url,
+      streamUrl: media.url,
+      br: media.br,
+      size: media.size,
+      type: media.type,
+      source: 'musicfree',
+      quality: media.quality,
+      headers: media.headers,
+      resolvedTrack: probeTrack,
+      expiresAt: Date.now() + 5 * 60_000
+    }
+  }
+
+  private async resolveQqFastUrl(
+    track: Track,
+    br: number,
+    forceRefresh: boolean,
+    shouldAbort?: () => boolean
+  ): Promise<PlayUrlResult | null> {
+    if (!this.enabledSources.musicfree || shouldAbort?.()) return null
+    const mid = String(track.mfId || track.url_id || '').trim()
+    if (!mid) return null
+    const key = `url:qqfast:${mid}:${br}`
+    if (!forceRefresh) {
+      const hit = this.cache.get<PlayUrlResult>(key)
+      if (hit && hit.expiresAt > Date.now() + 45_000) return hit
+    }
+    const media = await this.musicFree.resolveQqFast(track, br, shouldAbort).catch(() => null)
+    if (!media || shouldAbort?.()) return null
+    const result: PlayUrlResult = {
+      url: media.url,
+      streamUrl: media.url,
+      br: media.br,
+      size: media.size,
+      type: media.type,
+      source: 'musicfree',
+      quality: media.quality,
+      headers: media.headers,
+      resolvedTrack: track,
+      expiresAt: Date.now() + 5 * 60_000
+    }
+    this.cache.set(key, result, 5 * 60_000)
+    return result
+  }
+
   private async fallbackSearch(
     track: Track,
     target: 'netease' | 'joox' | 'flac' | 'musicfree',
     br: number,
     forceRefresh: boolean,
-    shouldAbort?: () => boolean
+    shouldAbort?: () => boolean,
+    relaxed = false
   ): Promise<PlayUrlResult | null> {
     if (shouldAbort?.()) return null
-    const query = `${track.name} ${track.artist?.[0] || ''}`.trim()
-    if (!query) return null
+    const queries = buildSearchQueries(track, relaxed)
+    if (!queries.length) return null
     try {
       const empty: SearchResult = { items: [], hasMore: false, source: target }
-      const searchPromise =
-        target === 'netease'
-          ? this.searchNetease(query, 1, 8, true)
-          : target === 'joox'
-            ? this.searchJoox(query, 1, 8, true)
-            : target === 'musicfree'
-              ? this.musicFree
-                  .search(query, 12)
-                  .then((items) => ({ items, hasMore: false, source: 'musicfree' as const }))
-              : this.searchFlac(query, 1, 8, true)
-      const res = await withTimeout(searchPromise, target === 'musicfree' ? 5500 : 4200, empty)
-      if (shouldAbort?.()) return null
-      const nameKey = normalizeText(track.name)
-      const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
-      const score = (c: Track) => {
-        const cn = normalizeText(c.name)
-        const ca = (c.artist || []).map(normalizeText)
-        const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
-        const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
-        if (!nameOk || !artistOk) return -1
-        let sc = cn === nameKey ? 5 : 2
-        const durDiff = track.duration && c.duration ? Math.abs(track.duration - c.duration) : 0
-        if (track.duration && c.duration) {
-          if (durDiff > 15000) return -1
-          if (durDiff <= 1500) sc += 4
-          else if (durDiff <= 5000) sc += 2
-        }
-        if (target === 'flac' && c.lossless) sc += 2
-        return sc
+      const queryTimeout = target === 'musicfree' ? 5000 : 4000
+      let match: Track | null = null
+      for (const query of queries) {
+        if (shouldAbort?.()) return null
+        const searchPromise =
+          target === 'netease'
+            ? this.searchNetease(query, 1, 8, true)
+            : target === 'joox'
+              ? this.searchJoox(query, 1, 8, true)
+              : target === 'musicfree'
+                ? this.musicFree
+                    .search(query, 12)
+                    .then((items) => ({ items, hasMore: false, source: 'musicfree' as const }))
+                : this.searchFlac(query, 1, 8, true)
+        const res = await withTimeout(searchPromise, queryTimeout, empty)
+        if (shouldAbort?.()) return null
+        match = this.pickBestCandidate(res.items, track, target)
+        if (match) break
       }
-      const match = [...res.items].sort((a, b) => score(b) - score(a))[0]
-      if (!match || score(match) < 0) return null
+      if (!match) return null
       if (shouldAbort?.()) return null
       const resolvePromise =
         target === 'netease'
@@ -2241,20 +2482,20 @@ export class MobileMusicApi {
           : target === 'joox'
             ? this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
             : target === 'musicfree'
-              ? this.resolveMusicFreeUrl(
-                  { ...match, duration: match.duration || track.duration },
-                  br,
-                  forceRefresh,
-                  shouldAbort
-                )
+              ? this.resolveMusicFreeMatch(match, track, br, forceRefresh, shouldAbort)
               : this.resolveFlacUrl(match, br, forceRefresh)
-      const resolved = await withTimeout(resolvePromise, target === 'musicfree' ? 9000 : 9500, null)
+      const resolved = await withTimeout(resolvePromise, target === 'musicfree' ? 8500 : 9000, null)
       if (!resolved || shouldAbort?.()) return null
       return {
         ...resolved,
         fallback: true,
         fallbackFrom: sourceName(track.source),
-        resolvedTrack: { ...match, pic: track.pic || match.pic, album: track.album || match.album }
+        resolvedTrack: {
+          ...match,
+          pic: track.manualCoverUrl || track.pic || match.pic,
+          manualCoverUrl: track.manualCoverUrl,
+          album: track.album || match.album
+        }
       }
     } catch {
       return null
@@ -2265,7 +2506,8 @@ export class MobileMusicApi {
     track: Track,
     br: number,
     forceRefresh = false,
-    shouldAbort?: () => boolean
+    shouldAbort?: () => boolean,
+    relaxed = false
   ): Promise<PlayUrlResult | null> {
     if (!this.enabledSources.musicfree) return null
     if (shouldAbort?.()) return null
@@ -2276,22 +2518,26 @@ export class MobileMusicApi {
       : await this.musicFree.resolveMedia(track, br, forceRefresh, shouldAbort).catch(() => null)
     let resolvedTrack: Track | undefined
     if (!media && !shouldAbort?.()) {
-      const query = `${track.name} ${track.artist?.[0] || ''}`.trim()
-      const matches = await this.musicFree.search(query, 10).catch(() => [] as Track[])
-      if (shouldAbort?.()) return null
-      const nameKey = normalizeText(track.name)
-      const artistKeys = (track.artist || []).map(normalizeText).filter(Boolean)
-      const candidates = matches.filter((m) => {
-        if (isSlowMusicFreePlatform(m.mfPlatform)) return false
-        const cn = normalizeText(m.name)
-        const nameOk = cn === nameKey || cn.includes(nameKey) || nameKey.includes(cn)
-        if (!nameOk) return false
-        const ca = (m.artist || []).map(normalizeText)
-        const artistOk = !artistKeys.length || artistKeys.some((a) => ca.some((b) => b.includes(a) || a.includes(b)))
-        if (!artistOk) return false
-        const durDiff = track.duration && m.duration ? Math.abs(track.duration - m.duration) : 0
-        return !(track.duration && m.duration && durDiff > 15000)
-      })
+      const queries = buildSearchQueries(track, relaxed)
+      const candidates: Track[] = []
+      const seen = new Set<string>()
+      for (const query of queries) {
+        if (shouldAbort?.() || candidates.length >= 3) break
+        const matches = await withTimeout(this.musicFree.search(query, 12).catch(() => [] as Track[]), 5000, [] as Track[])
+        if (shouldAbort?.()) return null
+        const scored = matches
+          .filter((m) => !isSlowMusicFreePlatform(m.mfPlatform))
+          .map((m) => ({ m, score: this.scoreCandidate(m, track, 'musicfree') }))
+          .filter((x) => x.score >= 0)
+          .sort((a, b) => b.score - a.score)
+        for (const { m } of scored) {
+          const key = `${m.mfPlatform}:${m.mfId || m.id}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          candidates.push(m)
+          if (candidates.length >= 3) break
+        }
+      }
       if (candidates.length) {
         // 只尝试前 3 个最匹配候选，并行竞速，谁先拿到有效直链就用谁，避免逐个等待慢平台。
         const probesAbort = { aborted: false }
@@ -2300,7 +2546,8 @@ export class MobileMusicApi {
           const probeTrack: Track = {
             ...candidate,
             duration: candidate.duration || track.duration,
-            pic: track.pic || candidate.pic,
+            pic: track.manualCoverUrl || track.pic || candidate.pic,
+            manualCoverUrl: track.manualCoverUrl,
             album: track.album || candidate.album
           }
           return () =>
@@ -2312,6 +2559,7 @@ export class MobileMusicApi {
         const picked = await resolveFirstAvailable(probes[0], probes.slice(1), {
           graceMs: 0,
           timeoutMs: 8000,
+          settleAfterAlternatesFailMs: 900,
           signal: probesAbort,
           isValid: (value) => Boolean(value?.media?.url)
         })
@@ -2337,7 +2585,12 @@ export class MobileMusicApi {
     }
   }
 
-  async playUrl(track: Track, br = 320, forceRefresh = false): Promise<PlayUrlResult> {
+  async playUrl(
+    track: Track,
+    br = 320,
+    forceRefresh = false,
+    options: { timeoutMs?: number; relaxed?: boolean; allowAnyQuality?: boolean } = {}
+  ): Promise<PlayUrlResult> {
     if (track.source === 'local') {
       if (!track.filePath) throw new Error('本地文件路径缺失')
       const url = Capacitor.convertFileSrc(track.filePath)
@@ -2352,13 +2605,19 @@ export class MobileMusicApi {
         expiresAt: Date.now() + 24 * 60 * 60_000
       }
     }
+    if (!forceRefresh) {
+      await this.cache.hydrate()
+      const cached = this.getCachedPlayUrlForTrack(track, br, Boolean(options.allowAnyQuality))
+      if (cached) return cached
+    }
+    const relaxed = Boolean(options.relaxed)
     const abort = { aborted: false }
     const shouldAbort = () => abort.aborted
     const primary = (): Promise<PlayUrlResult | null> => {
       if (track.source === 'musicfree') {
         // 导入自 QQ 音乐歌单/QQ 插件歌曲不再先等慢插件，立即并行匹配其它可用音源。
         if (isSlowMusicFreePlatform(track.mfPlatform)) return Promise.resolve(null)
-        return this.resolveMusicFreeUrl(track, br, forceRefresh, shouldAbort)
+        return this.resolveMusicFreeUrl(track, br, forceRefresh, shouldAbort, relaxed)
       }
       if (track.source === 'netease') return this.resolveNeteaseUrl(track, br, forceRefresh)
       if (track.source === 'joox') return this.resolveJooxUrl(track, br, forceRefresh)
@@ -2374,22 +2633,74 @@ export class MobileMusicApi {
     }
     const slowQqMusicFree = track.source === 'musicfree' && isSlowMusicFreePlatform(track.mfPlatform)
     // QQ 音乐插件本身不再尝试，但允许通过 MusicFree 其它平台（酷我/酷狗/网易/咪咕）搜索同曲并回退，
-    // 否则网易云/无损搜不到原版时会错误地判定整首歌无可用音源。
+    // 同时并行直连 vkeys 的 QQ 快速取链通道（单档超时），避免原来 5 档串行 40s 拖死队列。
     const targetOrder = slowQqMusicFree
       ? (['flac', 'musicfree', 'netease', 'joox'] as Array<'netease' | 'joox' | 'flac' | 'musicfree'>)
       : orderBySource[track.source] || []
-    const alternates = targetOrder
-      .filter((target) => (target !== track.source || slowQqMusicFree) && this.isSourceEnabled(target))
-      .map((target) => () => this.fallbackSearch(track, target, br, forceRefresh, shouldAbort))
+    const alternates: Array<() => Promise<PlayUrlResult | null>> = []
+    if (slowQqMusicFree) {
+      alternates.push(() => this.resolveQqFastUrl(track, br, forceRefresh, shouldAbort))
+    }
+    for (const target of targetOrder) {
+      if (target === track.source && !slowQqMusicFree) continue
+      if (!this.isSourceEnabled(target)) continue
+      alternates.push(() => this.fallbackSearch(track, target, br, forceRefresh, shouldAbort, relaxed))
+    }
     const result = await resolveFirstAvailable(primary, alternates, {
       isValid: (value) => Boolean(value?.url) && !value?.trial,
       // MusicFree 插件链较慢，主源超过 1.8s 没结果就并行让其它源接手；一旦主源明确不可用则立即切换。
       graceMs: track.source === 'musicfree' ? 1800 : 2200,
-      timeoutMs: 24_000,
+      timeoutMs: options.timeoutMs ?? 24_000,
+      settleAfterAlternatesFailMs: 900,
       signal: abort
     })
     if (!result) throw new Error('暂时没有找到可用的播放地址，请稍后重试或切换音质')
+    this.cache.set(this.playCacheKey(track, br), result, 8 * 60_000)
     return result
+  }
+
+  /**
+   * 下载专用解析：先复用刚播放/缓存过的有效直链，不强制刷新；失败后再放宽搜索词与歌名模糊匹配重试，
+   * 最后降一档音质兜底，避免「能播放却被报暂时没有找到可用的播放地址」。
+   */
+  async resolveDownloadUrl(
+    track: Track,
+    br = 320,
+    forceRefresh = false,
+    shouldAbort?: () => boolean
+  ): Promise<PlayUrlResult> {
+    if (track.source === 'local') return this.playUrl(track, br, forceRefresh, { timeoutMs: 10_000 })
+    if (!forceRefresh) {
+      await this.cache.hydrate()
+      const cached = this.getCachedPlayUrlForTrack(track, br, true)
+      if (cached) {
+        return {
+          ...cached,
+          fallback: cached.fallback || Number(cached.br || 0) !== br,
+          fallbackFrom: cached.fallbackFrom || (Number(cached.br || 0) !== br ? qualityLabel(br) : undefined)
+        }
+      }
+    }
+    let lastErr: any
+    try {
+      return await this.playUrl(track, br, forceRefresh, { timeoutMs: 22_000, relaxed: false })
+    } catch (err) {
+      lastErr = err
+    }
+    if (shouldAbort?.()) throw lastErr
+    try {
+      return await this.playUrl(track, br, true, { timeoutMs: 26_000, relaxed: true })
+    } catch (err) {
+      lastErr = err
+    }
+    if (br >= 740 && !shouldAbort?.()) {
+      try {
+        return await this.playUrl(track, 320, false, { timeoutMs: 20_000, relaxed: true })
+      } catch (err) {
+        lastErr = err
+      }
+    }
+    throw lastErr
   }
 
   async prefetch(track: Track, br: number): Promise<void> {

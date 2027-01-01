@@ -704,8 +704,10 @@ function registerIpc(): void {
   )
 
   ipcMain.handle('downloads:list', () => downloads.getTasks())
-  ipcMain.handle('downloads:add', (_event, track: Track, quality: DownloadQuality) =>
-    downloads.add(track, quality)
+  ipcMain.handle(
+    'downloads:add',
+    (_event, track: Track, quality: DownloadQuality, options?: { replaceLocalPath?: string; replaceLocalTrackId?: string }) =>
+      downloads.add(track, quality, options)
   )
   ipcMain.handle('downloads:addMany', (_event, tracks: Track[], quality: DownloadQuality) =>
     downloads.addMany(tracks, quality)

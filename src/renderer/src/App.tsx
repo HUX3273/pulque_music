@@ -504,7 +504,14 @@ export default function App() {
   useEffect(() => {
     let localRefreshTimer: ReturnType<typeof setTimeout> | null = null
     const completedHandled = new Set<string>()
-    const refreshLocalLibrary = (paths: string[] = []) => {
+    const pendingLocalReplacements = new Map<string, string>() // oldPath -> newPath
+    const refreshLocalLibrary = (
+      paths: string[] = [],
+      replacement?: { oldPath: string; newPath: string }
+    ) => {
+      if (replacement?.oldPath && replacement.newPath) {
+        pendingLocalReplacements.set(replacement.oldPath, replacement.newPath)
+      }
       if (localRefreshTimer) clearTimeout(localRefreshTimer)
       localRefreshTimer = setTimeout(async () => {
         localRefreshTimer = null
@@ -522,12 +529,40 @@ export default function App() {
                   [useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]
                 )
               )
+          const oldTracksByPath = new Map<string, any>()
+          for (const oldPath of pendingLocalReplacements.keys()) {
+            const old = lib.localTracks.find((t) => t.filePath === oldPath)
+            if (old) oldTracksByPath.set(oldPath, old)
+          }
           const res = await window.pulque.local.scan(folders, mobile ? [] : lib.localFiles)
           useLibraryStore.getState().setLocalTracks(res.tracks, Date.now())
+          if (pendingLocalReplacements.size) {
+            const latest = useLibraryStore.getState()
+            for (const [oldPath, newPath] of [...pendingLocalReplacements.entries()]) {
+              const newTrack =
+                latest.localTracks.find((t) => t.filePath === newPath) ||
+                latest.localTracks.find(
+                  (t) => t.filePath && newPath && t.filePath.endsWith('/' + newPath.split('/').pop())
+                )
+              if (newTrack) {
+                latest.rebindLocalTrackFile(oldPath, oldTracksByPath.get(oldPath) || null, newTrack)
+              }
+              pendingLocalReplacements.delete(oldPath)
+            }
+          }
         } catch {
           // 下载完成后刷新本地曲库失败不打断播放
         }
       }, 1200)
+    }
+    const handleCompletedTask = (task: any) => {
+      if (task.status !== 'completed' || completedHandled.has(task.id)) return
+      completedHandled.add(task.id)
+      if (task.replacedLocalPath && task.filePath) {
+        refreshLocalLibrary([task.filePath], { oldPath: task.replacedLocalPath, newPath: task.filePath })
+      } else {
+        refreshLocalLibrary(task.filePath ? [task.filePath] : [])
+      }
     }
     const replacedResolved = new Set<string>()
     const offChanged = window.pulque.downloads.onChanged((tasks) => {
@@ -539,18 +574,16 @@ export default function App() {
           replacedResolved.add(task.id)
           lib.replaceTrack(task.track, resolved)
         }
-        if (task.status === 'completed' && !completedHandled.has(task.id)) {
-          completedHandled.add(task.id)
-          refreshLocalLibrary(task.filePath ? [task.filePath] : [])
-        }
+        handleCompletedTask(task)
       }
     })
     const offCompleted = window.pulque.downloads.onCompleted((task) => {
-      toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
-      if (!completedHandled.has(task.id)) {
-        completedHandled.add(task.id)
-        refreshLocalLibrary(task.filePath ? [task.filePath] : [])
+      if (task.replacedLocalPath) {
+        toast.success('下载完成并已替换本地文件', `${task.track.name} - ${task.track.artist.join(' / ')}`)
+      } else {
+        toast.success('下载完成', `${task.track.name} - ${task.track.artist.join(' / ')}`)
       }
+      handleCompletedTask(task)
     })
     return () => {
       if (localRefreshTimer) clearTimeout(localRefreshTimer)

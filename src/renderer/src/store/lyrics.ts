@@ -342,7 +342,8 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         if (force && typeof api.lyricReload === 'function') {
           return await withTimeout(api.lyricReload(onlineTrack), 10000, { lyric: '', tlyric: '' })
         }
-        const fastSupported = onlineTrack.source === 'netease' || onlineTrack.source === 'musicfree'
+        // MusicFree 插件歌词本身已可能耗时数秒，不再先快取超时再重试一次，避免双倍等待
+        const fastSupported = onlineTrack.source === 'netease'
         if (fastSupported && typeof api.lyricFast === 'function') {
           const fast = await withTimeout(api.lyricFast(onlineTrack), 3500, { lyric: '', tlyric: '' })
           if (fast?.lyric) return fast

@@ -55,8 +55,13 @@ export function MobileDownloadsPage() {
   const openContextMenu = useAppStore((s) => s.openContextMenu)
   const tasks = useDownloadsStore((s) => s.tasks)
   const settings = useSettingsStore((s) => s.settings)
+  const updateSettings = useSettingsStore((s) => s.update)
   const playTrack = usePlayerStore((s) => s.playTrack)
-  const [showCompleted, setShowCompleted] = useState(true)
+  const showCompleted = settings.downloadsShowCompleted !== false
+  const setShowCompleted = (updater: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof updater === 'function' ? updater(showCompleted) : updater
+    updateSettings({ downloadsShowCompleted: next })
+  }
   const [starting, setStarting] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -310,7 +315,7 @@ export function MobileDownloadsPage() {
         <div className="qq-sub-empty">
           <QqDownloadCircle size={44} />
           <strong>{tasks.length ? '没有显示中的下载任务' : '还没有下载任务'}</strong>
-          <span>{tasks.length ? '点击右上角列表图标可重新显示已完成任务' : '在歌曲菜单中选择下载，即可离线畅听'}</span>
+          <span>{tasks.length ? '点击上方“显示已完成”可重新查看完成记录' : '在歌曲菜单中选择下载，即可离线畅听'}</span>
           {!tasks.length && <button type="button" className="qq-empty-pill" onClick={() => navigate({ name: 'search' })}>去搜索歌曲</button>}
         </div>
       ) : (

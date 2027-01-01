@@ -181,34 +181,59 @@ export class DownloadManager extends EventEmitter {
     }, 1500)
   }
 
-  add(track: Track, quality: DownloadQuality): DownloadTask {
+  add(
+    track: Track,
+    quality: DownloadQuality,
+    options?: { replaceLocalPath?: string; replaceLocalTrackId?: string }
+  ): DownloadTask {
     if (track.source === 'local') throw new Error('本地歌曲无需下载')
-    const existing = this.tasks.find(
-      (t) =>
-        t.track.id === track.id &&
-        t.quality === quality &&
-        (t.status === 'completed' ||
-          t.status === 'queued' ||
-          t.status === 'resolving' ||
-          t.status === 'downloading' ||
-          t.status === 'processing' ||
-          t.status === 'paused' ||
-          t.status === 'error')
-    )
-    if (existing) {
-      if (existing.status === 'completed' && existing.filePath && fs.existsSync(existing.filePath)) {
-        return existing
+    const replaceLocalPath = options?.replaceLocalPath ? String(options.replaceLocalPath).trim() : ''
+    if (replaceLocalPath) {
+      // 手动换源后替换本地文件：即使同音源之前已下载完成，也必须重新下载当前新音源
+      const active = this.tasks.find(
+        (t) =>
+          t.track.id === track.id &&
+          t.quality === quality &&
+          ['queued', 'resolving', 'downloading', 'processing', 'paused'].includes(t.status)
+      )
+      if (active) {
+        if (active.replaceLocalPath !== replaceLocalPath || active.replaceLocalTrackId !== options?.replaceLocalTrackId) {
+          active.replaceLocalPath = replaceLocalPath
+          active.replaceLocalTrackId = options?.replaceLocalTrackId
+          this.persist()
+          this.emitUpdate(active)
+          this.pump()
+        }
+        return active
       }
-      if (existing.status === 'paused' || existing.status === 'error') {
-        existing.status = 'queued'
-        existing.error = undefined
-        this.persist()
-        this.emitUpdate(existing)
-        this.pump()
-        return existing
+    } else {
+      const existing = this.tasks.find(
+        (t) =>
+          t.track.id === track.id &&
+          t.quality === quality &&
+          (t.status === 'completed' ||
+            t.status === 'queued' ||
+            t.status === 'resolving' ||
+            t.status === 'downloading' ||
+            t.status === 'processing' ||
+            t.status === 'paused' ||
+            t.status === 'error')
+      )
+      if (existing) {
+        if (existing.status === 'completed' && existing.filePath && fs.existsSync(existing.filePath)) {
+          return existing
+        }
+        if (existing.status === 'paused' || existing.status === 'error') {
+          existing.status = 'queued'
+          existing.error = undefined
+          this.persist()
+          this.emitUpdate(existing)
+          this.pump()
+          return existing
+        }
+        if (existing.status !== 'completed') return existing
+        this.tasks = this.tasks.filter((t) => t.id !== existing.id)
       }
-      if (existing.status !== 'completed') return existing
-      this.tasks = this.tasks.filter((t) => t.id !== existing.id)
     }
     const task: DownloadTask = {
       id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -225,7 +250,10 @@ export class DownloadManager extends EventEmitter {
       receivedBytes: 0,
       totalBytes: 0,
       speed: 0,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      ...(replaceLocalPath
+        ? { replaceLocalPath, replaceLocalTrackId: options?.replaceLocalTrackId }
+        : {})
     }
     this.tasks.unshift(task)
     this.persist()
@@ -597,6 +625,42 @@ export class DownloadManager extends EventEmitter {
         if (result.note) task.tagError = result.note
       } catch (err: any) {
         task.tagError = `标签写入失败：${err?.message || err}`
+      }
+    }
+    // 手动换源后替换本地文件：新文件打标完成后再删除旧文件，删除失败则保留新旧两份
+    if (task.replaceLocalPath && task.filePath) {
+      const oldPath = task.replaceLocalPath
+      if (task.filePath === oldPath) {
+        task.replacedLocalPath = oldPath
+        task.replaceLocalPath = undefined
+      } else {
+        let removed = false
+        try {
+          await fs.promises.unlink(oldPath)
+          removed = true
+        } catch (err: any) {
+          if (err?.code === 'ENOENT') removed = true
+        }
+        if (removed) {
+          task.replacedLocalPath = oldPath
+          task.replaceLocalPath = undefined
+          try {
+            const lrcPath = oldPath.replace(/\.[^.]+$/, '.lrc')
+            await fs.promises.unlink(lrcPath).catch(() => undefined)
+          } catch {
+            // ignore
+          }
+          const staleIds = new Set(
+            this.tasks
+              .filter((t) => t !== task && t.status === 'completed' && t.filePath === oldPath)
+              .map((t) => t.id)
+          )
+          if (staleIds.size) this.tasks = this.tasks.filter((t) => !staleIds.has(t.id))
+        } else {
+          task.replaceLocalPath = undefined
+          const note = '新音源已下载，但旧本地文件删除失败，已在下载目录保留新文件'
+          task.tagError = task.tagError ? `${task.tagError}；${note}` : note
+        }
       }
     }
     task.status = 'completed'

@@ -45,6 +45,10 @@ export interface ContextMenuState {
 export interface DownloadDialogState {
   tracks: Track[]
   title?: string
+  /** 手动换源后选择用新音源下载并替换旧本地文件 */
+  replaceLocalPath?: string
+  replaceLocalName?: string
+  replaceLocalTrackId?: string
 }
 
 interface AppState {
@@ -58,7 +62,7 @@ interface AppState {
   openContextMenu: (menu: ContextMenuState) => void
   closeContextMenu: () => void
   downloadDialog: DownloadDialogState | null
-  openDownloadDialog: (tracks: Track[], title?: string) => void
+  openDownloadDialog: (tracks: Track[], title?: string, options?: { replaceLocalPath?: string; replaceLocalName?: string; replaceLocalTrackId?: string }) => void
   closeDownloadDialog: () => void
   addToPlaylistTarget: Track[] | null
   openAddToPlaylist: (tracks: Track[]) => void
@@ -113,11 +117,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   openContextMenu: (menu) => set({ contextMenu: menu }),
   closeContextMenu: () => set({ contextMenu: null }),
   downloadDialog: null,
-  openDownloadDialog: (tracks, title) => {
+  openDownloadDialog: (tracks, title, options) => {
     if (!tracks.length) return
     // 收藏动作后的幽灵点击不应打开下载对话框（详见 favoriteGuard.ts）
     if (isRecentFavoriteAction()) return
-    set({ downloadDialog: { tracks, title } })
+    set({
+      downloadDialog: {
+        tracks,
+        title,
+        ...(options?.replaceLocalPath
+          ? {
+              replaceLocalPath: options.replaceLocalPath,
+              replaceLocalName: options.replaceLocalName,
+              replaceLocalTrackId: options.replaceLocalTrackId
+            }
+          : {})
+      }
+    })
   },
   closeDownloadDialog: () => set({ downloadDialog: null }),
   addToPlaylistTarget: null,

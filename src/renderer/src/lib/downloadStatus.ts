@@ -6,6 +6,12 @@ export interface DownloadedTrackInfo {
   fileName: string
 }
 
+export interface DownloadedLocalFile {
+  filePath: string
+  fileName: string
+  localTrack?: Track
+}
+
 /**
  * 统一的「是否已下载」判断：
  * 1. 本地曲库中已存在可播放的本地文件（含下载后扫描入库的曲目）优先；
@@ -61,6 +67,52 @@ export function getDownloadedTrackInfo(
     return {
       name: completedDownload.track.name,
       fileName: completedDownload.fileName || completedDownload.track.name
+    }
+  }
+  return null
+}
+
+/**
+ * 找出某首（在线）歌曲当前对应的旧本地文件，用于“手动换源后下载新资源替换本地文件”。
+ * 优先本地曲库中的实际文件，其次已完成下载任务记录的文件。
+ */
+export function getDownloadedLocalFile(
+  track: Track | null | undefined,
+  downloadTasks: DownloadTask[],
+  localTracks: Track[]
+): DownloadedLocalFile | null {
+  if (!track) return null
+  if (track.source === 'local') {
+    if (!track.filePath) return null
+    return {
+      filePath: track.filePath,
+      fileName: track.fileName || track.filePath.split('/').pop() || track.name,
+      localTrack: track
+    }
+  }
+  const localMatch = findLocalTrackForOnline(track, localTracks)
+  if (localMatch?.filePath) {
+    return {
+      filePath: localMatch.filePath,
+      fileName: localMatch.fileName || localMatch.filePath.split('/').pop() || localMatch.name,
+      localTrack: localMatch
+    }
+  }
+  const completed = downloadTasks.find((task) => {
+    if (task.status !== 'completed' || !task.filePath) return false
+    if (task.track.source === track.source && task.track.id === track.id) return true
+    return Boolean(
+      task.resolvedTrack &&
+        task.resolvedTrack.source === track.source &&
+        task.resolvedTrack.id === track.id
+    )
+  })
+  if (completed?.filePath) {
+    const localTrack = localTracks.find((t) => t.source === 'local' && t.filePath === completed.filePath)
+    return {
+      filePath: completed.filePath,
+      fileName: completed.fileName || completed.filePath.split('/').pop() || completed.track.name,
+      localTrack
     }
   }
   return null

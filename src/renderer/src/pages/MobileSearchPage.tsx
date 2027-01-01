@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Disc3,
   Film,
   ListMusic,
@@ -12,6 +14,8 @@ import {
   Search,
   Shuffle,
   Sparkles,
+  Trash2,
+  TrendingUp,
   UserRound,
   X
 } from 'lucide-react'
@@ -135,6 +139,7 @@ export function MobileSearchPage() {
   const [hasMore, setHasMore] = useState(false)
   const [total, setTotal] = useState<number | undefined>(undefined)
   const [extraTotal, setExtraTotal] = useState<Record<string, number | undefined>>({})
+  const [historyExpanded, setHistoryExpanded] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const tabsBarRef = useRef<HTMLDivElement | null>(null)
   const requestRef = useRef(0)
@@ -513,7 +518,7 @@ export function MobileSearchPage() {
   }
 
   return (
-    <div className="mobile-page qq-search-page qq-search-v2">
+    <div className="mobile-page qq-search-page qq-search-v2 qq-search-v3">
       <div className="qq-search-top">
         <button type="button" className="qq-search-back" onClick={cancel} aria-label="返回">
           <ArrowLeft size={24} />
@@ -536,6 +541,14 @@ export function MobileSearchPage() {
             </button>
           )}
         </div>
+        <button
+          type="button"
+          className={cn('qq-search-submit', query.trim() && 'ready')}
+          onClick={() => submit()}
+          disabled={!query.trim()}
+        >
+          搜索
+        </button>
       </div>
 
       {searched && (
@@ -558,53 +571,69 @@ export function MobileSearchPage() {
           {searchHistory.length > 0 && (
             <section className="qq-search-block qq-history-block">
               <div className="qq-search-block-head">
-                <h2>搜索历史<em>{searchHistory.length}</em></h2>
+                <h2>搜索历史</h2>
                 <button
                   type="button"
                   className="qq-search-clear-all"
                   onClick={() => {
                     if (!window.confirm('确定清空全部搜索历史吗？')) return
                     clearSearchHistory()
+                    setHistoryExpanded(false)
                     toast.success('已清空搜索历史')
                   }}
                 >
-                  清空全部
+                  <Trash2 size={14} />
+                  清空
                 </button>
               </div>
-              <div className="qq-history-list">
-                {searchHistory.map((k) => (
-                  <div key={k} className="qq-history-row">
-                    <button type="button" className="qq-history-main" onClick={() => pickKeyword(k)}>
-                      <span className="qq-history-icon"><Search size={18} /></span>
-                      <span className="qq-history-keyword">{k}</span>
+              <div className="qq-hchip-wrap">
+                {(historyExpanded ? searchHistory : searchHistory.slice(0, 8)).map((k) => (
+                  <div key={k} className="qq-hchip">
+                    <button type="button" className="qq-hchip-main" onClick={() => pickKeyword(k)}>
+                      <span>{k}</span>
                     </button>
                     <button
                       type="button"
-                      className="qq-history-del"
+                      className="qq-hchip-del"
                       onClick={(e) => {
                         e.stopPropagation()
                         removeSearchHistory(k)
                       }}
                       aria-label={`删除搜索记录 ${k}`}
                     >
-                      <X size={16} />
+                      <X size={12} />
                     </button>
                   </div>
                 ))}
               </div>
+              {searchHistory.length > 8 && (
+                <button
+                  type="button"
+                  className="qq-history-toggle"
+                  onClick={() => setHistoryExpanded((v) => !v)}
+                >
+                  {historyExpanded ? '收起' : `展开全部 ${searchHistory.length} 条`}
+                  {historyExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              )}
             </section>
           )}
-          <section className="qq-search-block">
+          <section className="qq-search-block qq-hot-block">
             <div className="qq-search-block-head">
               <h2>热门搜索</h2>
-              <span className="qq-search-block-hint">大家都在听</span>
+              <span className="qq-search-block-hint">实时热度</span>
             </div>
             <div className="qq-hot-grid">
               {HOT_SEARCHES.map((k, i) => (
-                <button key={k} type="button" className={cn('qq-hot-item', i < 3 && 'top')} onClick={() => pickKeyword(k)}>
+                <button
+                  key={k}
+                  type="button"
+                  className={cn('qq-hot-item', i < 3 && 'top', i < 3 && `is-rank-${i + 1}`)}
+                  onClick={() => pickKeyword(k)}
+                >
                   <span className={cn('qq-hot-rank', i < 3 && 'top')}>{i + 1}</span>
                   <span className="qq-hot-text">{k}</span>
-                  {i < 3 && <span className="qq-hot-fire">HOT</span>}
+                  {i < 3 && <TrendingUp size={13} className="qq-hot-trend" />}
                 </button>
               ))}
             </div>

@@ -75,4 +75,32 @@ describe('多音源快速切换', () => {
     expect(result).toBeNull()
     expect(Date.now() - started).toBeLessThan(300)
   })
+
+  it('备用源全部失败后不会一直等卡死的主源返回', async () => {
+    const started = Date.now()
+    const signal = { aborted: false }
+    const result = await resolveFirstAvailable(
+      async () => {
+        await sleep(2000)
+        return 'late-primary'
+      },
+      [async () => null],
+      { graceMs: 30, timeoutMs: 1500, settleAfterAlternatesFailMs: 30, signal }
+    )
+    expect(result).toBeNull()
+    expect(signal.aborted).toBe(true)
+    expect(Date.now() - started).toBeLessThan(400)
+  })
+
+  it('备用源失败后主源在收尾窗口内成功仍优先使用主源', async () => {
+    const result = await resolveFirstAvailable(
+      async () => {
+        await sleep(70)
+        return 'primary-in-window'
+      },
+      [async () => null],
+      { graceMs: 30, timeoutMs: 1500, settleAfterAlternatesFailMs: 200 }
+    )
+    expect(result).toBe('primary-in-window')
+  })
 })

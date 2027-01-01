@@ -61,6 +61,8 @@ interface LibraryState extends LibraryData {
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
   resolveLocalPlaceholder: (oldTrack: Track, localTrack: Track) => boolean
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
+  /** 手动换源下载新资源替换旧本地文件后，把旧本地文件的曲目引用迁移到扫描入库的新本地曲目 */
+  rebindLocalTrackFile: (oldPath: string, oldTrack: Track | null, newTrack: Track) => void
   enrichLocalTrack: (oldTrack: Track, patch: Partial<Track>) => void
   importPlaylist: (online: OnlinePlaylist) => string
   addHistory: (track: Track) => void
@@ -983,6 +985,61 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ favorites, playlists, history, syncMeta: { ...meta, favoriteMeta }, lyricOverrides })
     schedulePersist()
     return true
+  },
+  rebindLocalTrackFile: (oldPath, oldTrack, newTrack) => {
+    if (!oldPath || !newTrack || newTrack.source !== 'local') return
+    const state = get()
+    const oldId = oldTrack?.id || ''
+    let oldSync = ''
+    try {
+      oldSync = oldTrack ? localSyncId(oldTrack) : ''
+    } catch {
+      oldSync = ''
+    }
+    const matches = (t: Track): boolean =>
+      Boolean(
+        t &&
+          t.source === 'local' &&
+          ((t.filePath && t.filePath === oldPath) ||
+            (oldId && t.id === oldId) ||
+            (oldSync && localSyncId(t) === oldSync))
+      )
+    const merged = (t: Track): Track => ({
+      ...newTrack,
+      pic: newTrack.pic || t.pic || null,
+      online: t.online || newTrack.online
+    })
+    const nextFavorites = state.favorites.map((t) => (matches(t) ? merged(t) : t))
+    const favorites = dedupeSameTracksStrict(nextFavorites)
+    const now = Date.now()
+    const playlists = state.playlists.map((p) => {
+      let changed = false
+      const tracks = p.tracks.map((t) => {
+        if (!matches(t)) return t
+        changed = true
+        return merged(t)
+      })
+      return changed ? { ...p, tracks, updatedAt: now } : p
+    })
+    const history = state.history.map((entry) => {
+      if (!matches(entry.track)) return entry
+      return { ...entry, track: merged(entry.track) }
+    })
+    const localTracks = state.localTracks.filter(
+      (t) => !(t.source === 'local' && t.filePath && t.filePath === oldPath)
+    )
+    if (newTrack.filePath && !localTracks.some((t) => t.filePath === newTrack.filePath)) {
+      localTracks.push(newTrack)
+    }
+    const syncMeta = state.syncMeta || {}
+    set({
+      localTracks,
+      favorites,
+      playlists,
+      history,
+      syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) }
+    })
+    schedulePersist()
   },
   applySyncData: (data) => {
     const localTracks = get().localTracks

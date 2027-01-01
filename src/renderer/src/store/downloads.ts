@@ -12,8 +12,8 @@ function withManualCover(track: Track): Track {
       useLibraryStore.getState().coverOverrides,
       songIdentityKey(track)
     )?.url
-    if (!override || override === track.pic) return track
-    return { ...track, pic: override }
+    if (!override) return track
+    return { ...track, pic: override, manualCoverUrl: override }
   } catch {
     return track
   }
@@ -24,7 +24,11 @@ interface DownloadsState {
   hydrated: boolean
   hydrate: () => Promise<void>
   setTasks: (tasks: DownloadTask[]) => void
-  add: (track: Track, quality: DownloadQuality) => Promise<DownloadTask>
+  add: (
+    track: Track,
+    quality: DownloadQuality,
+    options?: { replaceLocalPath?: string; replaceLocalTrackId?: string }
+  ) => Promise<DownloadTask>
   addMany: (tracks: Track[], quality: DownloadQuality) => Promise<number>
   pause: (id: string) => Promise<void>
   pauseMany: (ids: string[]) => Promise<void>
@@ -50,8 +54,8 @@ export const useDownloadsStore = create<DownloadsState>((set, get) => ({
     }
   },
   setTasks: (tasks) => set({ tasks }),
-  add: async (track, quality) => {
-    const task = await window.pulque.downloads.add(withManualCover(track), quality)
+  add: async (track, quality, options) => {
+    const task = await window.pulque.downloads.add(withManualCover(track), quality, options)
     return task
   },
   addMany: async (tracks, quality) => {

@@ -84,7 +84,6 @@ export function MobileLibraryPage() {
     }
     return streak
   }, [history])
-  const streakDigits = String(Math.min(99, listenStreak)).padStart(2, '0')
   const openProfile = () => navigate({ name: 'settings', sub: 'profile' })
   const todayPlays = useMemo(() => {
     // 只读取独立的当日真实计数；旧版历史里被合并膨胀的 playCount 不再参与统计
@@ -505,94 +504,115 @@ export function MobileLibraryPage() {
   }, [history, playlists, playTrack, navigate, recentPlaylists])
 
   const quickStats = [
-    { key: 'fav', label: `收藏 ${favorites.length}`, render: () => <QqHeart size={25} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
-    { key: 'local', label: `本地 ${localTracks.length}`, render: () => <QqFolder size={25} />, onClick: () => navigate({ name: 'local' }), dot: false },
-    { key: 'playlists', label: `歌单 ${playlists.length}`, render: () => <QqQueue size={25} />, onClick: () => navigate({ name: 'playlists' }), dot: false },
-    { key: 'downloads', label: `下载 ${activeDownloads + completed}`, render: () => <QqDownloadCircle size={25} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
+    { key: 'fav', label: '收藏', sub: `${favorites.length}`, render: () => <QqHeart size={26} filled />, onClick: () => navigate({ name: 'liked' }), dot: false },
+    { key: 'local', label: '本地', sub: `${localTracks.length}`, render: () => <QqFolder size={26} />, onClick: () => navigate({ name: 'local' }), dot: false },
+    { key: 'playlists', label: '歌单', sub: `${playlists.length}`, render: () => <QqQueue size={26} />, onClick: () => navigate({ name: 'playlists' }), dot: false },
+    { key: 'downloads', label: '下载', sub: activeDownloads > 0 ? `${activeDownloads} 进行中` : `${completed}`, render: () => <QqDownloadCircle size={26} />, onClick: () => navigate({ name: 'downloads' }), dot: activeDownloads > 0 }
   ]
+  const watermark = String(Math.max(1, Math.min(99, listenStreak)))
 
   return (
     <div className="mobile-page qq-mine">
       <div className="qq-profile-wrap qq-user-wrap">
-        <div className="qq-user-hero">
-          <div className="qq-user-hero-bg" aria-hidden="true" />
-          <div className="qq-user-hero-top">
+        <div className={`qq-mc${status?.configured ? ' is-connected' : ''}`}>
+          <div className="qq-mc-bg" aria-hidden="true">
+            <span className="qq-mc-watermark">{watermark}</span>
+          </div>
+
+          <div className="qq-mc-top">
             <button
               type="button"
-              className="qq-user-avatar"
+              className="qq-mc-avatar"
               onClick={openProfile}
               aria-label="头像：点击进入个人资料"
               title="个人资料"
             >
-              {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={32} />}
-              <span className={`qq-user-avatar-ring${status?.configured ? ' online' : ''}`} aria-hidden="true" />
+              {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={22} />}
+              <span className="qq-mc-avatar-badge" aria-hidden="true">
+                <QqCloud size={10} />
+              </span>
             </button>
-            <div className="qq-user-identity">
-              <span className="qq-user-eyebrow">PQ MUSIC · 音乐档案</span>
-              <button
-                type="button"
-                className="qq-user-name"
-                onClick={openProfile}
-                aria-label="查看个人资料"
-              >
+
+            <div className="qq-mc-id">
+              <button type="button" className="qq-mc-name" onClick={openProfile} aria-label="查看个人资料">
                 <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
-                <QqChevronRight size={15} />
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3Z" />
+                  <path d="m13.5 6.5 3 3" />
+                </svg>
               </button>
-              <div className="qq-user-chips">
+              <div className="qq-mc-badges">
                 <button
                   type="button"
-                  className={`qq-user-chip qq-user-cloud${status?.configured ? ' connected' : ''}`}
+                  className={`qq-mc-badge qq-mc-badge-connect${status?.configured ? ' on' : ''}`}
                   onClick={openLogin}
-                  aria-label={status?.configured ? '云同步已开启，打开云同步中心' : '云端未登录，点击登录'}
+                  aria-label={status?.configured ? '云同步已开启' : '云端未登录，点击登录'}
                 >
-                  <QqCloud size={12} />
-                  <span>{status?.configured ? '云同步已开启' : '云端未登录'}</span>
+                  <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
+                    <path d="M13.2 2 4.5 13.1h5.6L8.8 22l8.7-11.1h-5.6L13.2 2Z" />
+                  </svg>
+                  <span>{status?.configured ? '云同步' : '本地模式'}</span>
                 </button>
-                {status?.configured && username && (
-                  <span className="qq-user-chip qq-user-account">{username}</span>
-                )}
+                <span className="qq-mc-badge qq-mc-badge-hifi">
+                  <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2.6 14.9 9l6.9.6-5.2 4.6 1.6 6.8L12 17.4 5.8 21l1.6-6.8L2.2 9.6 9.1 9 12 2.6Z" />
+                  </svg>
+                  <span>无损音质</span>
+                </span>
+                <span className="qq-mc-badge qq-mc-badge-streak">
+                  <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2.5 14.6 8l6 .7-4.5 4 1.3 5.9L12 15.6 6.6 18.6 7.9 12.7l-4.5-4 6-.7L12 2.5Z" />
+                  </svg>
+                  <span>连续 {listenStreak} 天</span>
+                </span>
               </div>
             </div>
-            <button type="button" className="qq-user-edit" onClick={openProfile} aria-label="编辑个人资料">
-              编辑
+
+            <button
+              type="button"
+              className="qq-mc-today"
+              onClick={() => navigate({ name: 'history' })}
+              aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}
+            >
+              <span className="qq-mc-today-row">
+                <strong>{todayPlays}</strong>
+                <i className="qq-mc-coin"><QqNote size={12} /></i>
+              </span>
+              <em>今日收听 <QqChevronRight size={11} /></em>
             </button>
           </div>
 
-          <div className="qq-user-stats">
-            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'playlists' })} aria-label={`${playlists.length} 个歌单，查看全部歌单`}>
-              <strong>{playlists.length}</strong>
-              <span>歌单</span>
-            </button>
-            <i className="qq-user-stat-divider" aria-hidden="true" />
-            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'liked' })} aria-label={`${favorites.length} 首收藏，查看我喜欢`}>
-              <strong>{favorites.length}</strong>
-              <span>收藏</span>
-            </button>
-            <i className="qq-user-stat-divider" aria-hidden="true" />
-            <button type="button" className="qq-user-stat" onClick={() => navigate({ name: 'history' })} aria-label={`今日收听 ${todayPlays} 首，查看听歌记录`}>
-              <strong>{todayPlays}</strong>
-              <span>今日收听</span>
-            </button>
-            <i className="qq-user-stat-divider" aria-hidden="true" />
-            <button type="button" className="qq-user-stat qq-user-stat-streak" onClick={() => navigate({ name: 'history' })} aria-label={`连续听歌 ${listenStreak} 天，查看听歌记录`}>
-              <strong>{streakDigits}<em>天</em></strong>
-              <span>连续听歌</span>
-            </button>
-          </div>
+          <div className="qq-mc-divider" aria-hidden="true" />
 
-          <button
-            type="button"
-            className={`qq-user-sync${status?.configured ? ' connected' : ''}`}
-            onClick={openLogin}
-            aria-label="云同步中心：登录或管理账号"
-          >
-            <span className="qq-user-sync-icon"><QqCloud size={17} /></span>
-            <span className="qq-user-sync-text">
-              <strong>云同步中心</strong>
+          <div className="qq-mc-bottom">
+            <button
+              type="button"
+              className="qq-mc-sync"
+              onClick={openLogin}
+              aria-label="云同步中心：登录或管理账号"
+            >
+              <strong>云同步中心 <QqChevronRight size={14} /></strong>
               <em>{status?.configured ? `${username || 'PQ 云账号'} · ${lastSyncText}` : '登录账号，跨设备同步歌单与收藏'}</em>
-            </span>
-            <QqChevronRight size={16} />
-          </button>
+            </button>
+            <div className="qq-mc-actions">
+              <button type="button" onClick={() => navigate({ name: 'local' })} aria-label="本地音乐">
+                <span className="qq-mc-act-icon is-blue"><QqFolder size={16} /></span>
+                <em>本地</em>
+              </button>
+              <button type="button" onClick={() => navigate({ name: 'history' })} aria-label="听歌记录">
+                <span className="qq-mc-act-icon is-coral">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m5 12.5 4.4 4.3L19 7" />
+                  </svg>
+                </span>
+                <em>记录</em>
+              </button>
+              <button type="button" onClick={openProfile} aria-label="个人资料">
+                <span className="qq-mc-act-icon is-orange"><QqUser size={16} /></span>
+                <em>资料</em>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -604,6 +624,7 @@ export function MobileLibraryPage() {
               {s.dot && <i className="qq-red-dot" />}
             </span>
             <span className="qq-stat-label">{s.label}</span>
+            <span className="qq-stat-sub">{s.sub}</span>
           </button>
         ))}
       </div>
