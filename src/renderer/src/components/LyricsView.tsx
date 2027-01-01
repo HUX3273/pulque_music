@@ -369,15 +369,26 @@ export function LyricsView({
       }
     }
 
+    let stopped = false
+    const isBackground = () => document.documentElement.classList.contains('app-background')
+    const schedule = () => {
+      if (stopped || isBackground()) {
+        raf = 0
+        return
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
     const tick = () => {
-      // 切到后台时暂停扫色写入；回前台后由单调时钟平滑追平，避免后台空转抢占恢复首帧
-      if (document.documentElement.classList.contains('app-background')) {
-        raf = window.requestAnimationFrame(tick)
+      if (stopped) return
+      // 息屏/切后台时彻底停掉扫色 rAF，不再随隐藏页面的 1Hz 节流定时器空转唤醒音频/渲染线程；
+      // 回前台由 native-foreground / visibilitychange 恢复，并在首帧按真实播放时间追平。
+      if (isBackground()) {
+        raf = 0
         return
       }
       // 横滑切换三页及落页吸附期间暂停扫色写入，把主线程/合成器让给切页手势
       if (fullPlayerEl?.classList.contains('dragging') || fullPlayerEl?.classList.contains('settling')) {
-        raf = window.requestAnimationFrame(tick)
+        schedule()
         return
       }
       const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
@@ -388,7 +399,7 @@ export function LyricsView({
         const nextIndex = findActiveLine(lines, nowMs)
         if (nextIndex !== activeIndex) {
           setStoreActiveIndex((prev) => (prev === nextIndex ? prev : nextIndex))
-          raf = window.requestAnimationFrame(tick)
+          schedule()
           return
         }
       }
@@ -396,7 +407,7 @@ export function LyricsView({
         activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
       }
       if (!activeLineEl) {
-        raf = window.requestAnimationFrame(tick)
+        schedule()
         return
       }
       if (lastLine && lastLine !== activeLineEl) {
@@ -413,7 +424,7 @@ export function LyricsView({
       if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
       lastRatio = ratio
       paint(activeLineEl, ratio)
-      raf = window.requestAnimationFrame(tick)
+      schedule()
     }
 
     let resizeObserver: ResizeObserver | null = null
@@ -425,9 +436,19 @@ export function LyricsView({
       resizeObserver.observe(activeLineEl)
     }
 
+    const resume = () => {
+      if (stopped || raf || isBackground()) return
+      lastRatio = -1
+      tick()
+    }
+    window.addEventListener('pulque:native-foreground', resume)
+    document.addEventListener('visibilitychange', resume)
     tick()
     return () => {
+      stopped = true
       window.cancelAnimationFrame(raf)
+      window.removeEventListener('pulque:native-foreground', resume)
+      document.removeEventListener('visibilitychange', resume)
       resizeObserver?.disconnect()
       resetTokens()
       if (lastLine) {

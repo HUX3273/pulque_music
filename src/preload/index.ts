@@ -175,7 +175,7 @@ const api = {
       temperature?: number
       maxTokens?: number
       timeoutMs?: number
-    }) => ipcRenderer.invoke('ai:chat', options) as Promise<{ ok: boolean; text?: string; error?: string }>
+    }) => ipcRenderer.invoke('ai:chat', options) as Promise<{ ok: boolean; text?: string; error?: string; status?: number; retryAfter?: string }>
   },
   sync: {
     status: () => ipcRenderer.invoke('sync:status') as Promise<SyncStatus>,

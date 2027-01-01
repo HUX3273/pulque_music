@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Track } from '@shared/types'
-import { DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
+import { DEFAULT_AI_MODEL, normalizeAiModelSelection, normalizeAiSettings } from '@shared/aiModels'
 import { parseLyrics } from '@/lib/lrc'
+import { resetAiPoolHealth } from '@/lib/aiPool'
 import {
   buildTranslatedTlyric,
   buildTranslationMessages,
@@ -27,6 +28,10 @@ const chineseTrack: Track = {
   name: '晴天',
   artist: ['周杰伦']
 }
+
+beforeEach(() => {
+  resetAiPoolHealth()
+})
 
 describe('AI 歌词翻译：外文原词判定', () => {
   it('识别英文、日文、韩文原词为外文歌词', () => {
@@ -120,12 +125,19 @@ describe('AI 歌词翻译：错误提示映射', () => {
 })
 
 describe('AI 歌词翻译：提示词工程与更智能模型', () => {
-  it('旧版弱模型自动升级为 DeepSeek V4.1 Flash Free，自定义模型保持不变', () => {
-    expect(DEFAULT_AI_MODEL).toBe('deepseek-v4.1-flash-free')
+  it('旧版模型与旧 OpenCode 默认配置自动迁移为智能多模型，自定义模型保持不变', () => {
+    expect(DEFAULT_AI_MODEL).toBe('auto')
     expect(normalizeAiModelSelection('nemotron-3.5-lightning-free')).toBe(DEFAULT_AI_MODEL)
+    expect(normalizeAiModelSelection('deepseek-v4.1-flash-free')).toBe(DEFAULT_AI_MODEL)
     expect(normalizeAiModelSelection('hy3-free')).toBe(DEFAULT_AI_MODEL)
     expect(normalizeAiModelSelection('')).toBe(DEFAULT_AI_MODEL)
     expect(normalizeAiModelSelection('my-custom-model')).toBe('my-custom-model')
+    expect(
+      normalizeAiSettings({ aiBaseUrl: 'https://opencode.ai/zen/v1', aiApiKey: 'public', aiModel: 'deepseek-v4.1-flash-free' })
+    ).toMatchObject({ aiBaseUrl: 'auto', aiApiKey: '', aiModel: 'auto' })
+    expect(
+      normalizeAiSettings({ aiBaseUrl: 'https://api.example.com/v1', aiApiKey: 'sk-test', aiModel: 'my-custom-model' })
+    ).toMatchObject({ aiBaseUrl: 'https://api.example.com/v1', aiApiKey: 'sk-test', aiModel: 'my-custom-model' })
   })
 
   it('提示词包含完整语境参考、分步翻译原则、防提示词注入和严格 JSON 输出契约', () => {
@@ -166,11 +178,12 @@ describe('AI 歌词翻译：提示词工程与更智能模型', () => {
     expect(parseTranslationArray('[{"translation":"第一句"},{"text":"第二句"}]', 2)).toEqual(['第一句', '第二句'])
   })
 
-  it('翻译请求默认使用新模型、低温度与更长超时，并逐行写出时间轴译文', async () => {
+  it('翻译请求默认走智能多模型池、低温度与充足输出预算，并逐行写出时间轴译文', async () => {
     const g = globalThis as any
     const prevWindow = g.window
     const chat = vi.fn(async () => ({
       ok: true,
+      status: 200,
       text: '```json\n{"translations":["你像飓风般席卷了我","把我留在倾盆大雨里"]}\n```'
     }))
     g.window = { pulque: { ai: { chat } } }
@@ -182,12 +195,13 @@ describe('AI 歌词翻译：提示词工程与更智能模型', () => {
         { settings: { aiModel: 'nemotron-3.5-lightning-free' }, force: true }
       )
       expect(chat).toHaveBeenCalledTimes(1)
-      const options = (chat.mock.calls[0] as unknown as [{ model: string; temperature: number; maxTokens: number; timeoutMs: number }])[0]
-      expect(options.model).toBe(DEFAULT_AI_MODEL)
+      const options = (chat.mock.calls[0] as unknown as [{ model: string; temperature: number; maxTokens: number; timeoutMs: number; baseUrl: string }])[0]
+      expect(options.baseUrl).toContain('vireonix.ai')
+      expect(options.model).toBe('auto')
       expect(options.temperature).toBeLessThan(0.5)
       expect(options.maxTokens).toBeGreaterThanOrEqual(2000)
-      expect(options.timeoutMs).toBeGreaterThanOrEqual(60000)
-      expect(result.channel).toBe('configured')
+      expect(options.timeoutMs).toBeGreaterThanOrEqual(30000)
+      expect(result.channel).toBe('free')
       expect(result.tlyric).toBe('[00:01.00]你像飓风般席卷了我\n[00:02.00]把我留在倾盆大雨里')
       expect(result.translatedCount).toBe(2)
     } finally {
@@ -195,39 +209,66 @@ describe('AI 歌词翻译：提示词工程与更智能模型', () => {
     }
   })
 
-  it('主模型额度不可用时切公共免费模型，并追加一轮中文润色提升自然度', async () => {
+  it('单路模型返回 HTTP 402 时自动切换下一路免费模型，不再整体失败', async () => {
     const g = globalThis as any
     const prevWindow = g.window
-    const chat = vi.fn(async () => ({ ok: false, error: 'HTTP 429：FreeUsageLimitError' }))
-    g.window = { pulque: { ai: { chat } } }
-    const replies = [
-      '{"translations":["我听见你的声音叫我的名字","每条路都都在引领回到你"]}',
-      '{"translations":["我听见你的声音呼唤我的名字","每条路都引我归向你"]}'
-    ]
-    let replyIndex = 0
-    const fetchMock = vi.fn(async () => {
-      const content = replies[Math.min(replyIndex, replies.length - 1)]
-      replyIndex++
-      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content } }] }) }
+    const chat = vi.fn(async (options: any) => {
+      if (options.baseUrl.includes('vireonix.ai')) {
+        return { ok: false, status: 402, error: 'HTTP 402：Payment Required' }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: '{"translations":["我听见你的声音呼唤我的名字","每条路都引我归向你"]}'
+      }
     })
-    vi.stubGlobal('fetch', fetchMock)
+    g.window = { pulque: { ai: { chat } } }
     try {
       const lyric = '[00:01.00]I hear your voice calling out my name\n[00:02.00]Every road keeps leading back to you'
       const result = await translateLyricToChinese(
         { lyric, tlyric: '', title: 'Midnight Train', artist: 'Test Singer' },
         englishTrack,
-        { settings: { aiModel: 'my-custom-model' }, force: true }
+        { force: true }
       )
-      expect(chat).toHaveBeenCalledTimes(1)
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(chat).toHaveBeenCalledTimes(2)
+      expect(String(chat.mock.calls[0][0].baseUrl)).toContain('vireonix.ai')
+      expect(String(chat.mock.calls[1][0].baseUrl)).toContain('blockrun.ai')
       expect(result.channel).toBe('free')
       expect(result.tlyric).toBe('[00:01.00]我听见你的声音呼唤我的名字\n[00:02.00]每条路都引我归向你')
-      const secondBody = JSON.parse(String((fetchMock.mock.calls[1] as unknown as [string, { body: string }])[1].body))
-      expect(secondBody.messages[1].content).toContain('draft_translations')
-      expect(secondBody.messages[0].content).toContain('润色')
     } finally {
       g.window = prevWindow
-      vi.unstubAllGlobals()
+    }
+  })
+
+  it('自定义模型优先使用；自定义配置失败时自动降级到内置多模型池', async () => {
+    const g = globalThis as any
+    const prevWindow = g.window
+    const chat = vi.fn(async (options: any) => {
+      if (options.baseUrl.includes('api.example.com')) return { ok: false, status: 402, error: 'HTTP 402：quota exceeded' }
+      return { ok: true, status: 200, text: '{"translations":["第一句译文","第二句译文"]}' }
+    })
+    g.window = { pulque: { ai: { chat } } }
+    try {
+      const lyric = '[00:01.00]First line\n[00:02.00]Second line'
+      const result = await translateLyricToChinese(
+        { lyric, tlyric: '', title: 'Custom', artist: 'Singer' },
+        englishTrack,
+        {
+          settings: { aiBaseUrl: 'https://api.example.com/v1', aiApiKey: 'sk-test', aiModel: 'my-custom-model' },
+          force: true
+        }
+      )
+      expect(chat).toHaveBeenCalledTimes(2)
+      expect(chat.mock.calls[0][0]).toMatchObject({
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-test',
+        model: 'my-custom-model'
+      })
+      expect(String(chat.mock.calls[1][0].baseUrl)).not.toContain('api.example.com')
+      expect(result.channel).toBe('free')
+      expect(result.tlyric).toBe('[00:01.00]第一句译文\n[00:02.00]第二句译文')
+    } finally {
+      g.window = prevWindow
     }
   })
 })

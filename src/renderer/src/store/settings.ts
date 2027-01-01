@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { Settings } from '@shared/types'
-import { DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
+import { DEFAULT_AI_BASE_URL, DEFAULT_AI_API_KEY, DEFAULT_AI_MODEL, normalizeAiSettings } from '@shared/aiModels'
 import { useLibraryStore } from './library'
 import { DEFAULT_PLAYER_BG_EFFECT, normalizePlayerBgEffect } from '@/lib/playerBgEffects'
 
@@ -38,8 +38,8 @@ export const DEFAULT_SETTINGS: Settings = {
   enabledSources: { netease: true, joox: true, flac: true, musicfree: true },
   musicFreeUrl: 'https://moro.cn.mt/plugins/index.json',
   aiLabEnabled: true,
-  aiBaseUrl: 'https://opencode.ai/zen/v1',
-  aiApiKey: 'public',
+  aiBaseUrl: DEFAULT_AI_BASE_URL,
+  aiApiKey: DEFAULT_AI_API_KEY,
   aiModel: DEFAULT_AI_MODEL
 }
 
@@ -80,20 +80,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: { ...DEFAULT_SETTINGS },
   hydrated: false,
   hydrate: (s) => {
-    const merged = { ...DEFAULT_SETTINGS, ...(s || {}) }
+    const merged = normalizeAiSettings({ ...DEFAULT_SETTINGS, ...(s || {}) })
     set({
       settings: {
         ...merged,
-        aiModel: normalizeAiModelSelection(merged.aiModel),
         playerBgEffect: migrateStoredBgEffect(merged.playerBgEffect)
       },
       hydrated: true
     })
   },
   update: (patch) => {
-    const next = { ...get().settings, ...patch }
+    const next = normalizeAiSettings({ ...get().settings, ...patch })
     if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
-    if (patch.aiModel !== undefined) next.aiModel = normalizeAiModelSelection(patch.aiModel)
     set({ settings: next })
     persist(next)
     try {
@@ -103,9 +101,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
   applyRemote: (patch) => {
-    const next = { ...get().settings, ...patch }
+    const next = normalizeAiSettings({ ...get().settings, ...patch })
     if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
-    if (patch.aiModel !== undefined) next.aiModel = normalizeAiModelSelection(patch.aiModel)
     set({ settings: next })
     persist(next)
   },

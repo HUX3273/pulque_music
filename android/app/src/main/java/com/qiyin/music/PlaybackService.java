@@ -314,11 +314,14 @@ public class PlaybackService extends Service {
     private MediaSession mediaSession;
     private boolean foregroundActive = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    /** 锁屏/长时间后台时 JS 定时器会被 Chromium 节流到分钟级；每 4s 主动唤醒页面同步真实进度并让看门狗尽快发现欠载 */
-    private static final long KEEPALIVE_INTERVAL_MS = 4000L;
+    /** 锁屏/长时间后台时 JS 定时器会被 Chromium 节流到分钟级；每 10s 主动唤醒页面做一次健康检查。
+     *  不再用 1s 桥接进度刷新：PlaybackState 自带 speed，系统会按真实倍速外推进度，避免高频唤醒音频管线。 */
+    private static final long KEEPALIVE_INTERVAL_MS = 10000L;
+    private boolean keepAliveScheduled = false;
     private final Runnable keepAliveRunnable = new Runnable() {
         @Override
         public void run() {
+            keepAliveScheduled = false;
             if (!isPlaying) return;
             // 重新确认电源/网络锁仍持有（部分系统在 Doze/省电模式切换后会静默失效）
             setSustainedPlayback(true);
@@ -337,12 +340,13 @@ public class PlaybackService extends Service {
     };
 
     private void scheduleKeepAlive() {
-        if (!isPlaying) return;
-        mainHandler.removeCallbacks(keepAliveRunnable);
+        if (!isPlaying || keepAliveScheduled) return;
+        keepAliveScheduled = true;
         mainHandler.postDelayed(keepAliveRunnable, KEEPALIVE_INTERVAL_MS);
     }
 
     private void cancelKeepAlive() {
+        keepAliveScheduled = false;
         mainHandler.removeCallbacks(keepAliveRunnable);
     }
 
@@ -393,6 +397,9 @@ public class PlaybackService extends Service {
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private WifiManager.WifiLock wifiPerfLock;
+    private WifiManager.WifiLock wifiLowLatencyLock;
+    /** 当前播放倍速（0.5~2.0），供 MediaSession 按真实倍速外推进度；不再依赖 JS 每秒回报。 */
+    private float playbackRate = 1f;
     // 音频焦点统一由 WebView 内的 Chromium 媒体栈持有：
     // Android WebView 的 HTMLAudioElement 自带 AudioFocusDelegate（onSuspend/onResume/onStartDucking），
     // 若服务端再申请一次 AUDIOFOCUS_GAIN，会与同进程的 Chromium 互相抢占，导致刚开始播放就被系统判 LOSS 而暂停。
@@ -429,6 +436,18 @@ public class PlaybackService extends Service {
                     if (!wifiPerfLock.isHeld()) wifiPerfLock.acquire();
                 } else if (wifiPerfLock.isHeld()) {
                     wifiPerfLock.release();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            // Android 10+ 新增的 FULL_LOW_LATENCY 在亮屏与息屏都保持 Wi-Fi 低延迟，
+            // 专门用于音频流媒体，避免息屏后 Wi-Fi 省电轮询造成在线歌曲隔一秒卡一下。
+            if (wifiLowLatencyLock != null) {
+                if (active) {
+                    if (!wifiLowLatencyLock.isHeld()) wifiLowLatencyLock.acquire();
+                } else if (wifiLowLatencyLock.isHeld()) {
+                    wifiLowLatencyLock.release();
                 }
             }
         } catch (Exception ignored) {
@@ -527,6 +546,11 @@ public class PlaybackService extends Service {
                 WifiManager.WifiLock perfLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PulqueMusic:StreamingPerf");
                 perfLock.setReferenceCounted(false);
                 wifiPerfLock = perfLock;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    WifiManager.WifiLock lowLatencyLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PulqueMusic:StreamingLowLatency");
+                    lowLatencyLock.setReferenceCounted(false);
+                    wifiLowLatencyLock = lowLatencyLock;
+                }
             }
         } catch (Exception ignored) {
         }
@@ -739,8 +763,45 @@ public class PlaybackService extends Service {
         }
     }
 
+    /**
+     * 同进程插件直接更新播放进度：服务已在运行时不再每秒 startService/走 AMS，
+     * 既避免 Android 后台启动服务限制，也避免高频 Binder/通知栏刷新打断音频管线。
+     * 只有服务尚未创建时才由插件走 Intent 启动路径。
+     */
+    public static boolean applyProgressFromPlugin(long position, boolean playingFlag, float rate) {
+        PlaybackService svc = instance;
+        if (svc == null) return false;
+        final long safePosition = Math.max(0, position);
+        final boolean safePlaying = playingFlag;
+        final float safeRate = clampRate(rate);
+        svc.mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                PlaybackService current = instance;
+                if (current == null) return;
+                current.basePositionMs = safePosition;
+                current.baseTimeMs = SystemClock.elapsedRealtime();
+                current.playbackRate = safeRate;
+                current.isPlaying = safePlaying;
+                playing = safePlaying;
+                lyricState.playing = safePlaying;
+                if (current.lyricOverlay != null) current.lyricOverlay.update(lyricState);
+                current.setSustainedPlayback(safePlaying);
+                if (safePlaying) current.ensureForeground();
+                current.updateSession();
+            }
+        });
+        return true;
+    }
+
+    private static float clampRate(float rate) {
+        if (!Float.isFinite(rate) || rate <= 0f) return 1f;
+        return Math.max(0.25f, Math.min(4f, rate));
+    }
+
     private long currentPosition() {
-        long pos = basePositionMs + (isPlaying ? Math.max(0, SystemClock.elapsedRealtime() - baseTimeMs) : 0);
+        long elapsed = isPlaying ? Math.max(0, SystemClock.elapsedRealtime() - baseTimeMs) : 0;
+        long pos = basePositionMs + (long) (elapsed * playbackRate);
         if (durationMs > 0) pos = Math.min(pos, durationMs);
         return Math.max(0, pos);
     }
@@ -1009,7 +1070,7 @@ public class PlaybackService extends Service {
         mediaSession.setPlaybackState(new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(isPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        currentPosition(), isPlaying ? 1f : 0f)
+                        currentPosition(), isPlaying ? playbackRate : 0f)
                 .addCustomAction(new PlaybackState.CustomAction.Builder(
                         ACTION_LYRIC,
                         lyricState.visible ? "关闭桌面歌词" : "开启桌面歌词",
@@ -1065,6 +1126,7 @@ public class PlaybackService extends Service {
         if (ACTION_PROGRESS.equals(action) && intent != null) {
             basePositionMs = Math.max(0, intent.getLongExtra("position", basePositionMs));
             baseTimeMs = SystemClock.elapsedRealtime();
+            playbackRate = clampRate(intent.getFloatExtra("rate", playbackRate));
             isPlaying = intent.getBooleanExtra("isPlaying", isPlaying);
             playing = isPlaying;
             lyricState.playing = isPlaying;
@@ -1089,6 +1151,7 @@ public class PlaybackService extends Service {
             isPlaying = newPlaying;
             isFavorite = intent.getBooleanExtra("isFavorite", false);
             durationMs = Math.max(0, intent.getLongExtra("duration", 0));
+            playbackRate = clampRate(intent.getFloatExtra("rate", playbackRate));
             basePositionMs = Math.max(0, intent.getLongExtra("position", 0));
             baseTimeMs = SystemClock.elapsedRealtime();
             playing = isPlaying;

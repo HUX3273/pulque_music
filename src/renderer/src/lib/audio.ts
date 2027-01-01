@@ -2,6 +2,21 @@ import { clamp } from './utils'
 
 const IS_MOBILE = typeof window !== 'undefined' && (window as any).pulque?.platform === 'android'
 
+/**
+ * 页面是否处于后台/息屏态（原生事件会同时维护 app-background 类，兼容 WebView visibilityState 失真）。
+ * 后台期间要避免 1Hz 级的 React 状态更新、localStorage 同步写和 rAF 唤醒，把主线程与 IO 留给音频管线。
+ */
+export function isPlaybackBackgrounded(): boolean {
+  try {
+    return (
+      typeof document !== 'undefined' &&
+      (document.documentElement.classList.contains('app-background') || document.visibilityState === 'hidden')
+    )
+  } catch {
+    return false
+  }
+}
+
 function mediaErrorMessage(audio: HTMLAudioElement): string {
   const err = audio.error
   if (!err) return '音频加载失败'

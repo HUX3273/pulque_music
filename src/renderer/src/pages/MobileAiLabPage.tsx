@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Track } from '@shared/types'
-import { AI_MODEL_PRESETS, DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
+import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL, hasCustomAiConfig } from '@shared/aiModels'
+import { AUTO_AI_PROVIDER_LABELS, pooledChat, resetAiPoolHealth } from '@/lib/aiPool'
 import { Loader2 } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -99,9 +100,10 @@ export function MobileAiLabPage() {
   const [error, setError] = useState('')
   const [result, setResult] = useState<AiResult | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
-  const [baseUrl, setBaseUrl] = useState(settings.aiBaseUrl || 'https://opencode.ai/zen/v1')
-  const [apiKey, setApiKey] = useState(settings.aiApiKey || 'public')
-  const [model, setModel] = useState(normalizeAiModelSelection(settings.aiModel))
+  const initialCustomAi = hasCustomAiConfig(settings)
+  const [baseUrl, setBaseUrl] = useState(initialCustomAi ? settings.aiBaseUrl || '' : '')
+  const [apiKey, setApiKey] = useState(initialCustomAi ? settings.aiApiKey || '' : '')
+  const [model, setModel] = useState(initialCustomAi ? settings.aiModel || '' : '')
   const [testing, setTesting] = useState(false)
   const [testText, setTestText] = useState('')
   const [features, setFeatures] = useState<Record<string, boolean>>(() => readFeatureState())
@@ -126,28 +128,46 @@ export function MobileAiLabPage() {
   }
 
   const saveConfig = () => {
-    updateSettings({
-      aiBaseUrl: baseUrl.trim() || 'https://opencode.ai/zen/v1',
-      aiApiKey: apiKey.trim() || 'public',
-      aiModel: normalizeAiModelSelection(model)
-    })
-    toast.success('AI 配置已保存')
+    const nextBase = baseUrl.trim().replace(/\/+$/, '')
+    const nextModel = model.trim()
+    if (!nextBase && !nextModel) {
+      updateSettings({ aiBaseUrl: DEFAULT_AI_BASE_URL, aiApiKey: '', aiModel: DEFAULT_AI_MODEL })
+      resetAiPoolHealth()
+      toast.success('已启用智能多模型', '自动选择当前可用且中文表达更好的模型，遇到限流自动切换')
+      return
+    }
+    if (!/^https?:\/\//i.test(nextBase) || !nextModel) {
+      toast.error('配置不完整', 'Base URL 需以 http(s):// 开头并填写模型名称；全部留空即可恢复智能自动')
+      return
+    }
+    updateSettings({ aiBaseUrl: nextBase, aiApiKey: apiKey.trim(), aiModel: nextModel })
+    resetAiPoolHealth()
+    toast.success('自定义 AI 配置已保存', '翻译时优先使用它，额度不足或不可用时会自动切换内置免费模型池')
+  }
+
+  const useAutoConfig = () => {
+    setBaseUrl('')
+    setApiKey('')
+    setModel('')
+    updateSettings({ aiBaseUrl: DEFAULT_AI_BASE_URL, aiApiKey: '', aiModel: DEFAULT_AI_MODEL })
+    resetAiPoolHealth()
+    toast.success('已恢复智能多模型', '无需配置 Key，自动在多个免费高质量模型间容错切换')
   }
 
   const testConfig = async () => {
     setTesting(true)
     setTestText('')
     try {
-      const res = await window.pulque.ai.chat({
-        baseUrl: baseUrl.trim() || 'https://opencode.ai/zen/v1',
-        apiKey: apiKey.trim() || 'public',
-        model: normalizeAiModelSelection(model),
+      const nextBase = baseUrl.trim().replace(/\/+$/, '')
+      const nextModel = model.trim()
+      const preferCustom = nextBase && nextModel ? { baseUrl: nextBase, apiKey: apiKey.trim(), model: nextModel, timeoutMs: 30000 } : null
+      const res = await pooledChat({
         messages: [{ role: 'user', content: '请只回复：OK' }],
         temperature: 0.2,
         maxTokens: 100,
-        timeoutMs: 30000
+        preferCustom
       })
-      setTestText(res.ok ? `连接成功：${String(res.text || '').slice(0, 80)}` : `连接失败：${res.error || '未知错误'}`)
+      setTestText(res.ok ? `连接成功（${res.providerName}）：${String(res.text || '').slice(0, 80)}` : `连接失败：${res.error || '未知错误'}`)
     } catch (err) {
       setTestText(`连接失败：${safeError(err)}`)
     } finally {
@@ -168,10 +188,15 @@ export function MobileAiLabPage() {
     setResult(null)
     try {
       const context = topArtists.length ? `用户常听歌手：${topArtists.join('、')}。` : ''
-      const res = await window.pulque.ai.chat({
-        baseUrl: settings.aiBaseUrl || 'https://opencode.ai/zen/v1',
-        apiKey: settings.aiApiKey || 'public',
-        model: normalizeAiModelSelection(settings.aiModel),
+      const preferCustom = hasCustomAiConfig(settings)
+        ? {
+            baseUrl: String(settings.aiBaseUrl || '').trim().replace(/\/+$/, ''),
+            apiKey: String(settings.aiApiKey || '').trim(),
+            model: String(settings.aiModel || '').trim(),
+            timeoutMs: 45000
+          }
+        : null
+      const res = await pooledChat({
         messages: [
           {
             role: 'system',
@@ -179,7 +204,10 @@ export function MobileAiLabPage() {
               '你是PQ音乐 App 的 AI 音乐策划。根据用户的心情、场景或文字描述，生成一个真实可播放的歌单。只返回严格 JSON，不要 Markdown，不要解释：{"title":"歌单标题","description":"一句简介","tags":["标签1","标签2"],"songs":[{"name":"真实歌名","artist":"真实歌手"}]}。songs 返回 10 首真实存在的歌曲，优先华语流行/经典/独立，可包含英文歌；不要编造不存在的歌名。'
           },
           { role: 'user', content: `${context}需求：${text}` }
-        ]
+        ],
+        temperature: 0.6,
+        maxTokens: 1800,
+        preferCustom
       })
       if (!res.ok) throw new Error(res.error || 'AI 请求失败')
       const parsed = extractJson(res.text || '')
@@ -246,7 +274,7 @@ export function MobileAiLabPage() {
             <h1>AI 实验室</h1>
             <span className="qq-ailab-beta">BETA</span>
           </div>
-          <p>OpenCode 免费模型 · 实验性功能，可随时在设置中关闭入口</p>
+          <p>内置多模型智能路由 · 自动避开限流与失效模型</p>
         </div>
         <button type="button" className="qq-ailab-config-btn" onClick={() => setConfigOpen((v) => !v)} aria-label="AI 配置">
           <QqSettings size={22} />
@@ -256,36 +284,27 @@ export function MobileAiLabPage() {
       {configOpen && (
         <div className="qq-ailab-config">
           <div className="qq-ailab-config-head">
-            <strong>OpenCode / OpenAI 兼容配置</strong>
+            <strong>翻译模型配置（默认智能自动）</strong>
             <button type="button" onClick={() => setConfigOpen(false)}>收起</button>
           </div>
           <label>
-            <span>Base URL</span>
-            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://opencode.ai/zen/v1" />
+            <span>Base URL（自定义，可选）</span>
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="留空 = 智能自动选择" />
           </label>
           <label>
-            <span>API Key</span>
-            <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="public（OpenCode 免费模型默认）" />
+            <span>API Key（自定义，可选）</span>
+            <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="留空即可；仅自定义模型需要" />
           </label>
           <label>
-            <span>模型</span>
-            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={DEFAULT_AI_MODEL} />
+            <span>模型（自定义，可选）</span>
+            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="留空 = 智能自动选择" />
           </label>
-          <div className="qq-ailab-model-chips">
-            {AI_MODEL_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                title={preset.hint}
-                onClick={() => setModel(preset.id)}
-                className={cn(model === preset.id && 'active')}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
           <p className="qq-ailab-model-note">
-            当前：{normalizeAiModelSelection(model)} · 歌词翻译优先使用这里的模型；免费额度不可用时会自动切换备用模型。
+            内置模型池：{AUTO_AI_PROVIDER_LABELS.join(' / ')}。默认根据实时健康度自动选择可用且中文表达更好的模型；
+            任一路由返回 402、429、超时或译文质量不达标，都会立即切换下一路，不会卡死在单个模型上。
+          </p>
+          <p className="qq-ailab-model-note">
+            当前：{hasCustomAiConfig(settings) ? `${settings.aiBaseUrl} · ${settings.aiModel}（自定义优先，失败自动切换内置池）` : '智能多模型自动选择（无需 API Key）'}
           </p>
           <div className="qq-ailab-config-actions">
             <button type="button" className="primary" onClick={saveConfig}>保存配置</button>
@@ -293,6 +312,7 @@ export function MobileAiLabPage() {
               {testing ? <Loader2 size={14} className="spin" /> : null}
               {testing ? '测试中…' : '测试连接'}
             </button>
+            <button type="button" onClick={useAutoConfig}>恢复智能自动</button>
           </div>
           {testText && <div className="qq-ailab-test">{testText}</div>}
         </div>

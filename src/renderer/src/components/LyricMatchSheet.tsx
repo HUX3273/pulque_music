@@ -92,8 +92,8 @@ function buildPreview(lyric: string, tlyric: string, track: Track, aiTranslated:
 }
 
 function channelText(channel?: AiTranslateChannel): string {
-  if (channel === 'configured') return 'AI 实验室模型'
-  if (channel === 'free') return '公共免费大模型'
+  if (channel === 'configured') return 'AI 实验室自定义模型'
+  if (channel === 'free') return '智能多模型'
   if (channel === 'fallback') return '旧版在线翻译'
   return '已保存译文'
 }
@@ -309,7 +309,7 @@ export function LyricMatchSheet() {
     aiJobsRef.current.set(candidateId, controller)
     setAiStates((prev) => ({
       ...prev,
-      [candidateId]: { phase: 'loading', done: 0, total: 0, channel: 'configured' }
+      [candidateId]: { phase: 'loading', done: 0, total: 0, channel: 'free' }
     }))
     translateLyricToChinese(candidate, track, {
       settings: useSettingsStore.getState().settings,

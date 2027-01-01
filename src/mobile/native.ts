@@ -58,8 +58,8 @@ export interface PulqueNativePlugin {
   downloadUpdateApk(options: { url: string; headers?: Record<string, string>; fileName?: string }): Promise<{ path: string; size: number }>
   installApk(options: { path: string }): Promise<void>
   setStatusBarTheme(options: { theme: string }): Promise<void>
-  updatePlaybackState(options: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number }): Promise<void>
-  updatePlaybackProgress(options: { position: number; isPlaying: boolean }): Promise<void>
+  updatePlaybackState(options: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number; rate?: number }): Promise<void>
+  updatePlaybackProgress(options: { position: number; isPlaying: boolean; rate?: number }): Promise<void>
   stopPlaybackService(): Promise<void>
   isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean; powerSaveMode?: boolean }>
   requestIgnoreBatteryOptimizations(): Promise<void>
@@ -81,7 +81,7 @@ export interface PulqueNativePlugin {
     headers?: Record<string, string>
     body?: string
     timeoutMs?: number
-  }): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: string }>
+  }): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: string; retryAfter?: string }>
 }
 
 export const PulqueNative = registerPlugin<PulqueNativePlugin>('PulqueNative')

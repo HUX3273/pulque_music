@@ -2672,6 +2672,8 @@ public class PulqueNativePlugin extends Plugin {
             intent.putExtra("isFavorite", Boolean.TRUE.equals(call.getBoolean("isFavorite", false)));
             intent.putExtra("duration", call.getDouble("duration", 0.0).longValue());
             intent.putExtra("position", call.getDouble("position", 0.0).longValue());
+            Double rateRaw = call.getDouble("rate", 1.0);
+            intent.putExtra("rate", rateRaw == null ? 1.0f : rateRaw.floatValue());
             // 仅播放态才要求 5 秒内 startForeground；冷启动恢复“暂停态”时主线程首帧可能很慢，
             // 用 startForegroundService 会被系统判定超时（Context.startForegroundService() did not then call startForeground）而崩溃。
             if (Build.VERSION.SDK_INT >= 26 && playing) {
@@ -2688,12 +2690,26 @@ public class PulqueNativePlugin extends Plugin {
 
     @PluginMethod
     public void updatePlaybackProgress(PluginCall call) {
+        long position = call.getDouble("position", 0.0).longValue();
+        boolean playing = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
+        Double rateRaw = call.getDouble("rate", 1.0);
+        float rate = rateRaw == null ? 1.0f : rateRaw.floatValue();
+        // 服务已在运行时走同进程直写，完全避免高频 startService 触发后台启动限制与 AMS 唤醒
+        if (PlaybackService.applyProgressFromPlugin(position, playing, rate)) {
+            call.resolve();
+            return;
+        }
         try {
             Intent intent = new Intent(getContext(), PlaybackService.class);
             intent.setAction(PlaybackService.ACTION_PROGRESS);
-            intent.putExtra("position", call.getDouble("position", 0.0).longValue());
-            intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
-            getContext().startService(intent);
+            intent.putExtra("position", Math.max(0, position));
+            intent.putExtra("isPlaying", playing);
+            intent.putExtra("rate", rate);
+            if (Build.VERSION.SDK_INT >= 26 && playing) {
+                getContext().startForegroundService(intent);
+            } else {
+                getContext().startService(intent);
+            }
         } catch (Exception ignored) {
         }
         call.resolve();
@@ -2847,6 +2863,7 @@ public class PulqueNativePlugin extends Plugin {
             String etag = response.header("ETag");
             String lastModified = response.header("Last-Modified");
             String contentLength = response.header("Content-Length");
+            String retryAfter = response.header("Retry-After");
             response.close();
             JSObject ret = new JSObject();
             ret.put("status", status);
@@ -2854,6 +2871,7 @@ public class PulqueNativePlugin extends Plugin {
             ret.put("etag", etag != null ? etag : "");
             ret.put("lastModified", lastModified != null ? lastModified : "");
             ret.put("contentLength", contentLength != null ? contentLength : "");
+            ret.put("retryAfter", retryAfter != null ? retryAfter : "");
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());

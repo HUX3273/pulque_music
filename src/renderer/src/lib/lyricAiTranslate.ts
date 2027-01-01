@@ -1,5 +1,6 @@
 import type { LyricCandidate, Track } from '@shared/types'
-import { DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
+import { hasCustomAiConfig, normalizeAiSettings } from '@shared/aiModels'
+import { pooledChat, type CustomAiChatConfig } from './aiPool'
 import { parseLyrics, type ParsedLyrics } from './lrc'
 
 export type AiTranslateChannel = 'configured' | 'free' | 'fallback'
@@ -31,11 +32,7 @@ export interface AiLyricTranslationResult {
   channel: AiTranslateChannel
 }
 
-const FREE_ENDPOINT = 'https://text.pollinations.ai/openai'
 const CHUNK_SIZE = 16
-const FREE_TIMEOUT_MS = 60_000
-const CONFIGURED_TIMEOUT_MS = 80_000
-const FREE_RETRY_DELAYS = [1500, 3500]
 const TRANSLATION_CACHE_LIMIT = 10
 const PROMPT_CHAR_BUDGET = 13_500
 const MIN_REFERENCE_CHARS = 900
@@ -109,24 +106,6 @@ function isAbortError(err: unknown): boolean {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError()
-}
-
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(abortError())
-      return
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(abortError())
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 function countMatches(text: string, re: RegExp): number {
@@ -217,6 +196,12 @@ function cleanTranslationItem(value: string): string {
   ) {
     text = text.slice(1, -1).trim()
   }
+  // 部分模型喜欢在中文词之间插入空格表示停顿，展示在单行双语歌词里会显得断裂；
+  // 只去掉汉字与汉字、汉字与中文标点之间的空格，保留英文/数字之间的正常空格。
+  text = text
+    .replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '$1')
+    .replace(/([\u3400-\u9fff])\s+(?=[，。！？、；：）》】」』”’])/g, '$1')
+    .replace(/([，。！？、；：（《【「『“‘])\s+(?=[\u3400-\u9fff])/g, '$1')
   return text
 }
 
@@ -529,164 +514,24 @@ export function buildTranslationMessages(
   ]
 }
 
-const POLISH_SYSTEM_PROMPT = [
-  '你是一位资深中文歌词润色编辑。请根据原文，对机器翻译草稿逐行润色为自然、准确、有画面感的简体中文歌词。',
-  '要求：',
-  '1. 忠实原意与意象，不添加原文没有的信息，不扩写成解释。',
-  '2. 消除机翻腔、重复字词、生硬语序和欧化长句；让每行像真正的中文歌词，简洁上口，适合单行双语歌词展示。',
-  '3. 同一段中重复出现的原文或相同意象译法保持一致；原文已是中文的行原样保留。',
-  '4. 只输出合法 JSON 对象 {"translations":["第1行译文",...]}，长度必须严格等于原文行数，逐项一一对应；不要 Markdown、解释、序号或任何额外文字。'
-].join('\n')
-
-function buildPolishMessages(
-  track: Pick<Track, 'name' | 'artist'>,
-  chunk: string[],
-  draft: string[]
-): { role: string; content: string }[] {
-  const artists = (track.artist || []).filter(Boolean).join(' / ')
-  const user = [
-    `歌曲：《${track.name || '未知歌曲'}》${artists ? ` — ${artists}` : ''}`,
-    '目标语言：简体中文',
-    '',
-    `<translate_lines count="${chunk.length}">`,
-    JSON.stringify(chunk),
-    '</translate_lines>',
-    '',
-    '<draft_translations>',
-    JSON.stringify(draft),
-    '</draft_translations>',
-    '',
-    `请结合原文逐行润色草稿，只输出 {"translations":[...]}，恰好 ${chunk.length} 项，逐项对应，不要输出其他文字。`
-  ].join('\n')
-  return [
-    { role: 'system', content: POLISH_SYSTEM_PROMPT },
-    { role: 'user', content: user }
-  ]
-}
-
-/** 免费备用模型（Nemotron 轻量版）翻译后追加一轮中文润色，显著改善机翻腔与生硬表达；失败时回退到初稿。 */
-async function polishFreeDraft(
-  track: Pick<Track, 'name' | 'artist'>,
-  chunk: string[],
-  draft: string[],
-  signal?: AbortSignal
-): Promise<string[] | null> {
-  try {
-    throwIfAborted(signal)
-    const text = await requestFree(buildPolishMessages(track, chunk, draft), signal, { attempts: 1, timeoutMs: 35_000 })
-    const parsed = parseTranslationArray(text, chunk.length)
-    if (!parsed) return null
-    const quality = evaluateTranslationQuality(chunk, parsed)
-    if (!quality.ok) return null
-    return parsed
-  } catch (err) {
-    if (signal?.aborted || isAbortError(err)) throw err
-    return null
-  }
-}
-
-async function requestConfigured(
-  settings: AiTranslateSettings,
-  messages: { role: string; content: string }[],
-  maxTokens: number,
-  signal?: AbortSignal
-): Promise<string> {
-  throwIfAborted(signal)
-  const chat = window.pulque?.ai?.chat
-  if (typeof chat !== 'function') throw new Error('当前环境未提供 AI 接口')
-  const model = normalizeAiModelSelection(settings.aiModel)
-  const res = await chat({
-    baseUrl: String(settings.aiBaseUrl || 'https://opencode.ai/zen/v1').trim().replace(/\/+$/, '') || 'https://opencode.ai/zen/v1',
-    apiKey: String(settings.aiApiKey || 'public').trim() || 'public',
+/**
+ * 解析用户自定义模型：仅当 AI 实验室填写了非默认 Base URL 与具体模型时启用；
+ * 自定义通道失败时 pooledChat 会自动降级到内置免费模型池，保证翻译可用。
+ */
+function resolveCustomProvider(settings: AiTranslateSettings): CustomAiChatConfig | null {
+  if (!hasCustomAiConfig(settings)) return null
+  const normalized = normalizeAiSettings(settings)
+  const baseUrl = String(normalized.aiBaseUrl || '').trim().replace(/\/+$/, '')
+  const model = String(normalized.aiModel || '').trim()
+  if (!baseUrl || baseUrl === 'auto' || !model || model === 'auto') return null
+  return {
+    baseUrl,
+    apiKey: String(normalized.aiApiKey || '').trim(),
     model,
-    messages,
-    temperature: 0.25,
-    maxTokens,
-    timeoutMs: CONFIGURED_TIMEOUT_MS
-  })
-  throwIfAborted(signal)
-  if (!res?.ok) throw new Error(String(res?.error || 'AI 请求失败'))
-  const text = String(res?.text || '').trim()
-  if (!text) throw new Error('AI 返回为空')
-  return text
-}
-
-async function requestFree(
-  messages: { role: string; content: string }[],
-  signal?: AbortSignal,
-  options: { attempts?: number; timeoutMs?: number; maxTokens?: number } = {}
-): Promise<string> {
-  const maxAttempts = Math.max(1, Math.min(3, options.attempts ?? 3))
-  const timeoutMs = Math.max(8000, Math.min(FREE_TIMEOUT_MS, options.timeoutMs ?? FREE_TIMEOUT_MS))
-  const maxTokens = Math.max(300, Math.min(1500, options.maxTokens ?? 1500))
-  let lastError: unknown = null
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    throwIfAborted(signal)
-    const controller = new AbortController()
-    const onAbort = () => controller.abort()
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs)
-    try {
-      const res = await fetch(FREE_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'openai',
-          messages,
-          temperature: 0.25,
-          max_tokens: maxTokens,
-          private: true
-        }),
-        signal: controller.signal
-      })
-      const raw = await res.text()
-      if (!res.ok) {
-        const err = new Error(
-          res.status === 429
-            ? '免费模型请求过于频繁（HTTP 429）'
-            : res.status === 413
-              ? '免费模型请求内容过长（HTTP 413）'
-              : `免费模型 HTTP ${res.status}`
-        )
-        lastError = err
-        if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts - 1) {
-          await abortableDelay(FREE_RETRY_DELAYS[Math.min(attempt, FREE_RETRY_DELAYS.length - 1)], signal)
-          continue
-        }
-        throw err
-      }
-      let data: any = null
-      try {
-        data = JSON.parse(raw || '')
-      } catch {
-        throw new Error('免费模型返回格式异常')
-      }
-      const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? data?.output_text ?? ''
-      const text = String(content || '').trim()
-      if (!text) throw new Error('免费模型返回为空')
-      return text
-    } catch (err) {
-      if (signal?.aborted) throw abortError()
-      if (isAbortError(err)) {
-        lastError = new Error('免费模型请求超时')
-        if (attempt < Math.min(1, maxAttempts - 1)) continue
-        throw lastError
-      }
-      lastError = err
-      // 5xx/429 已在上方带退避重试；这里对网络错误/解析为空再给一次机会
-      if (attempt < Math.min(1, maxAttempts - 1)) {
-        await abortableDelay(FREE_RETRY_DELAYS[Math.min(attempt, FREE_RETRY_DELAYS.length - 1)], signal)
-        continue
-      }
-      throw err
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-    }
+    timeoutMs: 60_000,
+    maxTokensCap: 4096
   }
-  throw lastError || new Error('免费模型不可用')
 }
-
 function chunkMaxTokens(chunk: string[], cap: number): number {
   const chars = chunk.reduce((sum, line) => sum + String(line || '').length, 0)
   return Math.max(2000, Math.min(cap, Math.round(chars * 2) + 1200))
@@ -701,80 +546,35 @@ async function translateChunk(
   state: { channel: AiTranslateChannel },
   signal?: AbortSignal
 ): Promise<string[]> {
-  let lastError: unknown = null
-  if (state.channel !== 'configured' && state.channel !== 'free') state.channel = 'configured'
-  if (state.channel === 'configured') {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      throwIfAborted(signal)
-      const hint =
-        attempt > 0
-          ? `上一次输出未通过校验（${lastError instanceof Error ? lastError.message.replace(/^配置模型/, '') : '格式或行数不符合要求'}）。请务必只返回合法 JSON 对象 {"translations":[...]}，恰好 ${chunk.length} 项、逐项对应，每行都是自然流畅的简体中文。`
-          : ''
-      let text = ''
-      try {
-        text = await requestConfigured(
-          settings,
-          buildTranslationMessages(track, allLines, chunk, start, hint),
-          chunkMaxTokens(chunk, 4096),
-          signal
-        )
-      } catch (err) {
-        if (signal?.aborted || isAbortError(err)) throw err
-        lastError = err
-        // 主模型额度不足/网络异常/鉴权失败时立即切换免费备用模型，不再重复等待
-        break
-      }
+  throwIfAborted(signal)
+  const custom = resolveCustomProvider(settings)
+  const result = await pooledChat<string[]>({
+    messages: buildTranslationMessages(track, allLines, chunk, start),
+    temperature: 0.25,
+    maxTokens: chunkMaxTokens(chunk, 4096),
+    signal,
+    preferCustom: custom,
+    validate: (text) => {
       const parsed = parseTranslationArray(text, chunk.length)
-      if (parsed) {
-        const quality = evaluateTranslationQuality(chunk, parsed)
-        if (quality.ok) return parsed
-        lastError = new Error(`配置模型返回的译文质量不合格（${quality.reason || '未通过校验'}）`)
-      } else {
-        lastError = new Error('配置模型返回的译文行数与原文不一致')
-      }
+      if (!parsed) return { ok: false, reason: '返回的译文行数与原文不一致' }
+      const quality = evaluateTranslationQuality(chunk, parsed)
+      if (!quality.ok) return { ok: false, reason: quality.reason || '译文未通过质量校验' }
+      return { ok: true, data: parsed }
     }
-    state.channel = 'free'
+  })
+  throwIfAborted(signal)
+  if (!result.ok) {
+    throw new Error(result.error || 'AI 翻译暂时不可用')
   }
-
-  if (state.channel === 'free') {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      throwIfAborted(signal)
-      const hint =
-        attempt > 0
-          ? `上一次输出未通过校验（${lastError instanceof Error ? lastError.message.replace(/^备用模型/, '') : '格式或行数不符合要求'}）。请务必只返回合法 JSON 对象 {"translations":[...]}，恰好 ${chunk.length} 项、逐项对应，每行都是自然流畅的简体中文。`
-          : ''
-      let text = ''
-      try {
-        text = await requestFree(buildTranslationMessages(track, allLines, chunk, start, hint), signal)
-      } catch (err) {
-        if (signal?.aborted || isAbortError(err)) throw err
-        lastError = err
-        break
-      }
-      const parsed = parseTranslationArray(text, chunk.length)
-      if (parsed) {
-        const quality = evaluateTranslationQuality(chunk, parsed)
-        if (quality.ok) {
-          const polished = await polishFreeDraft(track, chunk, parsed, signal)
-          return polished || parsed
-        }
-        lastError = new Error(`备用模型返回的译文质量不合格（${quality.reason || '未通过校验'}）`)
-      } else {
-        lastError = new Error('备用模型返回的译文行数与原文不一致')
-      }
-    }
-  }
-
-  // 宁可提示重试，也不自动用低质量机器翻译填充双语歌词；
-  // 恢复到 configured 便于用户重试时优先再次尝试主模型。
-  state.channel = 'configured'
-  throw lastError || new Error('AI 翻译暂时不可用')
+  state.channel = result.channel
+  return result.data
 }
-
 export function describeAiTranslateError(err: unknown): string {
   const message = String((err as any)?.message || err || '').trim()
   if (isAbortError(err) || /aborted|翻译已取消/i.test(message)) return 'AI 翻译已取消'
-  if (/429|FreeUsageLimit|quota|limit|频繁/i.test(message)) return 'AI 模型额度暂不可用，请稍后重试或在 AI 实验室更换模型'
+  if (/402|429|FreeUsageLimit|quota|limit|频繁|所有翻译模型.*(额度|受限|冷却)|Payment Required/i.test(message)) {
+    return 'AI 模型额度暂不可用，请稍后重试或在 AI 实验室更换模型'
+  }
   if (/在线翻译今日额度|MYMEMORY WARNING|USED ALL AVAILABLE/i.test(message)) return '在线翻译今日额度已用完，请稍后重试或在 AI 实验室配置自己的模型'
   if (/在线翻译请求超时/.test(message)) return '在线翻译响应超时，请检查网络后重试'
   if (/质量不合格|未译成中文|照抄原文|异常重复|扩写解释|遗漏的译文|解释性文字/.test(message)) return 'AI 返回的译文质量不达标，请重试或在 AI 实验室更换更智能的模型'
@@ -806,8 +606,8 @@ function unifyRepeatedLineTranslations(originals: string[], translations: string
 
 /**
  * 将候选歌词原文逐行翻译为简体中文并生成可直接配对的 tlyric。
- * 优先使用 AI 实验室设置中的模型（默认 DeepSeek V4.1 Flash Free）；
- * 不可用时切换公共免费模型（Pollinations）；两者都失败时提示重试，不再用低质量机翻凑数。
+ * 默认走内置多模型免费池（Vireonix / BlockRun / flm / APIsFreeLLM / Free.ai / Pollinations），
+ * 单个模型 402/429/超时/质量不佳会自动切换下一个；AI 实验室自定义模型优先，失败也会自动降级。
  */
 export async function translateLyricToChinese(
   candidate: Pick<LyricCandidate, 'lyric' | 'tlyric' | 'title' | 'artist'>,
@@ -825,7 +625,7 @@ export async function translateLyricToChinese(
   const lines = parsed.lines.map((line) => String(line.text || '').trim())
   const total = lines.length
   const settings: AiTranslateSettings = options.settings || {}
-  const state: { channel: AiTranslateChannel } = { channel: 'configured' }
+  const state: { channel: AiTranslateChannel } = { channel: resolveCustomProvider(settings) ? 'configured' : 'free' }
   const cacheKey = translationCacheKey(track, candidate.lyric || '')
   if (force) translationProgressCache.delete(cacheKey)
   const cached = translationProgressCache.get(cacheKey)
@@ -859,7 +659,7 @@ export async function translateLyricToChinese(
   unifyRepeatedLineTranslations(lines, translations)
   const finalQuality = evaluateTranslationQuality(lines, translations)
   if (!finalQuality.ok) {
-    throw new Error(`配置模型返回的译文质量不合格（${finalQuality.reason || '未通过校验'}）`)
+    throw new Error(`AI 返回的译文质量不合格（${finalQuality.reason || '未通过校验'}）`)
   }
   const tlyric = buildTranslatedTlyric(parsed, translations)
   const translatedCount = translations.filter((text, index) => {

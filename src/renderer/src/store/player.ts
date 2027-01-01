@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { PlayMode, PlayUrlResult, PlayerPersist, Settings, Track } from '@shared/types'
-import { audioEngine } from '@/lib/audio'
+import { audioEngine, isPlaybackBackgrounded } from '@/lib/audio'
 import { clamp, safeError } from '@/lib/utils'
 import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smartShuffle'
 import { useSettingsStore } from './settings'
@@ -101,6 +101,7 @@ let pendingPosition = 0
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let volumeTimer: ReturnType<typeof setTimeout> | null = null
 let lastPersistAt = 0
+let lastBackgroundTimeSync = 0
 let lastMarkerAt = 0
 /** 轻量播放进度记忆：同步写入 localStorage，防止进程被系统立即回收时异步 store 写入来不及落盘 */
 const PROGRESS_MARKER_KEY = 'pulque_player_progress_v1'
@@ -180,7 +181,10 @@ function saveProgressMarker(force = false): void {
     const s = usePlayerStore.getState()
     if (!s.hydrated || !s.currentTrack) return
     const now = Date.now()
-    if (!force && now - lastMarkerAt < 1000) return
+    // 息屏后台时不要再每秒同步写 localStorage（阻塞 WebView 渲染线程，是 1Hz 卡顿的来源之一）；
+    // 后台 15s 落一次盘即可，暂停/退出/切歌时仍会 force 立即写入。
+    const minInterval = isPlaybackBackgrounded() ? 15_000 : 1000
+    if (!force && now - lastMarkerAt < minInterval) return
     lastMarkerAt = now
     const live = s.isLoading ? null : audioEngine.getPlaybackTime()
     const posSec = Math.max(0, live != null ? live : s.currentTime / 1000)
@@ -964,6 +968,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audioEngine.seek(target)
     lastTimeUpdatePerf = performance.now()
     playbackSeekRevision++
+    resetPlaybackHealthWatchdog()
     pendingSeekGuard = {
       targetMs: target * 1000,
       at: performance.now(),
@@ -971,6 +976,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     if (!audioEngine.hasSource()) pendingPosition = target
     set({ currentTime: target * 1000 })
+    syncNativePlaybackProgress(target * 1000)
     saveProgressMarker(true)
     persistPlayer()
     if (resumeIfPaused && !s.isPlaying && !s.isLoading) {
@@ -1002,6 +1008,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const rate = clamp(r, 0.5, 2)
     audioEngine.setRate(rate)
     set({ rate })
+    resetPlaybackHealthWatchdog()
+    syncNativePlaybackProgress()
     persistPlayer()
   },
 
@@ -1384,6 +1392,21 @@ audioEngine.onTime = (seconds) => {
     }
   }
   lastTimeUpdatePerf = nowPerf
+  // 息屏/后台时 WebView 定时器会被系统合并成约 1Hz 的集中唤醒：
+  // 若每次 timeupdate 都同步写 localStorage、触发整棵 React 订阅链，会在音频主线程上
+  // 形成每秒一次的工作尖峰，轻则掉帧、重则让音频管线欠载表现为“一秒一顿”。
+  // 后台仅每 5s 校准一次 store，进度标记按 15s 节流（见 saveProgressMarker），
+  // 桌面歌词等需要平滑时间的调用在后台直接读音频元素实时位置。
+  if (isPlaybackBackgrounded()) {
+    const nowMs = Date.now()
+    if (nowMs - lastBackgroundTimeSync >= 5000) {
+      lastBackgroundTimeSync = nowMs
+      usePlayerStore.setState({ currentTime: ms })
+    }
+    saveProgressMarker()
+    return
+  }
+  lastBackgroundTimeSync = 0
   usePlayerStore.setState({ currentTime: ms })
   saveProgressMarker()
   if (Date.now() - lastPersistAt > 10_000) {
@@ -1414,6 +1437,19 @@ const HEALTH_LOW_RATE_WINDOW_MS = 3500
 const HEALTH_STALL_MS = 10000
 const HEALTH_RECOVER_COOLDOWN_MS = 12_000
 
+/**
+ * 清空播放健康采样（切歌/循环重播/seek/暂停后再播时必须调用）。
+ * 否则后台 10s 心跳拿“上一次循环的旧位置”和“这一次循环的新位置”比较，
+ * 可能把一次正常的循环/跳转误判成 10s 停滞，从而主动 reload 音频造成可听见的断音。
+ */
+function resetPlaybackHealthWatchdog(): void {
+  healthSampleAt = 0
+  healthSamplePos = -1
+  healthLastAdvanceAt = 0
+  healthLastPos = -1
+  healthLowRateStreak = 0
+}
+
 async function recoverPlaybackHealth(reason: string, positionSec: number): Promise<void> {
   if (healthRecovering || appExiting) return
   const s = usePlayerStore.getState()
@@ -1425,11 +1461,7 @@ async function recoverPlaybackHealth(reason: string, positionSec: number): Promi
   healthRecovering = true
   healthLastRecoverAt = now
   healthRecoverCount += 1
-  healthSampleAt = 0
-  healthSamplePos = -1
-  healthLastAdvanceAt = 0
-  healthLastPos = -1
-  healthLowRateStreak = 0
+  resetPlaybackHealthWatchdog()
   try {
     let index = s.currentIndex
     if (index < 0 || !s.queue[index] || s.queue[index].source !== s.currentTrack.source || s.queue[index].id !== s.currentTrack.id) {
@@ -1454,11 +1486,7 @@ export function checkPlaybackHealth(trigger = 'timer'): boolean {
   if (appExiting) return false
   const s = usePlayerStore.getState()
   if (!s.isPlaying || !s.currentTrack || s.isLoading || healthRecovering) {
-    healthSampleAt = 0
-    healthSamplePos = -1
-    healthLastAdvanceAt = 0
-    healthLastPos = -1
-    healthLowRateStreak = 0
+    resetPlaybackHealthWatchdog()
     return false
   }
   const a = audioEngine.audio
@@ -1535,12 +1563,38 @@ export function getActualPlaybackPositionSec(): number {
 }
 
 /**
+ * 仅在状态真正变化（seek / 倍速变化 / 回前台 / 10s 保活心跳）时同步一次原生进度。
+ * 原生 PlaybackService 用 PlaybackState 的 position + speed 自行外推，不再需要 JS 每秒回报。
+ */
+export function syncNativePlaybackProgress(overridePositionMs?: number): void {
+  try {
+    const playback = (window as any).pulque?.playback
+    if (!playback?.updateProgress) return
+    const s = usePlayerStore.getState()
+    const live = audioEngine.getPlaybackTime()
+    const posMs = overridePositionMs != null ? overridePositionMs : live != null ? live * 1000 : s.currentTime
+    playback.updateProgress({
+      position: Number.isFinite(posMs) ? posMs : s.currentTime,
+      isPlaying: s.isPlaying,
+      rate: s.rate
+    })
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * 桌面歌词专用：在两次 timeupdate 之间按单调时钟外推当前播放位置，
  * 让悬浮歌词的逐字高亮与音频保持同步，避免最多约 250ms 的 timeupdate 采样延迟；
  * 后台 WebView 定时器被系统节流时允许外推到 2 秒，下次 timeupdate 会立即校准。
  */
 export function getSmoothPlaybackTimeMs(): number {
   const s = usePlayerStore.getState()
+  // 后台不再逐次 timeupdate 更新 store，这里直接读音频元素实时位置，保证悬浮歌词/通知同步不滞后
+  if (isPlaybackBackgrounded()) {
+    const live = audioEngine.getPlaybackTime()
+    if (live != null) return Math.max(0, live * 1000)
+  }
   const nowPerf = performance.now()
   if (!s.isPlaying) {
     smoothRevision = playbackSeekRevision
@@ -1599,16 +1653,20 @@ audioEngine.onWaiting = () => {
 audioEngine.onPlaying = () => {
   if (appExiting) return
   lastTimeUpdatePerf = performance.now()
+  resetPlaybackHealthWatchdog()
   usePlayerStore.setState({ isPlaying: true, isLoading: false, isBuffering: false, error: null })
 }
 audioEngine.onPause = (unexpected) => {
   if (appExiting) return
+  resetPlaybackHealthWatchdog()
   const s = usePlayerStore.getState()
   if (s.isLoading) return
   // 音频焦点（其他应用播放/来电/导航打断）与切后台挂起统一由 Chromium WebView 原生处理：
   // 这里只同步真实播放状态，不再在切后台时保留假的“播放中”，也不在回前台时强行抢焦点续播。
   if (s.isPlaying || !unexpected) {
-    usePlayerStore.setState({ isPlaying: false })
+    const live = audioEngine.getPlaybackTime()
+    usePlayerStore.setState(live != null ? { isPlaying: false, currentTime: live * 1000 } : { isPlaying: false })
+    syncNativePlaybackProgress()
   }
   saveProgressMarker(true)
   persistPlayer()

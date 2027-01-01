@@ -151,10 +151,20 @@ function ShuageLyrics({
       lastScroll = -1
     }
 
+    let stopped = false
+    const isBackground = () => document.documentElement.classList.contains('app-background')
+    const schedule = () => {
+      if (stopped || isBackground()) {
+        raf = 0
+        return
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
     const tick = () => {
-      // 切后台/横滑切页时不做任何样式写入，把主线程让给手势与后台音频
-      if (document.documentElement.classList.contains('app-background')) {
-        raf = window.requestAnimationFrame(tick)
+      if (stopped) return
+      // 切后台/锁屏时完全停掉扫色 rAF，避免隐藏页面按 1Hz 节流唤醒时仍写样式和音频管线抢主线程
+      if (isBackground()) {
+        raf = 0
         return
       }
       const nowMs = getSmoothPlaybackTimeMs()
@@ -219,11 +229,21 @@ function ShuageLyrics({
           trackEl.style.transform = `translate3d(${(-next).toFixed(2)}px, 0, 0)`
         }
       }
-      raf = window.requestAnimationFrame(tick)
+      schedule()
     }
+    const resume = () => {
+      if (stopped || raf || isBackground()) return
+      lastRatio = -1
+      tick()
+    }
+    window.addEventListener('pulque:native-foreground', resume)
+    document.addEventListener('visibilitychange', resume)
     tick()
     return () => {
+      stopped = true
       window.cancelAnimationFrame(raf)
+      window.removeEventListener('pulque:native-foreground', resume)
+      document.removeEventListener('visibilitychange', resume)
       clearSweep()
     }
   }, [canSweep, parsed, view.index, view.current, tokens])

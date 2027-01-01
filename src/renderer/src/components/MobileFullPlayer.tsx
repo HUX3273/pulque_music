@@ -414,6 +414,15 @@ function MobileLyricPreview({
     let last = -1
     let hostEl: HTMLElement | null = null
     let ro: ResizeObserver | null = null
+    let stopped = false
+    const isBackground = () => document.documentElement.classList.contains('app-background')
+    const schedule = () => {
+      if (stopped || isBackground()) {
+        raf = 0
+        return
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
     if (typeof ResizeObserver !== 'undefined' && line?.parentElement) {
       ro = new ResizeObserver(() => {
         meta = measure(textRef.current)
@@ -426,12 +435,19 @@ function MobileLyricPreview({
       ro.observe(line.parentElement)
     }
     const tick = () => {
+      if (stopped) return
+      // 息屏/切后台时彻底停掉封面页歌词扫色 rAF，避免后台按 1Hz 节流唤醒时仍改写样式、与音频解码争抢主线程
+      if (isBackground()) {
+        raf = 0
+        last = -1
+        return
+      }
       const el = textRef.current
       if (el) {
         if (!hostEl) hostEl = el.closest('.mobile-full-player') as HTMLElement | null
         // 横滑三页手势及落页吸附期间暂停封面歌词预览扫色，避免和切页动画争抢主线程
         if (hostEl?.classList.contains('dragging') || hostEl?.classList.contains('settling')) {
-          raf = window.requestAnimationFrame(tick)
+          schedule()
           return
         }
         const nowMs = getSmoothPlaybackTimeMs() + offsetMs
@@ -444,11 +460,21 @@ function MobileLyricPreview({
         applyScroll(meta, ratio, false)
         applyScroll(tmeta, ratio, true)
       }
-      raf = window.requestAnimationFrame(tick)
+      schedule()
     }
+    const resume = () => {
+      if (stopped || raf || isBackground()) return
+      last = -1
+      tick()
+    }
+    window.addEventListener('pulque:native-foreground', resume)
+    document.addEventListener('visibilitychange', resume)
     tick()
     return () => {
+      stopped = true
       window.cancelAnimationFrame(raf)
+      window.removeEventListener('pulque:native-foreground', resume)
+      document.removeEventListener('visibilitychange', resume)
       ro?.disconnect()
       textRef.current?.style.removeProperty('--lyric-progress')
       if (textRef.current) textRef.current.style.transform = ''

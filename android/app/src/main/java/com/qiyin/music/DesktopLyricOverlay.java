@@ -118,12 +118,11 @@ public class DesktopLyricOverlay {
                 frameLoopActive = false;
                 return;
             }
-            // 息屏后窗口已不可见，停止 60fps 逐字插值与重复重绘，避免悬浮窗在后台空转抢占 CPU；
-            // 亮屏后自动恢复。
+            // 息屏后窗口已不可见，停止 60fps 逐字插值并彻底移除定时轮询，避免悬浮窗在后台空转抢占 CPU；
+            // 亮屏后由播放状态同步（applyStateInternal → syncFrameLoop）自动恢复。
             if (!isScreenInteractive()) {
                 frameLoopActive = false;
                 handler.removeCallbacks(this);
-                if (karaoke && playing && !hiding) handler.postDelayed(this, 500);
                 return;
             }
             updateProgressFrame();
@@ -991,15 +990,9 @@ public class DesktopLyricOverlay {
     private void syncFrameLoop() {
         boolean need = attached && karaoke && playing && !hiding;
         if (!isScreenInteractive()) {
-            // 息屏期间只保留低频亮屏探测，不进行 60fps 绘制
-            if (need) {
-                frameLoopActive = false;
-                handler.removeCallbacks(frameRunnable);
-                handler.postDelayed(frameRunnable, 500);
-            } else if (frameLoopActive) {
-                frameLoopActive = false;
-                handler.removeCallbacks(frameRunnable);
-            }
+            // 息屏期间彻底停止 500ms 轮询，等亮屏后的状态同步再恢复，避免后台高频 handler 唤醒
+            frameLoopActive = false;
+            handler.removeCallbacks(frameRunnable);
             return;
         }
         if (need) {

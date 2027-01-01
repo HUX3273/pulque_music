@@ -328,13 +328,16 @@ export function installMobileShim(): void {
           const maxTokens = Number.isFinite(maxTokensRaw) ? Math.max(64, Math.min(8192, Math.round(maxTokensRaw))) : 1400
           const timeoutRaw = Number(options?.timeoutMs)
           const timeoutMs = Number.isFinite(timeoutRaw) ? Math.max(5000, Math.min(120000, Math.round(timeoutRaw))) : 30000
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 16; PQMusic/1.8.9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
+          }
+          const apiKey = String(options?.apiKey || '').trim()
+          if (apiKey) headers.Authorization = `Bearer ${apiKey}`
           const res = await PulqueNative.webdavRequest({
             url: `${base}/chat/completions`,
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${String(options?.apiKey || 'public')}`
-            },
+            headers,
             body: JSON.stringify({
               model: String(options?.model || DEFAULT_AI_MODEL),
               messages: Array.isArray(options?.messages) ? options.messages : [],
@@ -343,15 +346,27 @@ export function installMobileShim(): void {
             }),
             timeoutMs
           })
-          if (res.status < 200 || res.status >= 300) return { ok: false, error: `HTTP ${res.status}：${String(res.text || '').slice(0, 200)}` }
+          if (res.status < 200 || res.status >= 300) {
+            return {
+              ok: false,
+              status: res.status,
+              retryAfter: (res as any).retryAfter || undefined,
+              error: `HTTP ${res.status}：${String(res.text || '').slice(0, 300)}`
+            }
+          }
           let data: any = null
           try {
             data = JSON.parse(res.text || '')
           } catch {
-            return { ok: false, error: 'AI 返回了无法解析的数据' }
+            return { ok: false, status: res.status, error: 'AI 返回了无法解析的数据' }
           }
-          const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || data?.output_text || ''
-          return { ok: true, text: String(content) }
+          const rawContent = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? data?.output_text ?? ''
+          const content = Array.isArray(rawContent)
+            ? rawContent
+                .map((part: any) => (typeof part === 'string' ? part : String(part?.text || part?.content || '')))
+                .join('')
+            : String(rawContent || '')
+          return { ok: true, status: res.status, text: content }
         } catch (err: any) {
           return { ok: false, error: String(err?.message || err) }
         }

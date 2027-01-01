@@ -3,7 +3,7 @@ import type { DesktopLyricPayload, LocalChangeEvent, Track } from '@shared/types
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { useLibraryStore, flushLibraryPersistence } from '@/store/library'
-import { checkPlaybackHealth, getActualPlaybackPositionSec, getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover } from '@/store/player'
+import { checkPlaybackHealth, getActualPlaybackPositionSec, getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover, syncNativePlaybackProgress } from '@/store/player'
 import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResources'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore } from '@/store/sync'
@@ -345,7 +345,37 @@ export default function App() {
   const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
   const queueLength = usePlayerStore((s) => s.queue.length)
+  const rate = usePlayerStore((s) => s.rate)
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
+  // 后台/息屏时彻底停掉 JS 1s 定时器：原生前台服务负责保活与 MediaSession 进度外推，
+  // 只在原生 10s 心跳里唤醒页面做一次健康检查，避免每秒唤醒 WebView/音频线程造成“一秒一顿”。
+  const [appBackgrounded, setAppBackgrounded] = useState(() => {
+    try {
+      return document.documentElement.classList.contains('app-background') || document.visibilityState === 'hidden'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    const sync = () => {
+      try {
+        setAppBackgrounded(document.documentElement.classList.contains('app-background') || document.visibilityState === 'hidden')
+      } catch {
+        setAppBackgrounded(document.visibilityState === 'hidden')
+      }
+    }
+    const onBackground = () => setAppBackgrounded(true)
+    const onForeground = () => setAppBackgrounded(false)
+    window.addEventListener('pulque:native-background', onBackground)
+    window.addEventListener('pulque:native-foreground', onForeground)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('pulque:native-background', onBackground)
+      window.removeEventListener('pulque:native-foreground', onForeground)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
 
   useEffect(() => {
     reconcileCoverOverrides(coverOverrides)
@@ -833,6 +863,7 @@ export default function App() {
       const overrideCover = currentTrack ? effectiveCoverOverride(currentTrack, useLibraryStore.getState().coverOverrides, songIdentityKey(currentTrack))?.url || '' : ''
       const effectiveCover =
         resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || fallbackCoverUrl(currentTrack)
+      const livePos = getActualPlaybackPositionSec() * 1000
       playback.updateState?.({
         title: currentTrack.name,
         artist: currentTrack.artist.join(' / ') || '未知歌手',
@@ -841,7 +872,8 @@ export default function App() {
         isPlaying,
         isFavorite,
         duration: duration || currentTrack.duration || 0,
-        position: usePlayerStore.getState().currentTime || 0
+        position: Number.isFinite(livePos) ? livePos : usePlayerStore.getState().currentTime || 0,
+        rate: usePlayerStore.getState().rate || 1
       })
     }
     applyPlaybackState()
@@ -860,35 +892,32 @@ export default function App() {
       unsub?.()
       if (raf) window.cancelAnimationFrame(raf)
     }
-  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides])
+  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides, rate])
 
+  // 前台：仅用纯 JS 1s 做健康检查；原生通知栏/锁屏进度由 PlaybackService 按 position + speed 自行外推，
+  // 不再每秒跨桥 startService。后台/息屏直接停掉此定时器，由原生 10s 心跳统一唤醒。
   useEffect(() => {
     if (!isMobileApp() || !currentTrack || quitInFlightRef.current) return
-    const playback = (window.pulque as any).playback
-    if (!playback?.updateProgress) return
+    if (appBackgrounded) return
+    syncNativePlaybackProgress()
+    if (usePlayerStore.getState().isPlaying) checkPlaybackHealth('foreground')
     const timer = window.setInterval(() => {
       if (quitInFlightRef.current) return
       const p = usePlayerStore.getState()
       if (p.isPlaying) checkPlaybackHealth('timer')
-      const posMs = getActualPlaybackPositionSec() * 1000
-      playback.updateProgress({ position: Number.isFinite(posMs) ? posMs : p.currentTime || 0, isPlaying: p.isPlaying })
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [currentTrack?.id, currentTrack?.source])
+  }, [currentTrack?.id, currentTrack?.source, appBackgrounded])
 
-  // 锁屏/长时间后台时，Chromium 会把页面定时器节流到分钟级；
-  // 原生前台服务每 12s 无进度回报就主动派发此事件，用来同步进度并触发播放健康看门狗。
+  // 锁屏/长时间后台时 Chromium 会把页面定时器节流；原生前台服务每 10s 派发一次心跳，
+  // 用于做播放健康检查并按真实位置校准一次通知栏进度。
   useEffect(() => {
     if (!isMobileApp()) return
     const onNativeKeepAlive = () => {
       if (quitInFlightRef.current) return
       const p = usePlayerStore.getState()
       if (p.isPlaying) checkPlaybackHealth('keepalive')
-      const posMs = getActualPlaybackPositionSec() * 1000
-      ;(window.pulque as any).playback?.updateProgress?.({
-        position: Number.isFinite(posMs) ? posMs : p.currentTime || 0,
-        isPlaying: p.isPlaying
-      })
+      syncNativePlaybackProgress()
     }
     window.addEventListener('pulque:native-keepalive', onNativeKeepAlive)
     return () => window.removeEventListener('pulque:native-keepalive', onNativeKeepAlive)

@@ -47,3 +47,25 @@
 - 切歌不卡进度：在封面页播放旧歌中途点下一首切歌，待新歌播放后滑入歌词页，不点击任何歌词，连续截帧 2–3 秒：当前行高亮/扫色进度必须随时间推进；不得停留在上一首行号或旧进度，也不得需要点歌词才恢复。
 - AI 翻译：重新搜词→选择仅原文外文候选→AI 翻译：loading 显示 `AI 正在翻译 … 行`；默认使用 `deepseek-v4.1-flash-free`（历史设置自动升级），主模型 429 时自动切公共免费大模型并完成两段式润色；完成后质量门禁通过，预览必须为自然中文且无照抄原文/解释/重复字词；不再出现「旧版在线翻译」自动兜底（除非读取旧版已存 override）。验收截图：`D:\AndroidDev\s8a.png`、`D:\AndroidDev\s8b.png`（免费大模型初稿完成）、`D:\AndroidDev\t3.png`（重新生成后润色修正重复字词）。
 - 应用后：点击「应用歌词 + AI 翻译」关闭子页并回到歌词页，双语歌词按原时间轴对齐；歌词设置与翻译开关行为正常。验收截图：`D:\AndroidDev\s10.png`。
+
+## 9. 息屏后台播放 1Hz 治理与翻译多模型容错（1.8.9+）
+
+### 息屏/后台播放验收（模拟器 `emulator-5554`，Android 16，1.8.9 versionCode 59）
+
+- 现象基线（1.8.8 及以前）：亮屏每 1s 触发一次 `ACTION_PROGRESS` 服务调用与 MediaSession 更新；息屏后 `top` 采样 app CPU 常在 3.2%–8.0%，原生日志每秒多条 `MediaSessionService.onSessionPlaybackStateChanged` 与 `MediaPlayerWrapper` 刷屏；`lastStartId` 每秒递增；12s 测试曲循环时 10s 后还会被健康看门狗误判 `stalled` 并重新 load（hook `HTMLMediaElement.pause/play` 栈指向 `recoverPlaybackHealth`）。
+- 1.8.9 修复后实测（同一模拟器，播放 3 分多钟在线/本地曲目）：
+  - 息屏 40 秒：`PlaybackService` 的 `lastStartId` **46 → 46 保持不变**（没有一次每秒 `startService`）；
+  - `onSessionPlaybackStateChanged` 40 秒内仅 **4 次**（严格每 10s 一次原生心跳进度校准），位置 `78773 → 88507 → 98563 → 108518 ms`，每 10s 推进约 9.95s；
+  - hook `HTMLMediaElement.pause/play` 记录为空（无切歌/循环/seek 时不再发生任何主动重载/断音）；
+  - `mWakefulness=Asleep` 下 `PARTIAL_WAKE_LOCK 'PulqueMusic:Playback'`、`WifiLock{Streaming}`、`WifiLock{StreamingPerf}`、`WifiLock{StreamingLowLatency}` 均持有；
+  - 息屏 `top` 采样 app CPU 降至 **2.3%–3.5%**（较基线明显下降）；
+  - 息屏媒体键 `cmd media_session dispatch pause/play` 正常暂停/恢复；暂停时前台服务与锁释放，恢复后重新持有；解锁回前台 UI 与歌词/进度同步正常。
+- 回归检查：前台切歌、seek、倍速、通知栏/锁屏控制、桌面歌词、自动下一首正常；`app-background` 类下 rAF 全部停止，回前台恢复。
+- 自动化：`npm run typecheck` 通过；`npm test` 37 文件 / 213 用例通过（含新增 `tests/unit/ai-pool.test.ts` 4 例与更新后的歌词翻译 17 例）。
+
+### 翻译多模型容错验收
+
+- 真机网络（模拟器 Android）：5 个主池通道直连返回 — Vireonix 200/1.98s、BlockRun 429/0.97s（容量瞬时耗尽）、flm 200/2.20s、APIsFreeLLM 200/1.13s、Free.ai 200/4.63s；BlockRun 429 被池自动跳过切到下一路成功。
+- UI 端到端：AI 实验室配置页显示内置模型池与「当前：智能多模型自动选择（无需 API Key）」；点击「测试连接」显示「连接成功（Vireonix Qwen）：OK」。
+- 重新搜词 → `Someone Like You` 仅原文候选 → AI 翻译：6s 时 `32 / 51` 行，约 12s 完成 `49 行译文 · 智能多模型`，无 HTTP 402/429；应用后歌词页双语正常（例：「我快要撑不住了」「我说不清自己身在哪个城市」「那些街道和楼宇」「我的往事在眼前浮现」）。
+- 单测：`ai-pool.test.ts` 覆盖 402→429→成功切换与成功通道粘性、全部限额冷却不再请求、译文校验失败切下一路、自定义失败自动降级；`lyric-ai-translate.test.ts` 覆盖旧版 OpenCode 默认配置迁移、402 自动切换、自定义优先/失败降级。

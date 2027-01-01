@@ -236,3 +236,38 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 
 
 
+
+## 17. 1.8.9：息屏后台播放 1Hz 链路治理与歌词翻译多模型容错
+
+### 息屏/后台播放（`PlaybackService.java`、`PulqueNativePlugin.java`、`App.tsx`、`store/player.ts`、`lib/audio.ts`、`DesktopLyricOverlay.java`）
+
+- **根因**：旧版后台存在多条 1Hz 唤醒链路：
+  1. `App.tsx` 每 1s 调 `playback.updateProgress` → Capacitor 桥 → `startService(ACTION_PROGRESS)` → `PlaybackService` 重设 wake/Wi-Fi 锁、刷新 MediaSession；
+  2. `audioEngine.onTime` 每次 `timeupdate` 触发 `saveProgressMarker()`，后台被 Chromium 合并到约 1Hz 后表现为每秒一次同步 `localStorage.setItem`；
+  3. 封面页歌词预览 rAF、刷歌 rAF 在 `app-background` 下仍按隐藏页 1Hz 节拍重排；桌面歌词悬浮窗在息屏时仍 500ms 轮询亮屏状态；
+  4. 健康看门狗采样状态未在切歌/循环/seek 时清零，后台 10s 心跳会把跨循环位置对比误判为停滞并主动 reload 音频造成断音。
+- **修复**：
+  - 原生 `PlaybackService` 的 `PlaybackState` 改为携带真实倍速（`rate`，`speed=playbackRate`），系统自行外推进度；`ACTION_UPDATE` / `ACTION_PROGRESS` 同步倍速。
+  - `PulqueNativePlugin.updatePlaybackProgress` 在服务存活时走同进程 `PlaybackService.applyProgressFromPlugin` 直接更新，不再 `startService`；服务未启动时才回退 FGS/Service。
+  - `App.tsx` 后台停掉 1s 定时器；前台 1s 仅做纯 JS 健康检查，不再每秒跨桥同步进度；回前台、seek、倍速变化时同步一次原生进度。
+  - 原生心跳间隔由 4s 调整为 10s，且 `scheduleKeepAlive` 不再被每次进度更新重置；`onNativeKeepAlive` 只做健康检查 + 一次进度校准。
+  - `audioEngine.onTime` 后台仅每 5s 校准 store、每 15s 写进度标记；后台 `getSmoothPlaybackTimeMs` 直接读音频元素实时位置，保证桌面歌词不滞后。
+  - `MobileFullPlayer` 歌词预览 / `LyricsView` / `ShuageFeed` 的 rAF 在 `app-background` 时完全停止，`pulque:native-foreground` / `visibilitychange` 恢复；`DesktopLyricOverlay` 息屏时不再 500ms 轮询，改为下次状态同步恢复。
+  - `resetPlaybackHealthWatchdog()` 在 `onPlaying`、`onPause`、`seek`、`setRate`、切歌恢复时清零采样，避免循环/seek 误触发 `stalled/stutter` 重载。
+  - Android 10+ 额外持有 `WIFI_MODE_FULL_LOW_LATENCY` Wi-Fi 锁（与 `FULL` + `FULL_HIGH_PERF` 并存），息屏保持音频流低延迟。
+
+### 歌词翻译多模型容错（`lib/aiPool.ts`、`lib/lyricAiTranslate.ts`、`shared/aiModels.ts`、`pages/MobileAiLabPage.tsx`）
+
+- 不再把翻译绑定在 OpenCode 免费模型或 Pollinations 单通道上；新增 `AUTO_AI_PROVIDERS` 免费模型池（按质量/配额排序）：
+  1. Vireonix Qwen（`https://vireonix.ai/v1`，`auto`）
+  2. BlockRun MiniMax（`https://blockrun.ai/api/v1`，`nvidia/minimax-m3.1-flash`）
+  3. flm 智能路由（`https://flm.stonech.at/v1`，`auto`）
+  4. APIsFreeLLM（`https://api.apisfreellm.com/v1`，`free-ai`）
+  5. Free.ai Qwen（`https://api.free.ai/v1`，`mistral`）
+  6. Pollinations（`https://text.pollinations.ai/v1`，`openai-fast`，仅作末位兜底并遵守 45s 间隔）
+- `pooledChat()` 单次请求内自动遍历可用通道：遇到 402/429/401/403/5xx/网络超时/空内容/译文校验不通过立即切换下一路；402 冷却 10 分钟、429 冷却 90 秒（优先尊重响应 `Retry-After`）、鉴权 5 分钟、5xx 30 秒；成功通道粘性优先，冷却期内不重复无效请求。
+- 移除二次润色请求（省去一半配额与一次 402/429 风险），高质量主池一次直译即通过质量门禁；Pollinations 的 1500 token 上限单独兜底。
+- 默认设置迁移为 `aiBaseUrl='auto' / aiApiKey='' / aiModel='auto'`；旧 OpenCode `public` + DeepSeek/旧模型自动迁移到智能多模型；用户自定义 Base URL/Key/模型仍优先，失败自动降级到内置池。
+- `ui/AI 实验室` 配置页改为「默认智能自动」说明，列出内置模型池并保留自定义配置与 `恢复智能自动`；`测试连接` / `对话点歌` 共用 `pooledChat`。
+- `cleanTranslationItem` 清理中文词间多余空格；首次召回通道 `channel` 仍区分 `configured`（自定义成功）/`free`（智能多模型），`LyricMatchSheet` 文案更新为「AI 实验室自定义模型 / 智能多模型」。
+- 测试：`tests/unit/ai-pool.test.ts`（4 例）+ `tests/unit/lyric-ai-translate.test.ts`（17 例，含 402 自动切换、自定义失败降级）更新，全量 37 文件 / 213 用例通过。
