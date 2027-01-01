@@ -124,3 +124,15 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - `longLyricScrollOffset(playhead, start, end, maxScrollX)` 把播放进度映射到视觉坐标；当前行 `.lyric-line.active.is-long .lyric-text` 必须保留 `scale(1.14)` 叠加横向 `translate3d`，**不要用 `transform: none !important` 取消放大**。
 - `.lyric-text-clip` 上下预留 9px padding/margin，避免放大后的字形上下被裁；长句滚动到最右时文字右边缘应与裁剪框右边缘对齐（无右侧溢出）。
 
+## 9. 「我的」页用户信息卡头像凹口与页面留白（1.8.3）
+
+参考 QQ 音乐暗色「我的」页顶部个人卡片，将卡片与头像整体放大 1.4 倍，并重构头像锚点结构：
+
+- **尺寸**：卡片高度由 129px 放大到 **181px**（`min-height/height: 181px`）；头像由 48px 放大到 **67.2px**（`--qq-mc-av`），贴齐卡片左边缘、顶部高出卡片 3.5px，不再缩在卡片内边距里。
+- **环形凹口**：卡片表面改由 `.qq-mc-bg` 承担（渐变、内描边、水印与 `.qq-mc-fillet` 都放在这个绝对定位层里），`.qq-mc` 自身透明且 `overflow: visible`；给 `.qq-mc-bg` 应用 `--qq-mc-notch-mask: radial-gradient(circle at 33.6px 29.8px, transparent 0 38.6px, #000 39.3px 100%)`，在头像周围留出约 5.7px 页面底色圆环（`#09090b`）。头像区域不要再用 `overflow: hidden` 裁卡片，否则头像无法上探。
+- **肩部圆角**：`.qq-mc-fillet` 是位于卡片背景层左上角的 74×11px 页面底色补片（`radial-gradient(circle 7.3px at 74px 7.3px, transparent 0 7.05px, #09090b 7.3px)`），把环形凹口与卡片顶边的尖角削成参考图的平滑凸圆肩部；改头像尺寸/位置时需同步改 `--qq-mc-notch-*` 与补片圆心。
+- **卡片分区**：上资料区 94px + 虚线分隔 1px（`repeating-linear-gradient` 虚线 + 两侧 11px 页面底色半圆缺口）+ 下同步区 86px。头像内的旧云同步角标已移除，改为用户名右侧 21px 圆形云状态徽章 `.qq-mc-name-badge`（连接账号时加 `.on` 显示蓝色渐变），头像保持参考图那样干净的大圆照片；占位头像用深绿渐变底 + 首字。
+- **徽章**：三枚徽章统一 20px 高、9.5px 字号、`padding: 0 6px 0 7px`、`gap: 4px`，默认 412px 视口不裁切；≤380px 窄屏在媒体查询里允许换行并把上区左内边距收到 78px。
+- **整页留白**：`.qq-user-wrap` 顶距 14px；`.qq-stats` 26/12px 内边距；`.qq-recent-section` 顶距 26px，`.qq-mine-head h2` 清零默认 margin 并设 18px；`.qq-playlists-section` 顶距 28px，`.qq-pl-tabs` 底部 13px，`.qq-pl-list` 顶部 3px，歌单行间距 12px；`.qq-mine` 底部留白 24px。不要恢复 h2 的浏览器默认 margin。
+
+

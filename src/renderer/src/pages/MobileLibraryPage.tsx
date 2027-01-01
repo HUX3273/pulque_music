@@ -516,6 +516,7 @@ export function MobileLibraryPage() {
         <div className={`qq-mc${status?.configured ? ' is-connected' : ''}`}>
           <div className="qq-mc-bg" aria-hidden="true">
             <span className="qq-mc-watermark">{watermark}</span>
+            <span className="qq-mc-fillet" />
           </div>
 
           <div className="qq-mc-top">
@@ -527,14 +528,14 @@ export function MobileLibraryPage() {
               title="个人资料"
             >
               {avatar ? <img src={avatar} alt="头像" /> : initial || <QqUser size={22} />}
-              <span className="qq-mc-avatar-badge" aria-hidden="true">
-                <QqCloud size={10} />
-              </span>
             </button>
 
             <div className="qq-mc-id">
               <button type="button" className="qq-mc-name" onClick={openProfile} aria-label="查看个人资料">
                 <span>{status?.configured ? shownName : displayName || '本地用户'}</span>
+                <span className={`qq-mc-name-badge${status?.configured ? ' on' : ''}`} aria-hidden="true">
+                  <QqCloud size={12} />
+                </span>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3Z" />
                   <path d="m13.5 6.5 3 3" />
