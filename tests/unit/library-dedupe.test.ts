@@ -108,4 +108,43 @@ describe('曲库收藏与歌单查重', () => {
     expect(store.getState().playlists[0].tracks).toHaveLength(1)
     expect(store.getState().playlists[0].tracks[0].source).toBe('local')
   })
+
+  it('确认弹层传入选中的重复项下标时只移除勾选项不误删其他歌曲', () => {
+    const a = track({ id: '3001', name: '幸福不是情歌', artist: ['刘若英'], duration: 264000 })
+    const b = track({ id: '3002', name: '幸福不是情歌-《两个爸爸》电视剧片尾曲', artist: ['刘若英'], duration: 270000 })
+    const c = track({ id: '3003', name: '后来', artist: ['刘若英'], duration: 350000 })
+    store.setState({ favorites: [a, b, c], localTracks: [] })
+    // 只勾选第 2 项（下标 1），不勾选应移除的重复项应保持不变
+    expect(store.getState().dedupeFavorites([1])).toBe(1)
+    expect(store.getState().favorites.map((t) => t.id)).toEqual(['3001', '3003'])
+
+    const playlist: UserPlaylist = {
+      id: 'pl-selected',
+      name: '部分清理',
+      tracks: [a, b, c],
+      createdAt: 1,
+      updatedAt: 1
+    }
+    store.setState({ playlists: [playlist] })
+    expect(store.getState().dedupePlaylist(playlist.id, [1])).toBe(1)
+    expect(store.getState().playlists[0].tracks.map((t) => t.id)).toEqual(['3001', '3003'])
+  })
+
+  it('传入非重复项下标时不会误删，必须保持在查重算法判定范围内', () => {
+    const a = track({ id: '4001', name: '晴天', artist: ['周杰伦'], duration: 269000 })
+    const b = track({ id: '4002', name: '七里香', artist: ['周杰伦'], duration: 299000 })
+    store.setState({ favorites: [a, b], localTracks: [] })
+    expect(store.getState().dedupeFavorites([0, 1])).toBe(0)
+    expect(store.getState().favorites.map((t) => t.id)).toEqual(['4001', '4002'])
+    const playlist: UserPlaylist = {
+      id: 'pl-invalid',
+      name: '无效下标',
+      tracks: [a, b],
+      createdAt: 1,
+      updatedAt: 1
+    }
+    store.setState({ playlists: [playlist] })
+    expect(store.getState().dedupePlaylist(playlist.id, [0, 1])).toBe(0)
+    expect(store.getState().playlists[0].tracks).toHaveLength(2)
+  })
 })

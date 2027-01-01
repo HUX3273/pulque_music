@@ -2627,6 +2627,29 @@
 .local-cleanup-btn:disabled { opacity: 0.45; cursor: default; }
 .local-cleanup-spin { animation: lyricMatchSpin 0.9s linear infinite; }
 
+/* 收藏/歌单重复歌曲确认弹层（复用本地清洗样式） */
+.duplicate-cleanup-group {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.duplicate-cleanup-group:last-child { border-bottom: none; }
+.duplicate-cleanup-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px;
+  font-size: 11.5px;
+  color: var(--text-2, #a1a1a8);
+}
+.duplicate-cleanup-group-title strong { color: #ffb454; font-weight: 650; }
+.duplicate-cleanup-keep { cursor: default; margin-bottom: 6px; }
+.duplicate-cleanup-group .local-cleanup-item.suggested {
+  margin-left: 10px;
+  width: calc(100% - 10px);
+}
+.duplicate-cleanup-sheet .local-cleanup-toolbar button + button { margin-left: 4px; }
+
 /* Context menu right-side status for player controls */
 .context-item-label { flex: 1; min-width: 0; }
 .context-item-right {

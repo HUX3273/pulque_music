@@ -1,6 +1,14 @@
 import { Preferences } from '@capacitor/preferences'
+import { Network } from '@capacitor/network'
 import type { DownloadQuality, DownloadTask, PlayUrlResult, Track } from '@shared/types'
 import { INSTRUMENTAL_LYRICS_TEXT, isInstrumentalTrack } from '@shared/instrumental'
+import {
+  autoRetryDelayMs,
+  autoRetryStatusText,
+  canAutoRetryDownload,
+  exhaustedRetryError,
+  isPermanentDownloadError
+} from '@shared/downloadRetry'
 import { mobileApi } from './api'
 import { PulqueNative, type NativeDownloadInfo } from './native'
 
@@ -14,6 +22,13 @@ interface MobileTask extends DownloadTask {
   nativeRetries?: number
   queuedSince?: number
   cancelled?: boolean
+  /** 当前这轮下载已经自动重试过的次数（手动继续会清零） */
+  autoRetries?: number
+  /** 自动重试的下一次可执行时间戳，等待期间任务保持 queued，不占用并发槽 */
+  nextRetryAt?: number
+  /** 最近一次失败属于可恢复错误，网络恢复事件可自动重新唤醒 */
+  retryableFailure?: boolean
+  failedAt?: number
 }
 
 const STORAGE_KEY = 'qiyin_downloads'
@@ -30,7 +45,22 @@ const completeListeners = new Set<(task: DownloadTask) => void>()
 const speedState = new Map<string, { bytes: number; time: number }>()
 
 function cloneTask(task: MobileTask): DownloadTask {
-  const { nativeId, localUri, retriedFresh, notifiedComplete, tagging, tagged, nativeRetries, queuedSince, cancelled, ...rest } = task
+  const {
+    nativeId,
+    localUri,
+    retriedFresh,
+    notifiedComplete,
+    tagging,
+    tagged,
+    nativeRetries,
+    queuedSince,
+    cancelled,
+    autoRetries,
+    nextRetryAt,
+    retryableFailure,
+    failedAt,
+    ...rest
+  } = task
   return { ...rest, track: { ...task.track } }
 }
 
@@ -62,6 +92,7 @@ async function loadTasks(): Promise<void> {
   if (loaded) return
   loaded = true
   ensureQueueWatchdog()
+  ensureRecoveryHooks()
   try {
     const { value } = await withTimeout(Preferences.get({ key: STORAGE_KEY }), 4000, { value: null })
     if (value) {
@@ -74,7 +105,17 @@ async function loadTasks(): Promise<void> {
   for (const t of tasks) {
     t.speed = 0
     t.tagging = false
-    if (t.status === 'resolving' || t.status === 'processing') {
+    if (t.status === 'resolving') {
+      // 解析直链阶段被打断没有文件状态损失：自动重新排队，不要求用户手动点继续
+      t.status = 'queued'
+      t.error = undefined
+      t.nextRetryAt = undefined
+      t.nativeId = undefined
+      t.queuedSince = undefined
+      t.progress = 0
+      t.receivedBytes = 0
+      t.totalBytes = 0
+    } else if (t.status === 'processing') {
       t.status = 'paused'
       t.tagged = false
       t.error = '上次下载已中断，点击继续'
@@ -157,6 +198,126 @@ async function readSettings(): Promise<any> {
   }
 }
 
+function hasDueQueuedTask(now = Date.now()): boolean {
+  return tasks.some(
+    (t) => t.status === 'queued' && !t.nativeId && (!t.nextRetryAt || t.nextRetryAt <= now)
+  )
+}
+
+/**
+ * 下载失败/超时后自动退避重试，避免瞬时音源或网络波动把所有任务直接打成最终失败、必须手动重点。
+ * 等待期间保持 queued 状态但不占并发槽，由 watchdog / 网络恢复事件重新唤醒。
+ */
+function scheduleAutoRetry(task: MobileTask, message: string): boolean {
+  if (!isTaskCurrent(task)) return false
+  const text = String(message || '下载失败')
+  if (isPermanentDownloadError(text)) {
+    task.status = 'error'
+    task.error = text
+    task.speed = 0
+    task.eta = undefined
+    task.nextRetryAt = undefined
+    task.retryableFailure = false
+    task.failedAt = Date.now()
+    return false
+  }
+  const nextAttempt = (task.autoRetries || 0) + 1
+  if (!canAutoRetryDownload(text, nextAttempt)) {
+    task.status = 'error'
+    task.error = exhaustedRetryError(text, task.autoRetries || 0)
+    task.speed = 0
+    task.eta = undefined
+    task.nextRetryAt = undefined
+    task.retryableFailure = true
+    task.failedAt = Date.now()
+    return false
+  }
+  const oldNativeId = task.nativeId
+  task.nativeId = undefined
+  if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
+  task.autoRetries = nextAttempt
+  // 每次自动重试都强制刷新直链，避免继续拿到已经过期或被源拒绝的旧地址
+  task.retriedFresh = true
+  task.nextRetryAt = Date.now() + autoRetryDelayMs(nextAttempt, Math.random() * 1500)
+  task.status = 'queued'
+  task.error = autoRetryStatusText(nextAttempt)
+  task.progress = 0
+  task.receivedBytes = 0
+  task.totalBytes = 0
+  task.speed = 0
+  task.eta = undefined
+  task.queuedSince = undefined
+  task.retryableFailure = true
+  task.failedAt = undefined
+  return true
+}
+
+function handleTaskFailure(task: MobileTask, message: string): void {
+  if (!isTaskCurrent(task)) return
+  scheduleAutoRetry(task, message)
+  emit()
+  schedulePersist()
+  pumpQueue().catch(() => undefined)
+}
+
+let recoveryHooksBound = false
+
+function ensureRecoveryHooks(): void {
+  if (recoveryHooksBound) return
+  recoveryHooksBound = true
+  try {
+    Network.addListener('networkStatusChange', (status) => {
+      if (!status?.connected) return
+      autoResumeAfterReconnect()
+    }).catch(() => undefined)
+  } catch {
+    // 非原生环境/旧版本无 Network 插件时忽略，仍由 watchdog 兜底
+  }
+  try {
+    window.addEventListener('online', () => autoResumeAfterReconnect())
+    window.addEventListener('focus', () => {
+      pumpQueue().catch(() => undefined)
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') pumpQueue().catch(() => undefined)
+    })
+  } catch {
+    // ignore
+  }
+}
+
+/** 网络恢复/回到前台时：正在等待退避重试的任务立即重试；刚因网络波动耗尽重试的任务给一次新的恢复机会 */
+function autoResumeAfterReconnect(): void {
+  if (!loaded) return
+  const now = Date.now()
+  const oldNativeIds: number[] = []
+  let changed = false
+  for (const task of tasks) {
+    if (task.cancelled) continue
+    if (task.status === 'queued' && !task.nativeId && task.nextRetryAt && task.nextRetryAt > now) {
+      task.nextRetryAt = now
+      changed = true
+    } else if (
+      task.status === 'error' &&
+      task.retryableFailure &&
+      task.failedAt &&
+      now - task.failedAt <= 30 * 60_000
+    ) {
+      const oldId = resetTaskForQueue(task)
+      if (oldId) oldNativeIds.push(oldId)
+      task.error = undefined
+      changed = true
+    }
+  }
+  if (!changed) return
+  emit()
+  schedulePersist()
+  pumpQueue().catch(() => undefined)
+  for (const id of oldNativeIds) {
+    PulqueNative.removeDownload({ id }).catch(() => undefined)
+  }
+}
+
 function isSlotActive(task: MobileTask): boolean {
   if (task.status === 'resolving' || task.status === 'processing') return true
   if (task.status === 'downloading') return true
@@ -175,14 +336,16 @@ async function pumpQueue(): Promise<void> {
     const settings = await readSettings()
     const limit = Math.max(1, Math.min(4, Number(settings?.downloadConcurrency || 2)))
     let active = tasks.filter(isSlotActive).length
+    const now = Date.now()
     const waiting = tasks
-      .filter((t) => t.status === 'queued' && !t.nativeId)
+      .filter((t) => t.status === 'queued' && !t.nativeId && (!t.nextRetryAt || t.nextRetryAt <= now))
       .sort((a, b) => a.createdAt - b.createdAt)
     let changed = false
     for (const task of waiting) {
       if (active >= limit) break
       task.status = 'resolving'
       task.error = undefined
+      task.nextRetryAt = undefined
       task.speed = 0
       active++
       changed = true
@@ -265,7 +428,7 @@ function ensureQueueWatchdog(): void {
   // 兜底调度器：即使某次 pumpQueue 因异常/系统回调丢失没有继续排队，也能自动恢复推进
   watchdogTimer = setInterval(() => {
     if (!loaded || queueRunning) return
-    if (!tasks.some((t) => t.status === 'queued' && !t.nativeId)) return
+    if (!hasDueQueuedTask()) return
     pumpQueue().catch(() => undefined)
   }, 2500)
 }
@@ -417,6 +580,9 @@ async function completeWithTags(task: MobileTask): Promise<void> {
         task.error = publishError || '保存到音乐目录失败，请重试'
         task.speed = 0
         task.eta = undefined
+        task.nextRetryAt = undefined
+        task.retryableFailure = false
+        task.failedAt = Date.now()
       }
       emit()
       schedulePersist()
@@ -432,6 +598,10 @@ function markCompleted(task: MobileTask): void {
   task.speed = 0
   task.eta = 0
   task.error = undefined
+  task.autoRetries = 0
+  task.nextRetryAt = undefined
+  task.retryableFailure = undefined
+  task.failedAt = undefined
   if (!task.notifiedComplete) {
     task.notifiedComplete = true
     const snapshot = cloneTask(task)
@@ -465,7 +635,7 @@ async function reconcile(): Promise<void> {
     if (!task.nativeId) continue
     // 已完成，或正在写入标签/发布公共目录/替换旧文件（processing）时，绝不能再被原生临时路径覆盖：
     // 否则轮询会把刚发布好的公共文件路径改回应用私有下载路径。
-    if (task.status === 'completed' || task.status === 'processing' || task.tagging) continue
+    if (task.status === 'completed' || task.status === 'processing' || task.tagging || task.status === 'error') continue
     const info = map.get(task.nativeId)
     if (!info) {
       if (ACTIVE.has(task.status)) {
@@ -582,23 +752,19 @@ async function reconcile(): Promise<void> {
     } else if (info.status === 'failed') {
       const reason = info.reason || 0
       const retryable = (reason >= 400 && reason < 600) || reason === 1001 || reason === 1004 || reason === 1008
-      if (retryable && !task.retriedFresh) {
-        task.retriedFresh = true
-        const oldNativeId = task.nativeId
-        task.nativeId = undefined
-        if (oldNativeId) PulqueNative.removeDownload({ id: oldNativeId }).catch(() => undefined)
-        task.status = 'resolving'
-        task.error = undefined
-        task.progress = 0
-        task.receivedBytes = 0
-        task.totalBytes = 0
+      const message = info.error ? `下载失败：${info.error}` : `系统下载失败（原因码 ${reason || '未知'}）`
+      if (retryable) {
+        // 与解析失败共用自动重试预算：退避后重新解析最新直链再下载，不再只重试一次就要求用户手动点
+        scheduleAutoRetry(task, message)
         changed = true
-        runTask(task).catch(() => undefined)
       } else {
         task.status = 'error'
-        task.error = info.error ? `下载失败：${info.error}` : `系统下载失败（原因码 ${reason || '未知'}）`
+        task.error = message
         task.speed = 0
         task.eta = undefined
+        task.nextRetryAt = undefined
+        task.retryableFailure = false
+        task.failedAt = Date.now()
         changed = true
         pumpQueue().catch(() => undefined)
       }
@@ -629,7 +795,7 @@ async function runTask(task: MobileTask): Promise<void> {
         () => !isTaskCurrent(task) || task.status !== 'resolving'
       ),
       75_000,
-      '解析下载地址超时，点击重试'
+      '解析下载地址超时'
     )
     // 解析期间用户可能已删除/取消该任务：绝不能继续创建系统下载，避免延时后反复下载同一首歌
     if (!isTaskCurrent(task) || task.status !== 'resolving') return
@@ -665,6 +831,9 @@ async function runTask(task: MobileTask): Promise<void> {
     task.status = 'downloading'
     task.queuedSince = Date.now()
     task.error = undefined
+    task.nextRetryAt = undefined
+    task.retryableFailure = undefined
+    task.failedAt = undefined
     task.progress = 0
     task.receivedBytes = 0
     task.totalBytes = 0
@@ -676,13 +845,10 @@ async function runTask(task: MobileTask): Promise<void> {
     setTimeout(() => reconcile().catch(() => undefined), 500)
   } catch (err: any) {
     if (isTaskCurrent(task) && task.status === 'resolving') {
-      task.status = 'error'
-      task.error = String(err?.message || err || '下载失败')
-      task.speed = 0
-      emit()
-      schedulePersist()
+      handleTaskFailure(task, String(err?.message || err || '下载失败'))
+    } else {
+      pumpQueue().catch(() => undefined)
     }
-    pumpQueue().catch(() => undefined)
   }
 }
 
@@ -721,6 +887,10 @@ function resetTaskForQueue(task: MobileTask): number | undefined {
   task.notifiedComplete = false
   task.tagged = false
   task.tagging = false
+  task.autoRetries = 0
+  task.nextRetryAt = undefined
+  task.retryableFailure = undefined
+  task.failedAt = undefined
   return oldNativeId
 }
 
@@ -771,6 +941,13 @@ export const mobileDownloads = {
       if (existing.status === 'paused' || existing.status === 'error') {
         await this.resume(existing.id)
         return cloneTask(existing)
+      }
+      if (existing.status === 'queued' && !existing.nativeId && existing.nextRetryAt) {
+        // 用户再次主动点下载时不必继续等退避计时，立即恢复解析
+        existing.nextRetryAt = Date.now()
+        emit()
+        schedulePersist()
+        pumpQueue().catch(() => undefined)
       }
       return cloneTask(existing)
     }
@@ -845,6 +1022,9 @@ export const mobileDownloads = {
       task.speed = 0
       task.eta = undefined
       task.error = undefined
+      task.nextRetryAt = undefined
+      task.retryableFailure = undefined
+      task.failedAt = undefined
       changed = true
     }
     if (!changed) return

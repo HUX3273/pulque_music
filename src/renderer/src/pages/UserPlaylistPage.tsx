@@ -35,6 +35,7 @@ import { PlaylistCoverPicker } from '@/components/PlaylistCoverPicker'
 import { EmptyState } from '@/components/EmptyState'
 import { Modal } from '@/components/Modal'
 import { PlaylistPlatformShareModal } from '@/components/PlaylistPlatformShareModal'
+import { DuplicateCleanupSheet } from '@/components/DuplicateCleanupSheet'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { QqMore } from '@/components/QqIcons'
 
@@ -86,6 +87,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
   const [editDesc, setEditDesc] = useState('')
   const [editCover, setEditCover] = useState<string | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
+  const [dedupeOpen, setDedupeOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [locateKey, setLocateKey] = useState<string | null>(null)
   const [matching, setMatching] = useState(false)
@@ -327,11 +329,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
           label: '清除重复歌曲',
           icon: <ListX size={16} />,
           disabled: tracks.length < 2,
-          onClick: () => {
-            const removed = dedupePlaylist(playlist.id)
-            if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`, playlist.name)
-            else toast.info('没有发现重复歌曲', playlist.name)
-          }
+          onClick: () => setDedupeOpen(true)
         },
         {
           id: 'share-platform',
@@ -355,6 +353,21 @@ export function UserPlaylistPage({ id }: { id: string }) {
       }
       return null
     })()
+
+  const duplicateSheet = (
+    <DuplicateCleanupSheet
+      open={dedupeOpen}
+      title="清除重复歌曲"
+      targetLabel={`歌单「${playlist.name}」`}
+      tracks={tracks}
+      onClose={() => setDedupeOpen(false)}
+      onConfirm={(indices) => {
+        const removed = dedupePlaylist(playlist.id, indices)
+        if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`, playlist.name)
+        else toast.info('没有可清除的重复歌曲', playlist.name)
+      }}
+    />
+  )
 
   if (mobile) {
     const goBack = () => {
@@ -672,6 +685,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
         {currentTrack && !selectionMode ? <LocatePlayingButton onClick={locatePlaying} /> : null}
 
         <PlaylistPlatformShareModal playlist={playlist} open={shareOpen} onClose={() => setShareOpen(false)} />
+        {duplicateSheet}
 
         <Modal
           open={editOpen}
@@ -903,6 +917,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
       )}
 
       <PlaylistPlatformShareModal playlist={playlist} open={shareOpen} onClose={() => setShareOpen(false)} />
+      {duplicateSheet}
 
       <Modal
         open={editOpen}

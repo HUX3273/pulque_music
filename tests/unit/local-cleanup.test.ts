@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from '@shared/types'
-import { analyzeLocalTracks, findDuplicateTrackIndices, localTrackQualityGrade } from '@shared/localCleanup'
+import {
+  analyzeLocalTracks,
+  areLocalTracksDuplicate,
+  buildDuplicateCleanupPlan,
+  findDuplicateTrackIndices,
+  localTrackQualityGrade,
+  titlesCompatible,
+  titlesFuzzyCompatible
+} from '@shared/localCleanup'
 
 function local(partial: Partial<Track> & Pick<Track, 'id' | 'name'>): Track {
   return {
@@ -190,5 +198,83 @@ describe('本地音乐体检', () => {
     const remix = local({ id: 'local:u5', name: '晴天 Remix', artist: ['周杰伦'], duration: 240_000 })
     const report = analyzeLocalTracks([base, differentArtist, differentDuration, live, remix])
     expect(report.summary.duplicates).toBe(0)
+  })
+
+  it('一个歌名是另一个歌名的子串且多出影视剧说明时仍判定为同一首歌', () => {
+    const full: Track = local({
+      id: 'local:sub1',
+      name: '幸福不是情歌-《两个爸爸》电视剧片尾曲',
+      artist: ['刘若英'],
+      album: '幸福不是情歌',
+      duration: 270_000,
+      filePath: '/Music/幸福不是情歌-《两个爸爸》电视剧片尾曲.mp3'
+    })
+    const short: Track = local({
+      id: 'local:sub2',
+      name: '幸福不是情歌',
+      artist: ['刘若英'],
+      album: '亲爱的路人',
+      duration: 264_000,
+      filePath: '/Music/幸福不是情歌.mp3'
+    })
+    expect(titlesCompatible(full.name, short.name, full.artist, short.artist)).toBe(true)
+    expect(titlesFuzzyCompatible(full.name, short.name, full.artist, short.artist)).toBe(true)
+    expect(areLocalTracksDuplicate(full, short)).toBe(true)
+    expect(findDuplicateTrackIndices([full, short])).toEqual([1])
+    expect(analyzeLocalTracks([full, short]).summary.duplicates).toBe(1)
+    // 常见变体：片名在括号内、主题曲描述分开写、无连字符连续描述
+    expect(titlesCompatible('幸福不是情歌（电视剧《两个爸爸》片尾曲）', '幸福不是情歌')).toBe(true)
+    expect(titlesFuzzyCompatible('幸福不是情歌 电视剧片尾曲', '幸福不是情歌')).toBe(true)
+    expect(titlesFuzzyCompatible('幸福不是情歌-电影爱情呼叫转移主题曲', '幸福不是情歌')).toBe(true)
+  })
+
+  it('子串匹配仍受歌手、版本与时长约束，避免误合并不同歌曲', () => {
+    const base = local({ id: 'local:sub3', name: '幸福不是情歌', artist: ['刘若英'], duration: 264_000 })
+    const otherArtist = local({ id: 'local:sub4', name: '幸福不是情歌-《两个爸爸》电视剧片尾曲', artist: ['其他歌手'], duration: 264_000 })
+    const farDuration = local({ id: 'local:sub5', name: '幸福不是情歌-《两个爸爸》电视剧片尾曲', artist: ['刘若英'], duration: 240_000 })
+    const live = local({ id: 'local:sub6', name: '幸福不是情歌 Live', artist: ['刘若英'], duration: 264_000 })
+    expect(areLocalTracksDuplicate(base, otherArtist)).toBe(false)
+    expect(areLocalTracksDuplicate(base, farDuration)).toBe(false)
+    expect(areLocalTracksDuplicate(base, live)).toBe(false)
+  })
+
+  it('确认弹层方案与本地体检使用同一查重结果，并给出保留项与重复分组', () => {
+    const full: Track = local({
+      id: 'local:sub1',
+      name: '幸福不是情歌-《两个爸爸》电视剧片尾曲',
+      artist: ['刘若英'],
+      album: '幸福不是情歌',
+      duration: 270_000,
+      filePath: '/Music/幸福不是情歌-《两个爸爸》电视剧片尾曲.mp3'
+    })
+    const short: Track = local({
+      id: 'local:sub2',
+      name: '幸福不是情歌',
+      artist: ['刘若英'],
+      album: '亲爱的路人',
+      duration: 264_000,
+      filePath: '/Music/幸福不是情歌.mp3'
+    })
+    const plan = buildDuplicateCleanupPlan([full, short])
+    const report = analyzeLocalTracks([full, short])
+    expect(plan.duplicateIndices).toEqual([1])
+    expect(report.summary.duplicates).toBe(plan.duplicateIndices.length)
+    expect(plan.groups).toHaveLength(1)
+    expect(plan.groups[0].keep.track.id).toBe('local:sub1')
+    expect(plan.groups[0].duplicates.map((item) => item.track.id)).toEqual(['local:sub2'])
+
+    // 收藏/歌单等在线条目同样复用该规则：无本地资源时保留靠前者
+    const onlineA: Track = { id: 'net-sub1', source: 'netease', name: '幸福不是情歌', artist: ['刘若英'], duration: 264_000 }
+    const onlineB: Track = { id: 'net-sub2', source: 'netease', name: '幸福不是情歌-《两个爸爸》电视剧片尾曲', artist: ['刘若英'], duration: 270_000 }
+    const onlinePlan = buildDuplicateCleanupPlan([onlineA, onlineB])
+    expect(onlinePlan.duplicateIndices).toEqual([1])
+    expect(onlinePlan.groups[0].keep.index).toBe(0)
+
+    // 有本地实际文件时优先保留本地文件，即使它在后面
+    const localPriority = buildDuplicateCleanupPlan([onlineA, full], {
+      preferKeep: (track) => (track.source === 'local' && track.filePath ? 2 : 0)
+    })
+    expect(localPriority.duplicateIndices).toEqual([0])
+    expect(localPriority.groups[0].keep.track.id).toBe('local:sub1')
   })
 })

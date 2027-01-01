@@ -28,7 +28,7 @@ const ACTIVE_STATUSES = new Set(['queued', 'resolving', 'downloading', 'paused',
 function statusText(task: DownloadTask): string {
   switch (task.status) {
     case 'queued':
-      return '排队中，点击可暂停'
+      return task.error || '排队中，点击可暂停'
     case 'resolving':
       return '正在解析下载地址…'
     case 'downloading':

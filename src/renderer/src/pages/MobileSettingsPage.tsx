@@ -221,13 +221,6 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
   }, [coverCacheVersion])
   const [lastClean, setLastClean] = useState<AutoCleanResult | null>(() => getLastAutoCleanResult())
   const [cleaningNow, setCleaningNow] = useState(false)
-  const lastCleanDedupe = lastClean
-    ? lastClean.removedLocalTracks +
-      lastClean.removedFavorites +
-      lastClean.mergedHistory +
-      lastClean.removedPlaylistTracks +
-      lastClean.removedFolders
-    : 0
   const lastCleanSummary = (() => {
     if (!lastClean) return ''
     const parts: string[] = []
@@ -235,7 +228,6 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
     if (totalBytes > 0) parts.push(`释放 ${formatBytes(totalBytes)}`)
     if (lastClean.removedApiEntries > 0) parts.push(`接口缓存 ${lastClean.removedApiEntries} 条`)
     if (lastClean.removedCoverFiles > 0) parts.push(`封面缓存 ${lastClean.removedCoverFiles} 张`)
-    if (lastCleanDedupe > 0) parts.push(`整理重复数据 ${lastCleanDedupe} 项`)
     return parts.length ? parts.join(' · ') : '没有发现可清理项，数据已很干净'
   })()
   // 歌词加载/清除会更新 store，用它驱动持久化缓存统计重新读取
@@ -281,13 +273,11 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
       setLastClean(res)
       window.dispatchEvent(new CustomEvent('pulque:auto-clean-done', { detail: res }))
       const freed = formatBytes(res.freedTotalBytes || 0)
-      const deduped =
-        res.removedLocalTracks + res.removedFavorites + res.mergedHistory + res.removedPlaylistTracks + res.removedFolders
       toast.success(
-        '自动清洗完成',
+        '缓存清洗完成',
         `释放 ${freed}${res.removedApiEntries ? ` · 接口缓存 ${res.removedApiEntries} 条` : ''}${
-          res.removedCoverFiles ? ` · 封面 ${res.removedCoverFiles} 张` : ''
-        }${deduped ? ` · 去重 ${deduped} 项` : ''}`,
+          res.removedCoverFiles ? ` · 封面缓存 ${res.removedCoverFiles} 张` : ''
+        }`,
         2400
       )
     } catch (err) {
@@ -460,13 +450,13 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
       <div className="qq-set-group-label">缓存与存储</div>
       <div className="qq-set-group">
         <SetRow
-          title="自动清洗缓存与重复数据"
+          title="自动清洗接口与封面缓存"
           sub={
             cleaningNow
-              ? '正在清理过期缓存与重复歌曲数据…'
+              ? '正在清理过期接口缓存与超量封面缓存…'
               : lastClean
                 ? `上次清洗 ${formatDateTime(lastClean.at)} · ${lastCleanSummary}`
-                : '启动、回到前台及每 30 分钟自动清理过期接口缓存、超量封面缓存与重复数据'
+                : '启动、回到前台及定时清理过期接口缓存与超量封面缓存；不会自动删除收藏、歌单或本地歌曲'
           }
           right={
             <>

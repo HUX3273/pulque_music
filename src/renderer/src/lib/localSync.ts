@@ -322,6 +322,17 @@ export function findLocalTrackForOnline(track: Track, localTracks: Track[]): Tra
 }
 
 /**
+ * 收藏/歌单查重时决定同组重复优先保留哪一条：
+ * 本地实际文件 > 能匹配到本地资源的在线条目 > 普通在线条目（同优先级保留原顺序靠前者）。
+ * 预览确认弹层与真正执行删除的 store 共用这一函数，避免显示保留项和实际保留项不一致。
+ */
+export function duplicateKeepPriority(track: Track, localTracks: Track[]): number {
+  if (!track) return 0
+  if (track.source === 'local' && track.filePath) return 2
+  return findLocalTrackForOnline(track, localTracks) ? 1 : 0
+}
+
+/**
  * 任意曲目优先匹配本地曲库：
  * - 已有本地文件的曲目直接返回自身；
  * - 本地占位曲目（跨端同步的无文件条目）和在线曲目都先按元数据找本地文件，找不到再返回 null 由调用方走线上。

@@ -8,6 +8,7 @@ import { trackSelectKey } from '@/lib/selection'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
 import { EmptyState } from '@/components/EmptyState'
+import { DuplicateCleanupSheet } from '@/components/DuplicateCleanupSheet'
 
 export function LikedPage() {
   const favorites = useLibraryStore((s) => s.favorites)
@@ -21,6 +22,7 @@ export function LikedPage() {
   const shufflePlay = usePlayerStore((s) => s.shufflePlay)
   const [filter, setFilter] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
+  const [dedupeOpen, setDedupeOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
   const filtered = useMemo(() => {
@@ -115,11 +117,7 @@ export function LikedPage() {
               type="button"
               className="btn btn-secondary btn-lg"
               disabled={favorites.length < 2}
-              onClick={() => {
-                const removed = dedupeFavorites()
-                if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
-                else toast.info('没有发现重复歌曲')
-              }}
+              onClick={() => setDedupeOpen(true)}
             >
               <ListX size={17} />
               清除重复歌曲
@@ -226,6 +224,18 @@ export function LikedPage() {
           )}
         </>
       )}
+      <DuplicateCleanupSheet
+        open={dedupeOpen}
+        title="清除重复歌曲"
+        targetLabel="「我喜欢」"
+        tracks={favorites}
+        onClose={() => setDedupeOpen(false)}
+        onConfirm={(indices) => {
+          const removed = dedupeFavorites(indices)
+          if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
+          else toast.info('没有可清除的重复歌曲')
+        }}
+      />
     </div>
   )
 }

@@ -16,6 +16,7 @@ import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
 import { isMobileApp } from '@/lib/platform'
 import { runAutoCleanupIfNeeded } from '@/lib/autoClean'
 import { applyAudioEffect } from '@/lib/audioEffects'
+import { localTrackFromCompletedTask } from '@/lib/localTrackFromDownload'
 
 function fallbackCoverUrl(track: { source?: string; filePath?: string; pic?: string | null } | null | undefined): string {
   if (!track) return ''
@@ -517,24 +518,34 @@ export default function App() {
         localRefreshTimer = null
         try {
           const mobile = isMobileApp()
-          if (mobile && paths.length) {
+          if (mobile) {
+            // 本地页条目已在完成回调里即时插入；这里只后台通知系统媒体库并轻量同步收藏/歌单关联，
+            // 不做整机 MediaStore 扫描，避免下载完成后卡五秒才看到新歌。
             const scanMedia = (window.pulque.local as any).scanMediaFiles
-            if (typeof scanMedia === 'function') await scanMedia(paths).catch(() => undefined)
+            if (typeof scanMedia === 'function' && paths.length) {
+              void Promise.resolve(scanMedia(paths)).catch(() => undefined)
+            }
+            try {
+              const state = useLibraryStore.getState()
+              state.setLocalTracks(state.localTracks, state.lastScanAt || Date.now())
+            } catch {
+              // ignore
+            }
+            pendingLocalReplacements.clear()
+            return
           }
           const lib = useLibraryStore.getState()
-          const folders = mobile
-            ? lib.localFolders
-            : Array.from(
-                new Set(
-                  [useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]
-                )
-              )
+          const folders = Array.from(
+            new Set(
+              [useSettingsStore.getState().settings.downloadDir, ...lib.localFolders].filter(Boolean) as string[]
+            )
+          )
           const oldTracksByPath = new Map<string, any>()
           for (const oldPath of pendingLocalReplacements.keys()) {
             const old = lib.localTracks.find((t) => t.filePath === oldPath)
             if (old) oldTracksByPath.set(oldPath, old)
           }
-          const res = await window.pulque.local.scan(folders, mobile ? [] : lib.localFiles)
+          const res = await window.pulque.local.scan(folders, lib.localFiles)
           useLibraryStore.getState().setLocalTracks(res.tracks, Date.now())
           if (pendingLocalReplacements.size) {
             const latest = useLibraryStore.getState()
@@ -553,11 +564,23 @@ export default function App() {
         } catch {
           // 下载完成后刷新本地曲库失败不打断播放
         }
-      }, 1200)
+      }, 800)
     }
     const handleCompletedTask = (task: any) => {
       if (task.status !== 'completed' || completedHandled.has(task.id)) return
       completedHandled.add(task.id)
+      // 近即时更新本地列表：用下载任务已有的曲目元数据直接构造本地条目（与全量扫描同 id），
+      // 不等 MediaStore 刷新和整库重扫；后台再静默校准。
+      const immediateLocalTrack = localTrackFromCompletedTask(task)
+      if (immediateLocalTrack) {
+        const lib = useLibraryStore.getState()
+        if (task.replacedLocalPath) {
+          const oldTrack = lib.localTracks.find((t) => t.filePath === task.replacedLocalPath) || null
+          lib.rebindLocalTrackFile(task.replacedLocalPath, oldTrack, immediateLocalTrack)
+        } else {
+          lib.upsertLocalTrack(immediateLocalTrack)
+        }
+      }
       if (task.replacedLocalPath && task.filePath) {
         refreshLocalLibrary([task.filePath], { oldPath: task.replacedLocalPath, newPath: task.filePath })
       } else {

@@ -1,5 +1,4 @@
 import { pruneCoverCacheNow } from './coverCache'
-import { useLibraryStore } from '@/store/library'
 
 export interface AutoCleanResult {
   at: number
@@ -7,11 +6,6 @@ export interface AutoCleanResult {
   freedApiChars: number
   removedCoverFiles: number
   freedCoverBytes: number
-  removedLocalTracks: number
-  removedFavorites: number
-  mergedHistory: number
-  removedPlaylistTracks: number
-  removedFolders: number
   freedTotalBytes: number
 }
 
@@ -38,10 +32,10 @@ function saveLastResult(result: AutoCleanResult): void {
 }
 
 /**
- * 即时自动清洗：只清理可安全再生的缓存与完全重复的数据，不删除任何用户文件/歌单内容。
+ * 即时自动清洗：只清理可安全再生的缓存，不删除或改动任何用户歌单、收藏、历史与本地曲库数据。
+ * 查重删除必须由用户在对应页面或本地音乐体检中勾选并二次确认后执行，任何后台流程都不静默去重。
  * - 接口缓存：过期超过 24 小时或损坏的条目、超出内存上限的最旧条目
  * - 封面缓存：按 LRU 上限淘汰音源基础封面，保留用户手动指定封面
- * - 曲库数据：同路径本地曲目、重复喜欢、重复历史、歌单内重复曲目、重复文件夹/搜索词
  */
 export async function runAutoCleanup(): Promise<AutoCleanResult> {
   let removedApiEntries = 0
@@ -69,36 +63,12 @@ export async function runAutoCleanup(): Promise<AutoCleanResult> {
     // ignore
   }
 
-  let dedupe = {
-    removedLocalTracks: 0,
-    removedFavorites: 0,
-    mergedHistory: 0,
-    removedPlaylistTracks: 0,
-    removedFolders: 0
-  }
-  try {
-    const store = useLibraryStore.getState()
-    if (typeof store.dedupeLibraryData === 'function') {
-      const r = store.dedupeLibraryData()
-      dedupe = {
-        removedLocalTracks: Math.max(0, Number(r.removedLocalTracks) || 0),
-        removedFavorites: Math.max(0, Number(r.removedFavorites) || 0),
-        mergedHistory: Math.max(0, Number(r.mergedHistory) || 0),
-        removedPlaylistTracks: Math.max(0, Number(r.removedPlaylistTracks) || 0),
-        removedFolders: Math.max(0, Number(r.removedFolders) || 0)
-      }
-    }
-  } catch {
-    // ignore
-  }
-
   const result: AutoCleanResult = {
     at: Date.now(),
     removedApiEntries,
     freedApiChars,
     removedCoverFiles,
     freedCoverBytes,
-    ...dedupe,
     freedTotalBytes: freedCoverBytes + freedApiChars * 2
   }
   saveLastResult(result)

@@ -11,6 +11,7 @@ import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
+import { DuplicateCleanupSheet } from '@/components/DuplicateCleanupSheet'
 import { SwipePager } from '@/components/SwipePager'
 import { favoriteKey, findLocalTrackForOnline, isSameTrack } from '@/lib/localSync'
 import {
@@ -77,6 +78,7 @@ export function MobileLikedPage() {
   const [filter, setFilter] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
+  const [dedupeOpen, setDedupeOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
   const playCounts = useMemo(() => {
@@ -180,11 +182,7 @@ export function MobileLikedPage() {
           label: '清除重复歌曲',
           icon: <QqFilter size={16} />,
           disabled: favorites.length < 2,
-          onClick: () => {
-            const removed = dedupeFavorites()
-            if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
-            else toast.info('没有发现重复歌曲')
-          }
+          onClick: () => setDedupeOpen(true)
         },
         { id: 'select', label: '批量管理', icon: <QqStack size={16} />, disabled: !favorites.length, onClick: () => setSelectionMode(true) }
       ]
@@ -532,6 +530,18 @@ export function MobileLikedPage() {
       </SwipePager>
 
       {currentTrack && <LocatePlayingButton onClick={locatePlaying} />}
+      <DuplicateCleanupSheet
+        open={dedupeOpen}
+        title="清除重复歌曲"
+        targetLabel="「我喜欢」"
+        tracks={favorites}
+        onClose={() => setDedupeOpen(false)}
+        onConfirm={(indices) => {
+          const removed = dedupeFavorites(indices)
+          if (removed > 0) toast.success(`已清除 ${removed} 首重复歌曲`)
+          else toast.info('没有可清除的重复歌曲')
+        }}
+      />
       <MobileSortSheet
         open={sortOpen}
         title="收藏排序方式"

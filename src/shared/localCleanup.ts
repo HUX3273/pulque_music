@@ -149,6 +149,11 @@ function cleanTitlePiece(input: string): string {
       /(?:无损音质版?|无损版?|无损音乐|高音质版?|高品音质版?|高品质版?|标准音质版?|流畅音质版?|超清版?|高清版?|杜比全景声版?|全景声版?|完整版?|正式版?|官方版?|原唱版?|原版|纯享版?|精选版?|珍藏版?|经典版?|热门版?|热歌版?|免费版?|歌词版?|动态歌词版?|带歌词版?|加长版|车载版?)/g,
       ' '
     )
+    // 影视/节目 attribution 后缀：如「-电视剧片尾曲」「电影主题曲」「电视剧《xx》片尾曲」等，不属于歌名本身
+    .replace(
+      /(?:(?:电视剧|电影|影视剧|影视|动画|动漫|网剧|剧集|广播剧|游戏|综艺|纪录片)(?:版)?)?(?:片头曲|片尾曲|主题曲|主题歌|插曲|推广曲|宣传曲|概念曲|印象曲|角色歌|原声带|原声音乐)|\b(?:ost|ed|op)\b/gi,
+      ' '
+    )
     .replace(/\b(?:sq|hq|hires|hi-?res)\b/gi, ' ');
   return norm(base);
 }
@@ -177,7 +182,14 @@ export function getTitleInfo(rawName: string): TitleInfo {
 
   // 括号里可能是译名/原名（如「破滅の純情 (破灭的纯情)」），先提取为别名再从主歌名中移除
   const aliases: string[] = [];
-  let outsideText = text.replace(
+  // 书名号在歌名里通常是影视剧/节目名（如「幸福不是情歌-《两个爸爸》电视剧片尾曲」），先单独剥离，
+  // 这样外层的「（电视剧《...》片尾曲）」也能被后续括号规则完整识别，不会残留说明文字
+  let outsideText = text.replace(/《([^《》]*)》/g, (_match, inner: string) => {
+    const alias = cleanTitlePiece(inner);
+    if (alias && alias.length >= 2) aliases.push(alias);
+    return ' ';
+  });
+  outsideText = outsideText.replace(
     /[（(\[【{]([^()（）[\]【】{}]*)[)）\]】}]/g,
     (_match, inner: string) => {
       const alias = cleanTitlePiece(inner);
@@ -197,6 +209,18 @@ export function getTitleInfo(rawName: string): TitleInfo {
   for (const segment of outsideText.split(/\s+[-–—]\s+|\s*[\/|｜]\s*/)) {
     const alias = cleanTitlePiece(segment);
     if (alias && alias.length >= 2) aliases.push(alias);
+  }
+  // 「歌名-《电视剧》片尾曲」「歌名-电影主题曲」等无空格连字符 + 影视说明：
+  // 把连字符前的歌名单独提取为主歌名候选（仅后缀含影视/节目说明时拆分，避免误拆英文连字符歌名）
+  const mediaTailMatch = outsideText.match(/^(.{2,}?)\s*[-–—]\s*(.+)$/);
+  if (
+    mediaTailMatch &&
+    /(?:片头曲|片尾曲|主题曲|主题歌|插曲|推广曲|宣传曲|概念曲|印象曲|原声|ost|电视剧|电影|影视|动画|动漫|网剧|剧集|广播剧|游戏|综艺|纪录片)/i.test(
+      mediaTailMatch[2]
+    )
+  ) {
+    const prefixAlias = cleanTitlePiece(mediaTailMatch[1]);
+    if (prefixAlias && prefixAlias.length >= 2) aliases.push(prefixAlias);
   }
 
   const rawBase = base || norm(text);
@@ -267,9 +291,13 @@ export function titlesCompatible(a: string, b: string, artistsA?: string[], arti
 }
 
 /**
- * 受控包含式歌名匹配：标题多出一段修饰词（例如「晴天 电影主题曲」）时也认为可比较。
- * 必须同版本，且多出的部分不能过长/过短，调用方还需用歌手与时长做二次确认。
+ * 受控包含式歌名匹配：一个歌名是另一个歌名的子串时也认为可比较
+ * （例如「幸福不是情歌」与「幸福不是情歌-《两个爸爸》电视剧片尾曲」）。
+ * 必须同版本；多余部分为纯影视/版本说明词时直接放行，否则限制长度，调用方还需用歌手与时长做二次确认。
  */
+const DECORATIVE_TITLE_EXTRA_RE =
+  /^(?:(?:电视剧|电影|影视|动画|动漫|网剧|剧集|广播剧|游戏|综艺|纪录片|主题曲|主题歌|片头曲|片尾曲|插曲|推广曲|宣传曲|概念曲|印象曲|角色歌|原声带|原声音乐|原声|ost|ed|op|完整版|无损音质版|无损版|高音质版|高品质版|高清版|超清版|官方版|正式版|原唱版|纯享版|歌词版|动态歌词|伴奏|现场|版|版本|主题|歌曲|曲))+$/i
+
 export function titlesFuzzyCompatible(a: string, b: string, artistsA?: string[], artistsB?: string[]): boolean {
   const va = titleVariantsForCompare(a, artistsA);
   const vb = titleVariantsForCompare(b, artistsB);
@@ -284,7 +312,10 @@ export function titlesFuzzyCompatible(a: string, b: string, artistsA?: string[],
       if (!longer.includes(shorter)) continue;
       const extra = longer.length - shorter.length;
       if (extra <= 0) continue;
-      // 多余部分最多 6 个字，且不超过短标题长度的 60%（最少 4 字），避免「晴天」误吞「晴天娃娃」类不同歌名
+      // 多出来的只是影视剧/音质/版本说明（如「电视剧片尾曲」）时，即使说明较长也应视为同一首歌
+      const extraText = longer.replace(shorter, '');
+      if (DECORATIVE_TITLE_EXTRA_RE.test(extraText)) return true;
+      // 其他多余部分最多 6 个字，且不超过短标题长度的 60%（最少 4 字），避免「晴天」误吞「晴天娃娃」类不同歌名
       if (extra > 6 || extra > Math.max(4, Math.ceil(shorter.length * 0.6))) continue;
       return true;
     }
@@ -426,16 +457,13 @@ export function areLocalTracksDuplicate(a: Track, b: Track): boolean {
   const exactTitle = titlesCompatible(a.name, b.name, a.artist, b.artist);
   if (!exactTitle) {
     if (!titlesFuzzyCompatible(a.name, b.name, a.artist, b.artist)) return false;
-    // 标题包含式模糊匹配额外要求双方时长都已知且接近（≤3 秒），避免「晴天」与「晴天娃娃」等不同歌误合并
-    if (!a.duration || !b.duration || Math.abs(a.duration - b.duration) > 3000) return false;
+    // 标题包含式模糊匹配额外要求双方时长都已知且接近，允许同一录音在影视原声/精选集中的几秒片头片尾差异
+    if (!a.duration || !b.duration) return false;
+    const fuzzyTolerance = Math.max(4000, Math.min(10000, Math.min(a.duration, b.duration) * 0.04));
+    if (Math.abs(a.duration - b.duration) > fuzzyTolerance) return false;
   }
-  // 双方都有专辑且完全不同的专辑名，降低误合并可能（同名不同曲）
-  const aa = norm(a.album || '');
-  const ba = norm(b.album || '');
-  if (aa && ba && aa !== ba) {
-    // 同名同歌手但专辑不同：可能是单曲版 vs 专辑版，仍可能是重复；但若时长差异明显则不算
-    if (a.duration && b.duration && Math.abs(a.duration - b.duration) > 4000) return false;
-  }
+  // 专辑不同不直接否定：同一首歌在单曲、影视原声带、精选集中的条目时长可能相差几秒；
+  // 明显时长差异已在上面 durationWithinTolerance 中拒绝。
   return true;
 }
 
@@ -514,6 +542,71 @@ export function findDuplicateTrackIndices(tracks: Track[], options: DuplicateTra
     if (exactId) clusterByExactId.set(exactId, clusterIndex);
   }
   return Array.from(duplicateIndices).sort((a, b) => a - b);
+}
+
+export interface DuplicateCleanupMember {
+  index: number;
+  track: Track;
+}
+
+export interface DuplicateCleanupGroup {
+  keep: DuplicateCleanupMember;
+  duplicates: DuplicateCleanupMember[];
+}
+
+export interface DuplicateCleanupPlan {
+  /** 去重后建议保留的曲目下标（按原列表顺序） */
+  keepIndices: number[];
+  /** 所有检测到的重复曲目下标（按原列表顺序） */
+  duplicateIndices: number[];
+  /** 按“保留项 + 待移除重复项”分组，供确认弹层展示；与 findDuplicateTrackIndices 使用同一套本地查重规则 */
+  groups: DuplicateCleanupGroup[];
+  scanned: number;
+}
+
+/**
+ * 生成可供界面预览、勾选确认的重复歌曲清理方案。
+ * 收藏、歌单等所有“清除重复歌曲”入口都复用本地音乐体检查重规则（areLocalTracksDuplicate），
+ * 与本地页 analyzeLocalTracks 保持同一判定口径。
+ */
+export function buildDuplicateCleanupPlan(
+  tracks: Track[],
+  options: DuplicateTrackScanOptions = {}
+): DuplicateCleanupPlan {
+  const list = tracks || [];
+  const duplicateIndices = new Set(findDuplicateTrackIndices(list, options));
+  const keepIndices = list
+    .map((_, index) => index)
+    .filter((index) => Boolean(list[index]) && !duplicateIndices.has(index));
+  const groupsByKeep = new Map<number, DuplicateCleanupGroup>();
+  for (const index of Array.from(duplicateIndices).sort((a, b) => a - b)) {
+    const track = list[index];
+    if (!track) continue;
+    let keepIndex = keepIndices.find((candidate) => list[candidate] && areLocalTracksDuplicate(list[candidate], track));
+    if (keepIndex === undefined) {
+      // 兜底：极少数情况下聚类保留项被后续更高优先级项替换，仍从非重复项中找兼容项用于展示
+      keepIndex = list.findIndex(
+        (candidate, candidateIndex) =>
+          candidateIndex !== index &&
+          candidate &&
+          areLocalTracksDuplicate(candidate, track)
+      );
+    }
+    if (keepIndex === undefined || keepIndex < 0) continue;
+    let group = groupsByKeep.get(keepIndex);
+    if (!group) {
+      group = { keep: { index: keepIndex, track: list[keepIndex] }, duplicates: [] };
+      groupsByKeep.set(keepIndex, group);
+    }
+    group.duplicates.push({ index, track });
+  }
+  const groups = Array.from(groupsByKeep.values()).sort((a, b) => a.keep.index - b.keep.index);
+  return {
+    keepIndices: groups.map((group) => group.keep.index).sort((a, b) => a - b),
+    duplicateIndices: groups.flatMap((group) => group.duplicates.map((item) => item.index)).sort((a, b) => a - b),
+    groups,
+    scanned: list.length
+  };
 }
 
 function addReason(

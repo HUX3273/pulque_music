@@ -110,6 +110,11 @@ interface ProgressMarker {
 let shuffleHistory: number[] = []
 let playRequestId = 0
 let directRetryUsed = false
+
+/** 安卓 WebView 页面是 https://localhost，http 音源可能被混合内容策略拦截；加载失败时优先尝试同址 HTTPS。 */
+function httpsFallbackUrl(url: string): string | null {
+  return /^http:\/\//i.test(url) ? url.replace(/^http:\/\//i, 'https://') : null
+}
 let lastForceRefresh = false
 let autoNextTimer: ReturnType<typeof setTimeout> | null = null
 let sleepTimer: ReturnType<typeof setTimeout> | null = null
@@ -605,21 +610,35 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     await audioEngine.load(res.streamUrl, true, startAt)
   } catch (err1) {
     if (requestId !== playRequestId) return
-    if (res.streamUrl !== res.url) {
+    let loadError: unknown = err1
+    let recovered = false
+    const secureUrl = httpsFallbackUrl(res.streamUrl)
+    if (secureUrl) {
+      try {
+        await audioEngine.load(secureUrl, true, startAt)
+        recovered = true
+      } catch (errSecure) {
+        if (requestId !== playRequestId) return
+        loadError = errSecure
+      }
+    }
+    if (!recovered && res.streamUrl !== res.url) {
       directRetryUsed = true
       try {
         await audioEngine.load(res.url, true, startAt)
+        recovered = true
       } catch (err2) {
         if (requestId !== playRequestId) return
         failPlayback(safeError(err2))
         return
       }
-    } else {
+    }
+    if (!recovered) {
       if (!forceRefresh) {
         await startTrack(index, startAt, true)
         return
       }
-      failPlayback(safeError(err1))
+      failPlayback(safeError(loadError))
       return
     }
   }

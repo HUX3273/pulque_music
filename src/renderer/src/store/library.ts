@@ -1,12 +1,12 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { findDuplicateTrackIndices } from '@shared/localCleanup'
+import { buildDuplicateCleanupPlan } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, findLocalTrackForOnline, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 
 function emitFavoriteAdded(tracks: Track[]): void {
   if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
@@ -44,7 +44,8 @@ interface LibraryState extends LibraryData {
   toggleFavorite: (track: Track) => boolean
   addFavorites: (tracks: Track[]) => number
   removeFavorites: (tracks: Track[]) => number
-  dedupeFavorites: () => number
+  /** 清除重复歌曲；传入 indices 时只移除确认弹层中用户勾选的重复项下标 */
+  dedupeFavorites: (indices?: number[]) => number
   setLyricOverride: (track: Track, override: LyricOverride | null) => void
   setCoverOverride: (track: Track, override: { url: string; sourceLabel?: string; manual?: boolean } | null) => void
   setSourceOverride: (oldTrack: Track, newTrack: Track) => void
@@ -57,7 +58,8 @@ interface LibraryState extends LibraryData {
   addToPlaylist: (playlistId: string, tracks: Track[]) => number
   removeFromPlaylist: (playlistId: string, trackId: string) => void
   removeFromPlaylistMany: (playlistId: string, trackIds: string[]) => void
-  dedupePlaylist: (playlistId: string) => number
+  /** 清除歌单重复歌曲；传入 indices 时只移除确认弹层中用户勾选的重复项下标 */
+  dedupePlaylist: (playlistId: string, indices?: number[]) => number
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
   resolveLocalPlaceholder: (oldTrack: Track, localTrack: Track) => boolean
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
@@ -72,12 +74,12 @@ interface LibraryState extends LibraryData {
   removeSearchHistory: (keyword: string) => void
   clearSearchHistory: () => void
   setLocalTracks: (tracks: Track[], lastScanAt: number) => void
+  upsertLocalTrack: (track: Track) => void
   addLocalFolder: (folder: string) => void
   removeLocalFolder: (folder: string) => void
   addLocalFiles: (files: string[]) => void
   removeLocalTrack: (trackId: string, removeFromCollections?: boolean) => void
   replaceAll: (data: Partial<LibraryData>) => void
-  dedupeLibraryData: () => { removedLocalTracks: number; removedFavorites: number; mergedHistory: number; removedPlaylistTracks: number; removedFolders: number }
   touchSettings: () => void
   applySyncData: (data: {
     favorites: Track[]
@@ -308,27 +310,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     markFavoriteAction(now)
     return removed.length
   },
-  dedupeFavorites: () => {
+  dedupeFavorites: (indices) => {
     const current = get().favorites
     if (current.length < 2) return 0
     const localTracks = get().localTracks || []
-    const duplicateIndices = new Set(
-      findDuplicateTrackIndices(current, {
-        preferKeep: (track) => {
-          if (track.source === 'local' && track.filePath) return 2
-          return findLocalTrackForOnline(track, localTracks) ? 1 : 0
-        }
-      })
+    const plan = buildDuplicateCleanupPlan(current, {
+      preferKeep: (track) => duplicateKeepPriority(track, localTracks)
+    })
+    const allowed = new Set(plan.duplicateIndices)
+    const targets = new Set(
+      (Array.isArray(indices) ? indices : plan.duplicateIndices).filter((index) => allowed.has(index))
     )
-    if (!duplicateIndices.size) return 0
-    const favorites = current.filter((_, index) => !duplicateIndices.has(index))
+    if (!targets.size) return 0
+    const favorites = current.filter((_, index) => !targets.has(index))
     const meta = get().syncMeta || {}
     set({
       favorites,
       syncMeta: { ...meta, favoriteMeta: reconcileFavoriteMeta(favorites, meta.favoriteMeta) }
     })
     persistNow()
-    return duplicateIndices.size
+    return targets.size
   },
   setLyricOverride: (track, override) => {
     const key = favoriteKey(track)
@@ -485,28 +486,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     schedulePersist()
   },
-  dedupePlaylist: (playlistId) => {
+  dedupePlaylist: (playlistId, indices) => {
     const playlists = get().playlists
     const playlist = playlists.find((p) => p.id === playlistId)
     if (!playlist || playlist.tracks.length < 2) return 0
     const localTracks = get().localTracks || []
-    const duplicateIndices = new Set(
-      findDuplicateTrackIndices(playlist.tracks, {
-        preferKeep: (track) => {
-          if (track.source === 'local' && track.filePath) return 2
-          return findLocalTrackForOnline(track, localTracks) ? 1 : 0
-        }
-      })
+    const plan = buildDuplicateCleanupPlan(playlist.tracks, {
+      preferKeep: (track) => duplicateKeepPriority(track, localTracks)
+    })
+    const allowed = new Set(plan.duplicateIndices)
+    const targets = new Set(
+      (Array.isArray(indices) ? indices : plan.duplicateIndices).filter((index) => allowed.has(index))
     )
-    if (!duplicateIndices.size) return 0
-    const tracks = playlist.tracks.filter((_, index) => !duplicateIndices.has(index))
+    if (!targets.size) return 0
+    const tracks = playlist.tracks.filter((_, index) => !targets.has(index))
     set({
       playlists: playlists.map((p) =>
         p.id === playlistId ? { ...p, tracks, updatedAt: Date.now() } : p
       )
     })
     schedulePersist()
-    return duplicateIndices.size
+    return targets.size
   },
   importPlaylist: (online) => {
     const now = Date.now()
@@ -609,6 +609,29 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     schedulePersist()
   },
+  upsertLocalTrack: (track) => {
+    if (!track || track.source !== 'local' || !track.filePath) return
+    const normalized = normalizeLocalTrackMeta(track)
+    const state = get()
+    const idx = state.localTracks.findIndex(
+      (t) => t.source === 'local' && (t.filePath === normalized.filePath || t.id === normalized.id)
+    )
+    if (idx >= 0) {
+      const old = state.localTracks[idx]
+      const merged: Track = {
+        ...normalized,
+        pic: normalized.pic || old.pic || null,
+        online: old.online || normalized.online,
+        metaVerified: old.metaVerified || normalized.metaVerified
+      }
+      const localTracks = state.localTracks.map((t, i) => (i === idx ? merged : t))
+      set({ localTracks })
+    } else {
+      // 新下载完成的曲目立即置顶显示，无需等待全量 MediaStore 扫描
+      set({ localTracks: [normalized, ...state.localTracks] })
+    }
+    schedulePersist()
+  },
   addLocalFolder: (folder) => {
     if (!folder) return
     const folders = get().localFolders.includes(folder)
@@ -675,92 +698,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       syncMeta: removedFavorites.length ? { ...meta, favoriteMeta } : meta
     })
     schedulePersist()
-  },
-  dedupeLibraryData: () => {
-    const s = get()
-    // 1) 本地歌曲：同一文件路径 / 同一本地同步 ID 只保留一条
-    const seenLocal = new Set<string>()
-    const localTracks: Track[] = []
-    for (const t of s.localTracks || []) {
-      if (!t) continue
-      const normPath = String(t.filePath || '').trim()
-      const key = normPath ? `path:${normPath}` : `id:${localSyncId(t)}`
-      if (seenLocal.has(key)) continue
-      seenLocal.add(key)
-      localTracks.push(t)
-    }
-    const removedLocalTracks = (s.localTracks?.length || 0) - localTracks.length
-
-    // 2) 我喜欢：按歌曲身份去重，保留原顺序
-    const seenFav = new Set<string>()
-    const favorites: Track[] = []
-    for (const t of s.favorites || []) {
-      if (!t) continue
-      const key = songIdentityKey(t)
-      if (seenFav.has(key)) continue
-      seenFav.add(key)
-      favorites.push(t)
-    }
-    const removedFavorites = (s.favorites?.length || 0) - favorites.length
-
-    // 3) 播放历史：同一首歌合并为一条，保留最新播放时间；累计次数取较大值而不是相加，
-    // 避免自动清洗/云同步反复合并同一批历史时播放次数指数膨胀。
-    const historyMap = new Map<string, HistoryEntry>()
-    let mergedHistory = 0
-    for (const entry of s.history || []) {
-      if (!entry?.track) continue
-      const key = songIdentityKey(entry.track)
-      const prev = historyMap.get(key)
-      if (!prev) {
-        historyMap.set(key, { ...entry, playCount: Math.max(1, Math.min(100000, entry.playCount || 1)) })
-      } else {
-        mergedHistory += 1
-        const newer = (entry.playedAt || 0) >= (prev.playedAt || 0) ? entry : prev
-        historyMap.set(key, {
-          ...newer,
-          id: newer.id || prev.id,
-          track: newer.track,
-          playedAt: Math.max(prev.playedAt || 0, entry.playedAt || 0),
-          playCount: Math.max(1, Math.min(100000, Math.max(prev.playCount || 1, entry.playCount || 1)))
-        })
-      }
-    }
-    const history = Array.from(historyMap.values()).sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
-
-    // 4) 歌单内完全重复曲目清理（保留首次出现顺序）
-    let removedPlaylistTracks = 0
-    const playlists = (s.playlists || []).map((pl) => {
-      const seen = new Set<string>()
-      const tracks: Track[] = []
-      for (const t of pl.tracks || []) {
-        if (!t) continue
-        const key = songIdentityKey(t)
-        if (seen.has(key)) {
-          removedPlaylistTracks += 1
-          continue
-        }
-        seen.add(key)
-        tracks.push(t)
-      }
-      return tracks.length === (pl.tracks?.length || 0) ? pl : { ...pl, tracks }
-    })
-
-    // 5) 本地文件夹 / 已导入文件去重；搜索历史去重
-    const localFolders = Array.from(new Set((s.localFolders || []).filter(Boolean)))
-    const removedFolders = (s.localFolders?.length || 0) - localFolders.length
-    const localFiles = Array.from(new Set((s.localFiles || []).filter(Boolean)))
-    const searchHistory = Array.from(new Set((s.searchHistory || []).filter(Boolean)))
-
-    const changed =
-      removedLocalTracks + removedFavorites + mergedHistory + removedPlaylistTracks + removedFolders > 0 ||
-      localFiles.length !== (s.localFiles?.length || 0) ||
-      searchHistory.length !== (s.searchHistory?.length || 0) ||
-      playlists.some((pl, i) => pl !== s.playlists[i])
-    if (changed) {
-      set({ localTracks, favorites, history, playlists, localFolders, localFiles, searchHistory })
-      persistNow()
-    }
-    return { removedLocalTracks, removedFavorites, mergedHistory, removedPlaylistTracks, removedFolders }
   },
   replaceAll: (data) => {
     const localTracks = repairSwappedLocalTrackOrientations(

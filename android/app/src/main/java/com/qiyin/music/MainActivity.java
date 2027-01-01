@@ -77,6 +77,11 @@ public class MainActivity extends BridgeActivity {
             if (settings != null) {
                 if (Build.VERSION.SDK_INT >= 23) settings.setOffscreenPreRaster(true);
                 settings.setLoadsImagesAutomatically(true);
+                // 页面运行在 https://localhost，而部分音源（如酷我 MusicFree）返回 http 直链。
+                // 默认 MIXED_CONTENT_NEVER_ALLOW 会把音频请求直接拦截，表现为
+                // “当前音频格式或地址不受支持”（MEDIA_ELEMENT_ERROR: Format error）；
+                // 应用本身已声明 usesCleartextTraffic，这里放行本地可信页面加载 http 音频资源。
+                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             }
             if (Build.VERSION.SDK_INT >= 26) {
                 webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
