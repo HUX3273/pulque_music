@@ -26,14 +26,18 @@ export function useBackLayer(active: boolean, onClose: () => void): void {
 
 /** 关闭最上层浮层；没有浮层时返回 false，让调用方继续执行页面返回逻辑。 */
 export function closeTopBackLayer(): boolean {
+  // 注意：不能在这里 pop。部分浮层（如播放页更多菜单子页 → 主菜单）关闭一层后
+  // 自身仍处于激活状态，依赖 effect cleanup 在真正失活时出栈；提前 pop 会让下一次
+  // 返回键直接落到页面级返回逻辑（例如误退出整个播放页）。
   while (stack.length) {
-    const layer = stack.pop()
+    const layer = stack[stack.length - 1]
     if (!layer) break
     try {
       layer.close()
       return true
     } catch {
-      // 当前层关闭失败时继续尝试上一层，避免吞掉返回事件
+      // 当前层关闭失败时移除这一层并继续尝试上一层，避免吞掉返回事件
+      stack.pop()
     }
   }
   return false

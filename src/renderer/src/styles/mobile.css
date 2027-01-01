@@ -22661,7 +22661,9 @@
 .mobile-full-player.bg-fx-off .mobile-full-shade {
   animation: none !important;
 }
-/* 1.8.0 播放背景：低分辨率预模糊画布，替代全屏 CSS blur 滤镜（CPU 软件光栅下极贵） */
+/* 1.8.0 播放背景：低分辨率预模糊画布，替代全屏 CSS blur 滤镜（CPU 软件光栅下极贵）。
+   画布只做静态底图：全屏画布持续做 scale 呼吸在 WebView 合成器里代价极高（实测会把整机
+   渲染拖到个位数帧率），动态氛围全部交给 pqq-bgfx 的独立小层 transform/opacity 动画。 */
 .mobile-full-player .mobile-full-bg > .mobile-full-bg-cover canvas.mobile-full-bg-canvas {
   position: absolute;
   inset: 0;
@@ -22669,11 +22671,11 @@
   height: 100%;
   display: block;
   opacity: 0.92;
-  transform: scale(1.26);
+  transform: scale(1.22);
   transform-origin: 50% 46%;
   filter: none !important;
-  animation: pqBgBreath 13s ease-in-out -2.2s infinite alternate;
-  will-change: transform;
+  animation: none !important;
+  will-change: auto !important;
 }
 .mobile-full-player.bg-fx-off .mobile-full-bg > .mobile-full-bg-cover canvas.mobile-full-bg-canvas {
   animation: none !important;
@@ -23569,4 +23571,1397 @@ html.app-background .mobile-full-player *::after {
   right: -3px;
   font-size: 8.5px;
   letter-spacing: 0;
+}
+
+/* ============================================================
+   1.8.0 UI 深度打磨：搜索最佳匹配卡 / 刷歌顶部可读性 /
+   本地歌曲封面列表 / 移动端滚动条统一隐藏
+   ============================================================ */
+.mobile-shell .qq-best-match {
+  padding: calc(var(--u) * 10) 0 calc(var(--u) * 12);
+}
+.mobile-shell .qq-best-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 calc(var(--u) * 34) calc(var(--u) * 14);
+}
+.mobile-shell .qq-best-head h2 {
+  margin: 0;
+  font-size: calc(var(--u) * 40);
+  line-height: 1.25;
+  font-weight: 800;
+  color: #f5f5f7;
+  letter-spacing: calc(var(--u) * 0.3);
+}
+.mobile-shell .qq-best-head span {
+  font-size: calc(var(--u) * 26);
+  color: #7c7c82;
+}
+.mobile-shell .qq-best-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 calc(var(--u) * 30);
+  padding: calc(var(--u) * 22);
+  border-radius: calc(var(--u) * 34);
+  background: linear-gradient(135deg, #202329 0%, #16171b 58%, #121316 100%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: 0 calc(var(--u) * 14) calc(var(--u) * 36) rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.mobile-shell .qq-best-card::before {
+  content: '';
+  position: absolute;
+  right: calc(var(--u) * -40);
+  top: calc(var(--u) * -70);
+  width: calc(var(--u) * 260);
+  height: calc(var(--u) * 260);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(30, 215, 96, 0.16) 0%, rgba(30, 215, 96, 0) 68%);
+  pointer-events: none;
+}
+.mobile-shell .qq-best-cover {
+  position: relative;
+  z-index: 1;
+  width: calc(var(--u) * 154);
+  height: calc(var(--u) * 154);
+  border-radius: calc(var(--u) * 26);
+  overflow: hidden;
+  flex-shrink: 0;
+  border: none;
+  padding: 0;
+  background: #24252a;
+  box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 22) rgba(0, 0, 0, 0.36);
+  transition: transform 0.16s ease;
+}
+.mobile-shell .qq-best-cover .cover {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: inherit !important;
+}
+.mobile-shell .qq-best-cover-play {
+  position: absolute;
+  right: calc(var(--u) * 8);
+  bottom: calc(var(--u) * 8);
+  width: calc(var(--u) * 44);
+  height: calc(var(--u) * 44);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.mobile-shell .qq-best-cover-play svg {
+  width: calc(var(--u) * 26);
+  height: calc(var(--u) * 26);
+  margin-left: calc(var(--u) * 3);
+}
+.mobile-shell .qq-best-cover:active {
+  transform: scale(0.94);
+}
+.mobile-shell .qq-best-main {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  margin-left: calc(var(--u) * 24);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  font-family: inherit;
+}
+.mobile-shell .qq-best-kind {
+  font-size: calc(var(--u) * 24);
+  line-height: 1.2;
+  font-weight: 700;
+  color: #1ed760;
+  letter-spacing: calc(var(--u) * 0.6);
+}
+.mobile-shell .qq-best-title {
+  display: block;
+  max-width: 100%;
+  margin-top: calc(var(--u) * 8);
+  font-size: calc(var(--u) * 46);
+  line-height: 1.25;
+  font-weight: 800;
+  color: #fff;
+  letter-spacing: calc(var(--u) * 0.2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .qq-best-sub {
+  display: block;
+  max-width: 100%;
+  margin-top: calc(var(--u) * 8);
+  font-size: calc(var(--u) * 32);
+  line-height: 1.3;
+  color: #d8d8dc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .qq-best-meta {
+  display: block;
+  max-width: 100%;
+  margin-top: calc(var(--u) * 6);
+  font-size: calc(var(--u) * 26);
+  line-height: 1.3;
+  color: #85858b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .qq-best-go {
+  position: relative;
+  z-index: 1;
+  width: calc(var(--u) * 82);
+  height: calc(var(--u) * 82);
+  margin-left: calc(var(--u) * 14);
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: #1ed760;
+  color: #05130a;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 calc(var(--u) * 8) calc(var(--u) * 20) rgba(30, 215, 96, 0.26);
+  transition: transform 0.16s ease;
+}
+.mobile-shell .qq-best-go svg {
+  width: calc(var(--u) * 36);
+  height: calc(var(--u) * 36);
+  margin-left: calc(var(--u) * 4);
+}
+.mobile-shell .qq-best-go:active {
+  transform: scale(0.92);
+}
+.mobile-shell .qq-best-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 12);
+  margin: calc(var(--u) * 16) calc(var(--u) * 30) 0;
+}
+.mobile-shell .qq-best-links button {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 7);
+  padding: calc(var(--u) * 16) calc(var(--u) * 14);
+  border-radius: calc(var(--u) * 22);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  color: #f5f5f7;
+  font-family: inherit;
+  transition: background 0.16s ease;
+}
+.mobile-shell .qq-best-links button:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+.mobile-shell .qq-best-links b {
+  font-size: calc(var(--u) * 28);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.mobile-shell .qq-best-links span {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(var(--u) * 23);
+  color: #828288;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .qq-best-links svg {
+  width: calc(var(--u) * 22);
+  height: calc(var(--u) * 22);
+  color: #5e5e64;
+  flex-shrink: 0;
+}
+
+/* 刷歌沉浸态：顶部暗色渐变 scrim，避免浅色封面上白字不可读。
+   tabs 基础样式带 overflow:hidden，会裁出硬边暗带；这里必须用同等/higher 特异性放开裁剪，
+   并把渐变拉长、多点缓降，确保顶部到封面的过渡完全融进背景。 */
+.mobile-shell.qq-home-shell.qq-shuage-shell .qq-home.qq-home-pager .qq-home-tabs {
+  background: transparent;
+  overflow: visible;
+}
+.mobile-shell.qq-home-shell.qq-shuage-shell .qq-home.qq-home-pager .qq-home-tabs::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: 0;
+  right: 0;
+  top: calc(-1 * (var(--u) * 112 + env(safe-area-inset-top)));
+  bottom: calc(var(--u) * -260);
+  background: linear-gradient(
+    180deg,
+    rgba(4, 5, 7, 0.6) 0%,
+    rgba(4, 5, 7, 0.52) 22%,
+    rgba(4, 5, 7, 0.44) 34%,
+    rgba(4, 5, 7, 0.34) 50%,
+    rgba(4, 5, 7, 0.2) 66%,
+    rgba(4, 5, 7, 0.08) 82%,
+    rgba(4, 5, 7, 0.015) 94%,
+    rgba(4, 5, 7, 0) 100%
+  );
+  pointer-events: none;
+}
+.mobile-shell.qq-shuage-shell .qq-home-tab {
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 2px 14px rgba(0, 0, 0, 0.55);
+}
+.mobile-shell.qq-shuage-shell .qq-home-tab.active {
+  color: #ffffff;
+}
+
+/* 本地歌曲：QQ 音乐风格封面行 */
+.mobile-shell .qq-local .qq-local-list.qq-ref-list {
+  padding: calc(var(--u) * 6) calc(var(--u) * 30) 0;
+}
+.mobile-shell .qq-local-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: calc(var(--u) * 156);
+  padding: calc(var(--u) * 16) calc(var(--u) * 8);
+  box-sizing: border-box;
+  color: #f5f5f7;
+  border-radius: calc(var(--u) * 20);
+  transition: background 0.16s ease;
+}
+.mobile-shell .qq-local-item::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--u) * 154);
+  right: calc(var(--u) * 8);
+  bottom: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.045);
+  pointer-events: none;
+}
+.mobile-shell .qq-local-item:active {
+  background: rgba(255, 255, 255, 0.05);
+}
+.mobile-shell .qq-local-item.selected {
+  background: rgba(30, 215, 96, 0.08);
+}
+.mobile-shell .qq-local-item-cover {
+  position: relative;
+  width: calc(var(--u) * 126);
+  height: calc(var(--u) * 126);
+  border-radius: calc(var(--u) * 22);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #1c1c1f;
+  box-shadow: 0 calc(var(--u) * 4) calc(var(--u) * 12) rgba(0, 0, 0, 0.22);
+}
+.mobile-shell .qq-local-item-cover .cover {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: inherit !important;
+}
+.mobile-shell .qq-local-item-wave {
+  position: absolute;
+  right: calc(var(--u) * 6);
+  bottom: calc(var(--u) * 6);
+  width: calc(var(--u) * 38);
+  height: calc(var(--u) * 38);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: calc(var(--u) * 3);
+  padding-bottom: calc(var(--u) * 10);
+  box-sizing: border-box;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.mobile-shell .qq-local-item-wave i {
+  display: block;
+  width: calc(var(--u) * 4);
+  border-radius: 2px;
+  background: #1ed760;
+}
+.mobile-shell .qq-local-item-wave i:nth-child(1) { height: calc(var(--u) * 12); }
+.mobile-shell .qq-local-item-wave i:nth-child(2) { height: calc(var(--u) * 20); }
+.mobile-shell .qq-local-item-wave i:nth-child(3) { height: calc(var(--u) * 15); }
+.mobile-shell .qq-local-item-body {
+  flex: 1;
+  min-width: 0;
+  margin-left: calc(var(--u) * 20);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.mobile-shell .qq-local-item-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 8);
+  min-width: 0;
+}
+.mobile-shell .qq-local-item-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: calc(var(--u) * 40);
+  font-weight: 650;
+  line-height: 1.35;
+  color: #f5f5f7;
+  letter-spacing: calc(var(--u) * 0.1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-shell .qq-local-item.playing .qq-local-item-title {
+  color: #1ed760;
+}
+.mobile-shell .qq-local-badge {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: calc(var(--u) * 20);
+  font-weight: 800;
+  line-height: 1;
+  padding: calc(var(--u) * 4) calc(var(--u) * 7);
+  border-radius: calc(var(--u) * 6);
+  letter-spacing: calc(var(--u) * 0.3);
+}
+.mobile-shell .qq-local-badge.hq {
+  color: #d7b56d;
+  background: rgba(215, 181, 109, 0.14);
+  border: 1px solid rgba(215, 181, 109, 0.3);
+}
+.mobile-shell .qq-local-badge.vip {
+  color: #ff6b7d;
+  background: rgba(255, 107, 125, 0.12);
+  border: 1px solid rgba(255, 107, 125, 0.26);
+}
+.mobile-shell .qq-local-item-sub {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 8);
+  margin-top: calc(var(--u) * 8);
+  min-width: 0;
+  font-size: calc(var(--u) * 28);
+  line-height: 1.3;
+  color: #8a8a90;
+}
+.mobile-shell .qq-local-item-artist {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #a6a6ac;
+}
+.mobile-shell .qq-local-item-album {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #6f6f75;
+}
+.mobile-shell .qq-local-item-plays {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  flex-shrink: 0;
+  font-size: calc(var(--u) * 24);
+  color: #77777d;
+}
+.mobile-shell .qq-local-item-plays svg {
+  width: calc(var(--u) * 24);
+  height: calc(var(--u) * 24);
+}
+.mobile-shell .qq-local-item-dur {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: calc(var(--u) * 6);
+  font-style: normal;
+  font-size: calc(var(--u) * 24);
+  color: #5f5f65;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-shell .qq-local-item-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: calc(var(--u) * 4);
+}
+.mobile-shell .qq-local-item-actions button {
+  width: calc(var(--u) * 66);
+  height: calc(var(--u) * 72);
+  border: none;
+  background: none;
+  color: #b8b8bd;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.mobile-shell .qq-local-item-actions button svg {
+  width: calc(var(--u) * 48);
+  height: calc(var(--u) * 48);
+}
+.mobile-shell .qq-local-item-actions button.active,
+.mobile-shell .qq-local-item-actions button.like {
+  color: #ff3b5c;
+}
+.mobile-shell .qq-local-item-actions button:active {
+  transform: scale(0.88);
+}
+.mobile-shell .qq-local-item .qq-row-check {
+  width: calc(var(--u) * 62);
+  height: calc(var(--u) * 62);
+  font-size: calc(var(--u) * 36);
+  margin-right: calc(var(--u) * 14);
+  flex-shrink: 0;
+}
+
+/* 移动端原生滚动条统一隐藏（不改变滚动行为） */
+.mobile-shell,
+.mobile-shell * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.mobile-shell::-webkit-scrollbar,
+.mobile-shell *::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+/* ---------- 统一加载态：QQ 音乐式律动均衡器，融入当前背景（无黑框/深色面板） ---------- */
+.qq-loading {
+  --qq-u: var(--u, calc(100vw / 1264));
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: calc(var(--qq-u) * 96) calc(var(--qq-u) * 48);
+  color: rgba(255, 255, 255, 0.92);
+  text-align: center;
+  overflow: hidden;
+}
+.qq-loading.is-page {
+  min-height: min(62vh, calc(var(--qq-u) * 1180));
+  padding: calc(var(--qq-u) * 72) calc(var(--qq-u) * 48);
+}
+.qq-loading-core {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.qq-loading-core > * + * {
+  margin-top: calc(var(--qq-u) * 22);
+}
+.qq-loading-bars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--qq-u) * 30);
+  color: rgba(255, 255, 255, 0.92);
+}
+.qq-loading-bars i {
+  display: block;
+  flex: none;
+  width: calc(var(--qq-u) * 8);
+  height: 100%;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: 50% 50%;
+  animation: qqLoadingBar 1.05s ease-in-out infinite;
+}
+.qq-loading-bars i + i { margin-left: calc(var(--qq-u) * 7); }
+.qq-loading-bars i:nth-child(1) { animation-delay: -0.48s; }
+.qq-loading-bars i:nth-child(2) { animation-delay: -0.36s; }
+.qq-loading-bars i:nth-child(3) { animation-delay: -0.24s; }
+.qq-loading-bars i:nth-child(4) { animation-delay: -0.12s; }
+.qq-loading-bars i:nth-child(5) { animation-delay: 0s; }
+@keyframes qqLoadingBar {
+  0%, 100% { transform: scaleY(0.28); opacity: 0.55; }
+  45% { transform: scaleY(1); opacity: 1; }
+  70% { transform: scaleY(0.62); opacity: 0.78; }
+}
+.qq-loading-label {
+  font-size: calc(var(--qq-u) * 38);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  color: #fff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.24);
+}
+.qq-loading.is-compact {
+  display: inline-flex;
+  width: auto;
+  padding: calc(var(--qq-u) * 10) calc(var(--qq-u) * 8);
+  color: rgba(255, 255, 255, 0.66);
+  vertical-align: middle;
+}
+.qq-loading.is-compact .qq-loading-core {
+  flex-direction: row;
+  align-items: center;
+}
+.qq-loading.is-compact .qq-loading-core > * + * {
+  margin-top: 0;
+  margin-left: calc(var(--qq-u) * 12);
+}
+.qq-loading.is-compact .qq-loading-bars {
+  height: calc(var(--qq-u) * 22);
+  color: currentColor;
+}
+.qq-loading.is-compact .qq-loading-bars i { width: calc(var(--qq-u) * 6); }
+.qq-loading.is-compact .qq-loading-bars i + i { margin-left: calc(var(--qq-u) * 5); }
+.qq-loading.is-compact .qq-loading-label {
+  font-size: calc(var(--qq-u) * 26);
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: inherit;
+  text-shadow: none;
+}
+.qq-loading.has-cover { isolation: isolate; }
+.qq-loading.has-cover .qq-loading-ambient {
+  position: absolute;
+  inset: -18%;
+  z-index: 0;
+  background-image: var(--qq-loading-cover);
+  background-position: center;
+  background-size: cover;
+  filter: blur(54px) saturate(1.35) brightness(0.62);
+  transform: translateZ(0) scale(1.04);
+}
+.qq-loading.has-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(180deg, rgba(12, 10, 16, 0.22) 0%, rgba(12, 10, 16, 0.46) 100%);
+  pointer-events: none;
+}
+
+/* 歌手页整页加载：深紫棕氛围背景 + 居中律动图标（对齐 QQ 音乐歌曲详情加载态） */
+.mobile-shell .qqa-page.is-loading {
+  background:
+    radial-gradient(120% 82% at 20% 16%, #6b4157 0%, #4a2d40 28%, #2d202c 56%, #17151b 82%, #0b0b0f 100%);
+}
+.mobile-shell .qqa-page.is-loading .qq-loading {
+  min-height: calc(100vh - 1px);
+  padding-bottom: calc(var(--qq-u) * 240);
+}
+.mobile-shell .qqa-page.is-loading .qq-loading-label {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+/* 歌单/用户歌单内联刷新：去掉深色胶囊底与阴影，只保留律动图标 + 文案 */
+.mobile-shell .qqp-inline-loading {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 104px);
+  z-index: 40;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.82);
+}
+.mobile-shell .qqp-inline-loading .qq-loading {
+  padding: calc(var(--qq-u) * 14) calc(var(--qq-u) * 24);
+  color: rgba(255, 255, 255, 0.86);
+}
+.mobile-shell .qqp-inline-loading .qq-loading-label {
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+
+/* 搜索页各 tab / 综合页内联加载 */
+.qq-loading.is-compact.qq-search-inline-loading {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  padding: calc(var(--qq-u) * 44) calc(var(--qq-u) * 16);
+}
+.mobile-shell .qq-search-loading-page {
+  padding-top: calc(var(--qq-u) * 40);
+}
+
+/* 乐馆/歌手弹层加载 */
+.qq-square-loading-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--qq-u, var(--u, calc(100vw / 1264))) * 84) 0;
+}
+.qq-listen-sheet-state .qq-loading {
+  padding: 0;
+}
+
+/* 歌曲详情页内联加载 */
+.mobile-detail-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 0;
+}
+.mobile-detail-cards-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 42px 0;
+}
+
+/* 用户歌单列表加载 */
+.qqp-list-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 52px 0 36px;
+}
+
+/* 歌词加载 */
+.lyrics-loading-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 32vh;
+  flex: 1;
+}
+.lyrics-loading-wrap .qq-loading {
+  padding: calc(var(--qq-u) * 32) 0;
+}
+
+/* 评论抽屉/歌词匹配/更新弹窗/账号状态加载：统一紧凑样式 */
+.comments-loading .qq-loading,
+.lyric-match-empty .qq-loading,
+.lyric-match-more .qq-loading,
+.px-cloud-loading .qq-loading,
+.mobile-update-state .qq-loading,
+.mobile-source-state .qq-loading {
+  padding: 0;
+}
+.lyric-match-empty .qq-loading { padding-bottom: calc(var(--qq-u) * 16); }
+.infinite-scroll-trigger.loading .qq-loading { padding: 0; }
+.infinite-scroll-trigger .qq-loading-label { font-size: 12px; }
+.mobile-source-state .qq-loading-label { font-size: 13px; }
+.px-cloud-loading .qq-loading-label { font-size: 13.5px; }
+.comments-loading .qq-loading-label { font-size: 13px; }
+
+/* 路由懒加载占位不再画占位条，直接融入页面背景 */
+.mobile-shell .pq-route-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46vh;
+  padding: 0;
+}
+
+/* 加载态容器微调：避免旧容器深色底/额外内边距破坏“融入背景” */
+.qq-home-loading-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--qq-u, var(--u, calc(100vw / 1264))) * 70) calc(var(--qq-u, var(--u, calc(100vw / 1264))) * 48) calc(var(--qq-u, var(--u, calc(100vw / 1264))) * 60);
+}
+.qq-home-loading-wrap .qq-loading.is-page {
+  min-height: 46vh;
+  padding: 0;
+}
+.mobile-shell .qqp-loading-page {
+  min-height: 46vh;
+  padding-top: calc(var(--qq-u, var(--u, calc(100vw / 1264))) * 40);
+}
+.mobile-shell .pq-route-loading .qq-loading {
+  padding: 0;
+}
+
+/* ==========================================================================
+   1.8.0 播放页 / 歌词页长歌词单行横向滚动
+   ========================================================================== */
+.mobile-full-player .mobile-full-lyrics-body .lyric-text-clip {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  padding: 7px 0;
+  margin: -7px 0;
+  box-sizing: border-box;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-text-scroll {
+  display: block;
+  max-width: 100%;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text {
+  white-space: nowrap;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text-scroll {
+  display: inline-block;
+  max-width: none;
+  white-space: nowrap;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+/* 长句取消 1.14 倍放大，避免放大后的字形被滚动视口上下/右侧裁切，专注整句可读性 */
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text {
+  transform: none !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text-scroll {
+  transform: translate3d(0, 0, 0);
+}
+
+/* 封面页单行歌词预览：长句跟着演唱进度横向滚动 */
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-clip {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  background-image: none !important;
+  -webkit-text-fill-color: currentColor !important;
+  color: inherit !important;
+  padding: 5px 0;
+  margin: -5px 0;
+  box-sizing: border-box;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-clip.is-trans {
+  margin-top: 1px;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-line {
+  display: inline-block;
+  max-width: none;
+  overflow: visible;
+  white-space: nowrap;
+  text-overflow: clip;
+  background-image: linear-gradient(
+    90deg,
+    var(--lyric-accent, #ffffff) 0%,
+    var(--lyric-accent, #ffffff) var(--lyric-progress, 100%),
+    rgba(255, 255, 255, 0.44) var(--lyric-progress, 100%),
+    rgba(255, 255, 255, 0.44) 100%
+  ) !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  background-repeat: no-repeat !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-trans {
+  display: inline-block;
+  max-width: none;
+  overflow: visible;
+  white-space: nowrap;
+  -webkit-line-clamp: unset;
+  text-overflow: clip;
+  margin-top: 0;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+/* ==========================================================================
+   1.8.0 刷歌页歌词：上一句 / 当前句逐字扫色 + 译文独占一行 / 下一句
+   ========================================================================== */
+.mobile-shell .shuage-feed .shuage-lyrics {
+  min-height: calc(var(--u) * 208);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow: visible;
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-prev,
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-next {
+  margin: 0;
+  max-width: 100%;
+  font-size: calc(var(--u) * 40);
+  line-height: 1.45;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  color: rgba(255, 255, 255, 0.52);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.24);
+  transition: opacity 0.3s ease;
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-prev {
+  margin-bottom: calc(var(--u) * 4);
+  color: rgba(255, 255, 255, 0.5);
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-next {
+  margin-top: calc(var(--u) * 8);
+  color: rgba(255, 255, 255, 0.48);
+}
+.mobile-shell .shuage-feed .shuage-lyrics .shuage-lyric-main {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  animation: shuageLyricLineIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .shuage-lyric-clip {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  padding: 0.16em 0;
+  margin: -0.16em 0;
+  box-sizing: border-box;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .shuage-lyric-track {
+  display: inline-block;
+  white-space: nowrap;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .shuage-lyric-current {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: calc(var(--u) * 62);
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: 0.005em;
+  color: rgba(255, 255, 255, 0.42);
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.28);
+}
+.mobile-shell .shuage-feed .shuage-lyrics.is-preview .shuage-lyric-current {
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 700;
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-trans {
+  margin: calc(var(--u) * 6) 0 0;
+  max-width: 100%;
+  font-size: calc(var(--u) * 38);
+  line-height: 1.48;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.24);
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-state {
+  margin: 0;
+  padding: calc(var(--u) * 18) 0;
+  font-size: calc(var(--u) * 42);
+  line-height: 1.5;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.56);
+  white-space: nowrap;
+}
+@keyframes shuageLyricLineIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 刷歌歌词扫色：与播放页一致的双层文字 transform 裁切，每帧零字形重绘 */
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token {
+  position: relative;
+  display: inline-block;
+  white-space: pre;
+  color: rgba(255, 255, 255, 0.42);
+  -webkit-text-fill-color: currentColor;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token.is-sung {
+  color: #ffffff;
+  -webkit-text-fill-color: #ffffff;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token .lyric-token-fill {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token.is-sweeping .lyric-token-fill {
+  display: block;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token-fill-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  transform: translate3d(calc(var(--lyric-char-progress, 0%) - 100%), 0, 0);
+  will-change: transform;
+}
+.mobile-shell .shuage-feed .shuage-lyrics .lyric-token-fill-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  white-space: pre;
+  color: #ffffff;
+  -webkit-text-fill-color: #ffffff;
+  transform: translate3d(calc(100% - var(--lyric-char-progress, 0%)), 0, 0);
+  will-change: transform;
+}
+/* 刷歌切页/落页与后台省电：暂停歌词扫色与入场动画，把合成资源让给切换动画 */
+.mobile-shell .shuage-feed.is-swiping .shuage-lyrics .shuage-lyric-main,
+html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
+  animation-play-state: paused !important;
+}
+.mobile-shell .shuage-state .qq-loading {
+  padding: 0;
+  color: rgba(255, 255, 255, 0.78);
+}
+/* 封面页歌词预览带译文时压缩顶部留白，避免第二行译文被底部操作栏遮挡 */
+.mobile-full-player .mobile-full-lyric-preview.has-trans {
+  padding-top: 9px;
+  gap: 1px;
+}
+.mobile-full-player .mobile-full-lyric-preview.has-trans .mobile-full-lyric-preview-trans {
+  margin-top: 0;
+  line-height: 1.25;
+}
+
+/* ==========================================================================
+   1.8.0 播放背景动效（流光极光 / 星云漩涡 / 潮汐光带 / 舞台棱镜 / 琉璃光波）
+   设计约束：
+   - 全部由封面色板变量驱动的预烘焙渐变层组成，零 CSS blur / 零滤镜；
+   - 只动画 transform / opacity；旋转使用 360deg 闭合循环，呼吸/漂移 0% 与 100%
+     完全同态，扫光与光波在不可见状态衔接，首尾相连无跳帧；
+   - 容器 contain: strict 限制重排范围；拖动切页、退场、切后台自动暂停。
+   ========================================================================== */
+.mobile-full-player .pqq-bgfx {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.mobile-full-player .pqq-bgfx > * {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  backface-visibility: hidden;
+}
+.mobile-full-player .pqq-bgfx i {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.mobile-full-player.view-lyrics .pqq-bgfx { opacity: 0.7; }
+.mobile-full-player.view-detail .pqq-bgfx { opacity: 0.8; }
+
+/* ---------- 流光极光：三团柔光沿闭合圆轨道运行 + 阶段扫光 ---------- */
+.mobile-full-player .pqq-orb {
+  left: 50%;
+  top: 45%;
+  width: 0;
+  height: 0;
+  will-change: transform;
+}
+.mobile-full-player .pqq-orb-1 { animation: pqqSpin 46s linear infinite; }
+.mobile-full-player .pqq-orb-2 { animation: pqqSpinRev 64s linear infinite; }
+.mobile-full-player .pqq-orb-3 { animation: pqqSpin 38s linear infinite; }
+.mobile-full-player .pqq-orb-1 i {
+  width: 80vw;
+  height: 80vw;
+  margin: -40vw 0 0 -40vw;
+  transform: translate3d(-32vw, -20vh, 0);
+  background: radial-gradient(closest-side circle, var(--bg-flow-a, rgba(62, 207, 114, 0.86)) 0%, transparent 72%);
+  opacity: 0.9;
+}
+.mobile-full-player .pqq-orb-2 i {
+  width: 88vw;
+  height: 88vw;
+  margin: -44vw 0 0 -44vw;
+  transform: translate3d(32vw, 16vh, 0);
+  background: radial-gradient(closest-side circle, var(--bg-flow-b, rgba(82, 122, 255, 0.74)) 0%, transparent 72%);
+  opacity: 0.82;
+}
+.mobile-full-player .pqq-orb-3 i {
+  width: 68vw;
+  height: 68vw;
+  margin: -34vw 0 0 -34vw;
+  transform: translate3d(-4vw, 38vh, 0);
+  background: radial-gradient(closest-side circle, var(--bg-flow-c, rgba(58, 196, 168, 0.64)) 0%, transparent 74%);
+  opacity: 0.72;
+}
+.mobile-full-player .pqq-sheen {
+  top: -32%;
+  bottom: -32%;
+  left: -35%;
+  width: 112%;
+  background: linear-gradient(104deg, transparent 34%, rgba(255, 255, 255, 0.045) 44%, rgba(255, 255, 255, 0.145) 50%, rgba(255, 255, 255, 0.04) 56%, transparent 66%);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: pqqSheen 17s cubic-bezier(0.35, 0.05, 0.25, 1) infinite;
+}
+@keyframes pqqSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes pqqSpinRev {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+@keyframes pqqSheen {
+  0%, 100% { transform: translate3d(-42%, 0, 0); opacity: 0; }
+  9% { opacity: 0.85; }
+  48% { transform: translate3d(42%, 0, 0); opacity: 0.68; }
+  60%, 100% { transform: translate3d(42%, 0, 0); opacity: 0; }
+}
+
+/* ---------- 星云漩涡：双向旋转星云 + 三团漂移云气 + 呼吸星核 ---------- */
+.mobile-full-player .pqq-neb-swirl {
+  left: 50%;
+  top: 43%;
+  width: 168vw;
+  height: 168vw;
+  margin: -84vw 0 0 -84vw;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    var(--bg-flow-a, rgba(62, 207, 114, 0.82)) 42deg,
+    transparent 118deg,
+    transparent 180deg,
+    var(--bg-flow-b, rgba(82, 122, 255, 0.78)) 232deg,
+    transparent 306deg,
+    transparent 360deg
+  );
+  opacity: 0.28;
+  will-change: transform;
+  animation: pqqSpin 68s linear infinite;
+}
+.mobile-full-player .pqq-neb-swirl::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 140deg,
+    transparent 0deg,
+    var(--bg-flow-c, rgba(58, 196, 168, 0.66)) 36deg,
+    transparent 108deg,
+    transparent 196deg,
+    var(--bg-flow-a, rgba(62, 207, 114, 0.6)) 248deg,
+    transparent 322deg,
+    transparent 360deg
+  );
+  opacity: 0.56;
+  will-change: transform;
+  animation: pqqSpinRev 96s linear infinite;
+}
+.mobile-full-player .pqq-neb-blob {
+  border-radius: 50%;
+  will-change: transform, opacity;
+}
+.mobile-full-player .pqq-neb-b1 {
+  left: -26vw;
+  top: -8vh;
+  width: 92vw;
+  height: 92vw;
+  background: radial-gradient(closest-side circle, var(--bg-flow-a, rgba(62, 207, 114, 0.82)) 0%, transparent 72%);
+  opacity: 0.44;
+  animation: pqqNebA 19s ease-in-out infinite;
+}
+.mobile-full-player .pqq-neb-b2 {
+  right: -34vw;
+  bottom: -4vh;
+  width: 104vw;
+  height: 104vw;
+  background: radial-gradient(closest-side circle, var(--bg-flow-b, rgba(82, 122, 255, 0.78)) 0%, transparent 72%);
+  opacity: 0.46;
+  animation: pqqNebB 24s ease-in-out -6s infinite;
+}
+.mobile-full-player .pqq-neb-b3 {
+  left: 10vw;
+  top: 32vh;
+  width: 74vw;
+  height: 74vw;
+  background: radial-gradient(closest-side circle, var(--bg-flow-c, rgba(58, 196, 168, 0.72)) 0%, transparent 74%);
+  opacity: 0.34;
+  animation: pqqNebC 21s ease-in-out -10s infinite;
+}
+.mobile-full-player .pqq-neb-core {
+  left: 50%;
+  top: 42%;
+  width: 46vw;
+  height: 46vw;
+  margin: -23vw 0 0 -23vw;
+  border-radius: 50%;
+  background: radial-gradient(closest-side circle, rgba(255, 255, 255, 0.26) 0%, var(--bg-flow-c, rgba(58, 196, 168, 0.64)) 34%, transparent 72%);
+  opacity: 0.4;
+  will-change: transform, opacity;
+  animation: pqqBreath 7.6s ease-in-out infinite;
+}
+@keyframes pqqNebA {
+  0%, 100% { transform: translate3d(-4vw, -2vh, 0) scale(0.94); opacity: 0.34; }
+  50% { transform: translate3d(8vw, 7vh, 0) scale(1.12); opacity: 0.58; }
+}
+@keyframes pqqNebB {
+  0%, 100% { transform: translate3d(4vw, 4vh, 0) scale(1.06); opacity: 0.36; }
+  50% { transform: translate3d(-10vw, -8vh, 0) scale(0.94); opacity: 0.58; }
+}
+@keyframes pqqNebC {
+  0%, 100% { transform: translate3d(-6vw, 3vh, 0) scale(0.88); opacity: 0.26; }
+  50% { transform: translate3d(9vw, -7vh, 0) scale(1.14); opacity: 0.48; }
+}
+@keyframes pqqBreath {
+  0%, 100% { transform: scale(0.88); opacity: 0.3; }
+  50% { transform: scale(1.1); opacity: 0.56; }
+}
+
+/* ---------- 潮汐光带：三条椭圆柔光带起伏摆动 + 浪沫掠过 ---------- */
+.mobile-full-player .pqq-tide {
+  left: -45vw;
+  width: 190vw;
+  height: 34vh;
+  border-radius: 50%;
+  will-change: transform, opacity;
+}
+.mobile-full-player .pqq-tide-1 {
+  top: 2vh;
+  background: radial-gradient(closest-side ellipse, var(--bg-flow-a, rgba(62, 207, 114, 0.8)) 0%, transparent 74%);
+  opacity: 0.4;
+  animation: pqqTide1 16s ease-in-out infinite;
+}
+.mobile-full-player .pqq-tide-2 {
+  top: 31vh;
+  background: radial-gradient(closest-side ellipse, var(--bg-flow-b, rgba(82, 122, 255, 0.72)) 0%, var(--bg-flow-c, rgba(58, 196, 168, 0.62)) 42%, transparent 76%);
+  opacity: 0.38;
+  animation: pqqTide2 21s ease-in-out -4s infinite;
+}
+.mobile-full-player .pqq-tide-3 {
+  top: 61vh;
+  background: radial-gradient(closest-side ellipse, var(--bg-flow-c, rgba(58, 196, 168, 0.72)) 0%, transparent 74%);
+  opacity: 0.34;
+  animation: pqqTide3 18s ease-in-out -8s infinite;
+}
+.mobile-full-player .pqq-tide-foam {
+  left: 10vw;
+  top: 39vh;
+  width: 80vw;
+  height: 1.8vh;
+  border-radius: 50%;
+  background: radial-gradient(closest-side ellipse, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.14) 46%, transparent 100%);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: pqqFoam 13s cubic-bezier(0.35, 0.05, 0.25, 1) infinite;
+}
+@keyframes pqqTide1 {
+  0%, 100% { transform: translate3d(-8vw, 0, 0) rotate(-7deg) scale(1, 1); opacity: 0.34; }
+  50% { transform: translate3d(8vw, -4vh, 0) rotate(-3deg) scale(1.08, 1.18); opacity: 0.56; }
+}
+@keyframes pqqTide2 {
+  0%, 100% { transform: translate3d(8vw, 2vh, 0) rotate(6deg) scale(1.04, 1); opacity: 0.34; }
+  50% { transform: translate3d(-7vw, -4vh, 0) rotate(2deg) scale(0.96, 1.2); opacity: 0.54; }
+}
+@keyframes pqqTide3 {
+  0%, 100% { transform: translate3d(-6vw, 3vh, 0) rotate(-5deg) scale(0.98, 1.04); opacity: 0.3; }
+  50% { transform: translate3d(9vw, -3vh, 0) rotate(1deg) scale(1.1, 0.92); opacity: 0.5; }
+}
+@keyframes pqqFoam {
+  0%, 100% { transform: translate3d(-30vw, 2vh, 0) scaleX(0.72); opacity: 0; }
+  20% { opacity: 0.55; }
+  58% { transform: translate3d(12vw, -5vh, 0) scaleX(1.12); opacity: 0.34; }
+  80%, 100% { transform: translate3d(18vw, -7vh, 0) scaleX(1.16); opacity: 0; }
+}
+
+/* ---------- 舞台棱镜：缓慢旋转的棱镜光环 + 三束追光摆动 + 光斑呼吸 ---------- */
+.mobile-full-player .pqq-prism-halo {
+  left: 50%;
+  top: 42%;
+  width: 172vw;
+  height: 172vw;
+  margin: -86vw 0 0 -86vw;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 18deg,
+    transparent 0deg,
+    var(--bg-flow-a, rgba(62, 207, 114, 0.72)) 34deg,
+    transparent 92deg,
+    transparent 148deg,
+    var(--bg-flow-b, rgba(82, 122, 255, 0.72)) 204deg,
+    transparent 260deg,
+    transparent 308deg,
+    var(--bg-flow-c, rgba(58, 196, 168, 0.68)) 336deg,
+    transparent 360deg
+  );
+  opacity: 0.2;
+  will-change: transform;
+  animation: pqqSpin 92s linear infinite;
+}
+.mobile-full-player .pqq-prism-beam {
+  top: -28vh;
+  width: 21vw;
+  height: 156vh;
+  border-radius: 50%;
+  transform-origin: 50% 28%;
+  will-change: transform, opacity;
+}
+.mobile-full-player .pqq-beam-1 {
+  left: 9vw;
+  background: linear-gradient(90deg, transparent 0%, var(--bg-flow-a, rgba(62, 207, 114, 0.7)) 50%, transparent 100%);
+  animation: pqqBeam1 13s ease-in-out infinite;
+}
+.mobile-full-player .pqq-beam-2 {
+  left: 47vw;
+  background: linear-gradient(90deg, transparent 0%, var(--bg-flow-b, rgba(82, 122, 255, 0.72)) 50%, transparent 100%);
+  animation: pqqBeam2 17s ease-in-out -5s infinite;
+}
+.mobile-full-player .pqq-beam-3 {
+  left: 75vw;
+  background: linear-gradient(90deg, transparent 0%, var(--bg-flow-c, rgba(58, 196, 168, 0.72)) 50%, transparent 100%);
+  animation: pqqBeam3 15s ease-in-out -9s infinite;
+}
+.mobile-full-player .pqq-prism-flare {
+  left: 50%;
+  top: 26%;
+  width: 52vw;
+  height: 52vw;
+  margin: -26vw 0 0 -26vw;
+  border-radius: 50%;
+  background: radial-gradient(closest-side circle, rgba(255, 255, 255, 0.24) 0%, var(--bg-flow-c, rgba(58, 196, 168, 0.6)) 36%, transparent 72%);
+  opacity: 0.36;
+  will-change: transform, opacity;
+  animation: pqqFlare 8.2s ease-in-out infinite;
+}
+@keyframes pqqBeam1 {
+  0%, 100% { transform: translate3d(-4vw, 0, 0) rotate(-26deg) scaleY(0.94); opacity: 0.16; }
+  50% { transform: translate3d(5vw, 2vh, 0) rotate(-16deg) scaleY(1.06); opacity: 0.4; }
+}
+@keyframes pqqBeam2 {
+  0%, 100% { transform: translate3d(4vw, 1vh, 0) rotate(12deg) scaleY(1.04); opacity: 0.18; }
+  50% { transform: translate3d(-4vw, -2vh, 0) rotate(4deg) scaleY(0.94); opacity: 0.38; }
+}
+@keyframes pqqBeam3 {
+  0%, 100% { transform: translate3d(-3vw, -1vh, 0) rotate(24deg) scaleY(0.96); opacity: 0.14; }
+  50% { transform: translate3d(4vw, 2vh, 0) rotate(32deg) scaleY(1.08); opacity: 0.36; }
+}
+@keyframes pqqFlare {
+  0%, 100% { transform: scale(0.88); opacity: 0.26; }
+  50% { transform: scale(1.14); opacity: 0.52; }
+}
+
+/* ---------- 琉璃光波：环形光波持续扩散 + 中心柔光 + 侧翼光晕 ---------- */
+.mobile-full-player .pqq-pulse-core {
+  left: 50%;
+  top: 38%;
+  width: 58vw;
+  height: 58vw;
+  margin: -29vw 0 0 -29vw;
+  border-radius: 50%;
+  background: radial-gradient(closest-side circle, var(--bg-flow-a, rgba(62, 207, 114, 0.78)) 0%, transparent 72%);
+  opacity: 0.4;
+  will-change: transform, opacity;
+  animation: pqqPulseCore 6.4s ease-in-out infinite;
+}
+.mobile-full-player .pqq-pulse-ring {
+  left: 50%;
+  top: 38%;
+  width: 112vw;
+  height: 112vw;
+  margin: -56vw 0 0 -56vw;
+  border-radius: 50%;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: pqqPulseRing 8s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+}
+.mobile-full-player .pqq-ring-1 {
+  background: radial-gradient(closest-side circle, transparent 55%, var(--bg-flow-b, rgba(82, 122, 255, 0.7)) 63%, transparent 71%);
+}
+.mobile-full-player .pqq-ring-2 {
+  background: radial-gradient(closest-side circle, transparent 55%, var(--bg-flow-a, rgba(62, 207, 114, 0.72)) 63%, transparent 71%);
+  animation-delay: -2s;
+}
+.mobile-full-player .pqq-ring-3 {
+  background: radial-gradient(closest-side circle, transparent 55%, var(--bg-flow-c, rgba(58, 196, 168, 0.7)) 63%, transparent 71%);
+  animation-delay: -4s;
+}
+.mobile-full-player .pqq-ring-4 {
+  background: radial-gradient(closest-side circle, transparent 55%, var(--bg-flow-b, rgba(82, 122, 255, 0.62)) 63%, transparent 71%);
+  animation-delay: -6s;
+}
+.mobile-full-player .pqq-pulse-wing {
+  width: 88vw;
+  height: 88vw;
+  border-radius: 50%;
+  will-change: transform, opacity;
+}
+.mobile-full-player .pqq-wing-1 {
+  left: -38vw;
+  top: 36vh;
+  background: radial-gradient(closest-side circle, var(--bg-flow-c, rgba(58, 196, 168, 0.68)) 0%, transparent 72%);
+  opacity: 0.34;
+  animation: pqqWingA 12s ease-in-out infinite;
+}
+.mobile-full-player .pqq-wing-2 {
+  right: -40vw;
+  top: 8vh;
+  background: radial-gradient(closest-side circle, var(--bg-flow-b, rgba(82, 122, 255, 0.68)) 0%, transparent 72%);
+  opacity: 0.32;
+  animation: pqqWingB 15s ease-in-out -5s infinite;
+}
+@keyframes pqqPulseCore {
+  0%, 100% { transform: scale(0.9); opacity: 0.3; }
+  50% { transform: scale(1.08); opacity: 0.52; }
+}
+@keyframes pqqPulseRing {
+  0% { transform: scale(0.34); opacity: 0; }
+  12% { opacity: 0.62; }
+  56% { opacity: 0.24; }
+  100% { transform: scale(1.44); opacity: 0; }
+}
+@keyframes pqqWingA {
+  0%, 100% { transform: translate3d(-3vw, 2vh, 0) scale(0.92); opacity: 0.26; }
+  50% { transform: translate3d(7vw, -5vh, 0) scale(1.1); opacity: 0.46; }
+}
+@keyframes pqqWingB {
+  0%, 100% { transform: translate3d(3vw, -1vh, 0) scale(0.94); opacity: 0.24; }
+  50% { transform: translate3d(-7vw, 5vh, 0) scale(1.1); opacity: 0.44; }
+}
+
+/* 拖动三页切换 / 收起播放器时暂停背景动效，释放合成资源给过渡动画 */
+.mobile-full-player.dragging .pqq-bgfx *,
+.mobile-full-player.closing .pqq-bgfx * {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-full-player .pqq-bgfx *,
+  .mobile-full-player .pqq-bgfx *::before {
+    animation: none !important;
+  }
 }

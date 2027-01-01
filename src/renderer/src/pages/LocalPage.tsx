@@ -19,7 +19,6 @@ import {
 import type { LocalScanProgress } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
-import { usePlayerStore } from '@/store/player'
 import { useSettingsStore } from '@/store/settings'
 import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
@@ -199,12 +198,7 @@ export function LocalPage() {
       }
       const failedSet = new Set(res.failed)
       const removed = selectedTracks.filter((t) => !t.filePath || !failedSet.has(t.filePath))
-      const removedIds = new Set(removed.map((t) => t.id))
       removed.forEach((t) => removeLocalTrack(t.id, true))
-      const player = usePlayerStore.getState()
-      if (player.currentTrack && player.currentTrack.source === 'local' && removedIds.has(player.currentTrack.id)) {
-        player.stop()
-      }
       const tasks = useDownloadsStore.getState().tasks
       for (const task of tasks) {
         if (task.filePath && paths.includes(task.filePath) && !failedSet.has(task.filePath)) {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
 import { Modal } from './Modal'
+import { QqLoading } from './QqLoading'
 import { compareVersions, formatBytes } from '@/lib/utils'
 
 interface UpdateInfo {
@@ -107,8 +108,7 @@ export function MobileUpdateModal({
       <div className="mobile-update-body">
         {loading && (
           <div className="mobile-update-state">
-            <Loader2 size={26} className="spin" />
-            <strong>正在检查更新…</strong>
+            <QqLoading compact label="正在检查更新…" />
             <span>从云账号的 WebDAV 读取更新清单</span>
           </div>
         )}

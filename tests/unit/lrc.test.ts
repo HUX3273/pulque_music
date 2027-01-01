@@ -55,6 +55,49 @@ describe('parseLyrics', () => {
     expect(parsed.lines[0]).toMatchObject({ time: 1000, text: 'Original', translation: '译文' })
     expect(parsed.lines[1]).toMatchObject({ time: 4000, text: 'Next', translation: '下一句' })
   })
+
+  it('re-aligns shifted inline bilingual lyrics where translation shares time with next original line', () => {
+    const lrc = [
+      '[00:01.54]夢ならば',
+      '[00:02.88]如果只是一场梦',
+      '[00:02.88]どれほどよかったでしょう',
+      '[00:06.88]那该有多好',
+      '[00:06.88]未だにあなたのことを夢にみる',
+      '[00:12.41]你依旧出现在我梦里',
+      '[00:12.41]忘れた物を取りに帰るように',
+      '[00:17.91]就像取回遗忘的东西一样',
+      '[00:17.91]古びた思い出の埃を払う',
+      '[00:26.27]把陈旧回忆上的尘埃拂去'
+    ].join('\n')
+    const parsed = parseLyrics(lrc)
+    expect(parsed.lines).toHaveLength(5)
+    expect(parsed.lines[0]).toMatchObject({ time: 1540, text: '夢ならば', translation: '如果只是一场梦' })
+    expect(parsed.lines[1]).toMatchObject({ time: 2880, text: 'どれほどよかったでしょう', translation: '那该有多好' })
+    expect(parsed.lines[2]).toMatchObject({
+      time: 6880,
+      text: '未だにあなたのことを夢にみる',
+      translation: '你依旧出现在我梦里'
+    })
+    expect(parsed.lines[4]).toMatchObject({ time: 17910, text: '古びた思い出の埃を払う', translation: '把陈旧回忆上的尘埃拂去' })
+    expect(parsed.hasTranslation).toBe(true)
+  })
+
+  it('re-aligns shifted inline English/Chinese bilingual lyrics', () => {
+    const lrc = [
+      '[00:10.00]First line',
+      '[00:13.00]第一句',
+      '[00:13.00]Second line',
+      '[00:16.00]第二句',
+      '[00:16.00]Third line',
+      '[00:19.00]第三句'
+    ].join('\n')
+    const parsed = parseLyrics(lrc)
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['First line', '第一句'],
+      ['Second line', '第二句'],
+      ['Third line', '第三句']
+    ])
+  })
 })
 
 describe('lyric timeline', () => {

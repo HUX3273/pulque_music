@@ -8,6 +8,7 @@ import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
+import { Cover } from '@/components/Cover'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
@@ -304,8 +305,6 @@ export function MobileLocalPage() {
         return
       }
       removeLocalTrack(track.id, true)
-      const player = usePlayerStore.getState()
-      if (player.currentTrack && player.currentTrack.source === 'local' && player.currentTrack.id === track.id) player.stop()
       for (const task of useDownloadsStore.getState().tasks) {
         if (task.filePath === track.filePath) await useDownloadsStore.getState().remove(task.id, false).catch(() => undefined)
       }
@@ -328,10 +327,7 @@ export function MobileLocalPage() {
       }
       const failed = new Set(res.failed)
       const removed = selectedTracks.filter((t) => !t.filePath || !failed.has(t.filePath))
-      const removedIds = new Set(removed.map((t) => t.id))
       removed.forEach((t) => removeLocalTrack(t.id, true))
-      const player = usePlayerStore.getState()
-      if (player.currentTrack && player.currentTrack.source === 'local' && removedIds.has(player.currentTrack.id)) player.stop()
       toast.success(`已删除 ${removed.length} 个本地文件`)
       exitSelection()
     } catch (err) {
@@ -647,7 +643,7 @@ export function MobileLocalPage() {
           ref={listRef}
           items={visibleTracks}
           className="qq-local-list qq-ref-list"
-          estimateRowHeight={Math.max(44, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.122)}
+          estimateRowHeight={Math.max(62, (typeof window !== 'undefined' ? window.innerWidth : 412) * 0.17)}
           keyOf={(track) => trackKey(track)}
           renderItem={(track) => {
             const key = trackKey(track)
@@ -660,29 +656,40 @@ export function MobileLocalPage() {
               <div
                 key={key}
                 data-track-key={key}
-                className={`qq-ref-row qq-local-row${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
+                className={`qq-local-item${playing ? ' playing' : ''}${checked ? ' selected' : ''}`}
                 onClick={() => {
                   if (selectionMode) toggleSelect(key)
                   else playTrack(track, visibleTracks).catch(() => undefined)
                 }}
               >
                 {selectionMode && <span className={`qq-row-check${checked ? ' on' : ''}`}>{checked ? '✓' : ''}</span>}
-                <div className="qq-ref-row-body">
-                  <div className="qq-ref-row-title">{track.name}</div>
-                  <div className="qq-ref-row-sub">
-                    <span className="qq-ref-row-artist">{track.artist.join(' / ') || '未知歌手'}</span>
-                    {vip && <em className="qq-mini-badge vip">VIP</em>}
-                    {track.lossless && <em className="qq-mini-badge hq">HQ</em>}
-                    {track.duration ? <em className="qq-ref-dur">{formatDuration(track.duration)}</em> : null}
+                <div className="qq-local-item-cover">
+                  <Cover src={track.pic} seed={track.name} track={track} />
+                  {playing && (
+                    <span className="qq-local-item-wave" aria-hidden="true">
+                      <i /><i /><i />
+                    </span>
+                  )}
+                </div>
+                <div className="qq-local-item-body">
+                  <div className="qq-local-item-head">
+                    <span className="qq-local-item-title">{track.name}</span>
+                    {vip && <em className="qq-local-badge vip">VIP</em>}
+                    {track.lossless && <em className="qq-local-badge hq">SQ</em>}
+                  </div>
+                  <div className="qq-local-item-sub">
+                    <span className="qq-local-item-artist">{track.artist.join(' / ') || '未知歌手'}</span>
+                    {track.album ? <span className="qq-local-item-album">· {track.album}</span> : null}
                     {plays > 0 && (
-                      <span className="qq-ref-plays">
+                      <span className="qq-local-item-plays">
                         <QqHeadphones size={15} /> {plays}
                       </span>
                     )}
+                    {track.duration ? <em className="qq-local-item-dur">{formatDuration(track.duration)}</em> : null}
                   </div>
                 </div>
                 {!selectionMode && (
-                  <div className="qq-ref-row-actions">
+                  <div className="qq-local-item-actions">
                     <button
                       type="button"
                       className={fav ? 'active like' : ''}

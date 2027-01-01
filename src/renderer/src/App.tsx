@@ -31,6 +31,7 @@ const PlayerBar = lazy(() => import('@/components/PlayerBar').then((m) => ({ def
 const NowPlayingPanel = lazy(() => import('@/components/NowPlayingPanel').then((m) => ({ default: m.NowPlayingPanel })))
 const FullPlayer = lazy(() => import('@/components/FullPlayer').then((m) => ({ default: m.FullPlayer })))
 import { ContextMenu } from '@/components/ContextMenu'
+import { QqLoading } from '@/components/QqLoading'
 import { DownloadQualityModal } from '@/components/DownloadQualityModal'
 import { AddToPlaylistModal } from '@/components/AddToPlaylistModal'
 import { CommentsDrawer } from '@/components/CommentsDrawer'
@@ -488,6 +489,9 @@ export default function App() {
         app.closeAddToPlaylist()
         return
       }
+      // 浮层（播放页更多菜单、选封面/换源等）必须优先于全屏播放器关闭，
+      // 否则系统边缘返回手势会把整个播放页收起。
+      if (closeTopBackLayer()) return
       if (player.fullPlayerSheet) {
         player.setFullPlayerSheet(null)
         return
@@ -496,7 +500,6 @@ export default function App() {
         player.closeFullPlayer()
         return
       }
-      if (closeTopBackLayer()) return
       if (app.historyIndex > 0) {
         app.back()
         return
@@ -1196,7 +1199,7 @@ export default function App() {
                   style={active ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
                   aria-hidden={!active}
                 >
-                  <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>
+                  <Suspense fallback={<div className="pq-route-loading"><QqLoading compact label="正在载入…" /></div>}>
                     {kind === 'home' ? <RootHome active={active} /> : <RootLibrary />}
                   </Suspense>
                 </div>
@@ -1208,7 +1211,7 @@ export default function App() {
               key={`rt:${page.name}:${'id' in page ? page.id : ''}:${'sub' in page ? page.sub || '' : ''}:${'query' in page ? page.query || '' : ''}`}
               className={`mobile-page-wrap pq-route-enter${isSearchPage ? ' qq-search-wrap' : ''}${isAiLab ? ' qq-ailab-wrap' : ''}${isQqSubpage ? ' qq-subpage-wrap' : ''}`}
             >
-              <Suspense fallback={<div className="pq-route-loading" aria-hidden="true"><i /><i /><i /></div>}>{renderMobilePage()}</Suspense>
+              <Suspense fallback={<div className="pq-route-loading"><QqLoading compact label="正在载入…" /></div>}>{renderMobilePage()}</Suspense>
             </div>
           )}
         </main>

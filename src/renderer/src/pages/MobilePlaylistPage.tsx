@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart, Loader2 } from 'lucide-react'
+import { Check, Play, Shuffle, Download, FolderPlus, MoreVertical, ChevronLeft, Heart } from 'lucide-react'
 import type { OnlinePlaylist, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatCount, formatDuration, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { BatchBar } from '@/components/BatchBar'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
@@ -206,18 +207,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
             </div>
           </div>
         ) : showSkeleton ? (
-          <div className="qqp-skeleton" aria-hidden="true">
-            <div className="qqp-skeleton-head"><i /><i /></div>
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div className="qqp-skeleton-row" key={i}>
-                <i className="qqp-skeleton-cover" />
-                <div>
-                  <i style={{ width: `${58 + ((i * 13) % 26)}%` }} />
-                  <i style={{ width: `${32 + ((i * 7) % 20)}%` }} />
-                </div>
-              </div>
-            ))}
-          </div>
+          <QqLoading page label="正在载入…" className="qqp-loading-page" />
         ) : tracks.length === 0 ? (
           <div className="qqp-state">
             <strong>歌单里还没有歌曲</strong>
@@ -357,7 +347,9 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
         )}
       </div>
       {loading && data ? (
-        <div className="qqp-inline-loading" aria-hidden="true"><Loader2 size={15} className="spin" />正在刷新歌单…</div>
+        <div className="qqp-inline-loading">
+          <QqLoading compact label="正在刷新歌单…" />
+        </div>
       ) : null}
       {currentTrack && !selectionMode ? <LocatePlayingButton onClick={locatePlaying} /> : null}
       {selectionMode && (

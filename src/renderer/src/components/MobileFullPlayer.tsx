@@ -44,14 +44,23 @@ import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo, getDownloadedLocalFile } from '@/lib/downloadStatus'
 import { takeCoverTransitionFrom } from '@/lib/coverTransition'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
+import { useBackLayer } from '@/lib/backLayers'
 import { cn, formatCount, formatTime, sourceLabel } from '@/lib/utils'
 import { useTrackCommentCount } from '@/lib/commentCount'
 import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection, type FullPlayerPage } from '@/lib/motion'
 import { useCoverTint } from '@/lib/coverTint'
+import {
+  PLAYER_BG_EFFECT_OPTIONS,
+  normalizePlayerBgEffect,
+  playerBgEffectLabel,
+  type PlayerBgEffectId
+} from '@/lib/playerBgEffects'
 import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 import { AUDIO_EFFECT_PRESETS, applyAudioEffect, getAudioEffectPreset } from '@/lib/audioEffects'
 import { saveImageToDevice } from '@/lib/saveImage'
+import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import { Cover } from './Cover'
+import { QqLoading } from './QqLoading'
 import { VirtualList } from './VirtualList'
 import { MobileSongDetailPage, useSongDetailPrefetch } from './MobileSongDetailPage'
 import { LyricsView } from './LyricsView'
@@ -94,17 +103,68 @@ const LYRIC_COLOR_PRESETS = [
   { value: '#f7a9c4', label: '樱粉', desc: '柔和粉色' },
   { value: '#9bd2ff', label: '天青', desc: '通透浅蓝' }
 ] as const
-const BG_EFFECT_OPTIONS = [
-  { id: 'off', label: '无特效', desc: '背景动效候选暂时下线，仅保留入口' }
-] as const
-type BgEffectId = (typeof BG_EFFECT_OPTIONS)[number]['id']
-function normalizeBgEffect(_input?: string): BgEffectId {
-  // 所有背景动效候选暂时下线，入口保留但统一按无特效运行，避免旧配置或云同步把动效重新带回来
-  return 'off'
-}
-function bgEffectLabel(id: string): string {
-  return BG_EFFECT_OPTIONS.find((o) => o.id === id)?.label || '无特效'
-}
+const BG_EFFECT_OPTIONS = PLAYER_BG_EFFECT_OPTIONS
+type BgEffectId = PlayerBgEffectId
+const normalizeBgEffect = normalizePlayerBgEffect
+const bgEffectLabel = playerBgEffectLabel
+
+/**
+ * 播放页背景动效：全部由封面色板驱动的预烘焙渐变层组成，
+ * 仅动画 transform / opacity；旋转类动效采用 360deg 闭合循环，
+ * 呼吸/漂移类动效 0% 与 100% 同态，无跳帧且可无缝循环。
+ */
+const PlayerBgFx = memo(function PlayerBgFx({ effect }: { effect: BgEffectId }) {
+  if (effect === 'off') return null
+  return (
+    <div className={`pqq-bgfx pqq-bgfx-${effect}`} aria-hidden="true">
+      {effect === 'aurora' && (
+        <>
+          <span className="pqq-orb pqq-orb-1"><i /></span>
+          <span className="pqq-orb pqq-orb-2"><i /></span>
+          <span className="pqq-orb pqq-orb-3"><i /></span>
+          <span className="pqq-sheen" />
+        </>
+      )}
+      {effect === 'nebula' && (
+        <>
+          <span className="pqq-neb-swirl" />
+          <span className="pqq-neb-blob pqq-neb-b1" />
+          <span className="pqq-neb-blob pqq-neb-b2" />
+          <span className="pqq-neb-blob pqq-neb-b3" />
+          <span className="pqq-neb-core" />
+        </>
+      )}
+      {effect === 'tide' && (
+        <>
+          <span className="pqq-tide pqq-tide-1" />
+          <span className="pqq-tide pqq-tide-2" />
+          <span className="pqq-tide pqq-tide-3" />
+          <span className="pqq-tide-foam" />
+        </>
+      )}
+      {effect === 'prism' && (
+        <>
+          <span className="pqq-prism-halo" />
+          <span className="pqq-prism-beam pqq-beam-1" />
+          <span className="pqq-prism-beam pqq-beam-2" />
+          <span className="pqq-prism-beam pqq-beam-3" />
+          <span className="pqq-prism-flare" />
+        </>
+      )}
+      {effect === 'pulse' && (
+        <>
+          <span className="pqq-pulse-core" />
+          <span className="pqq-pulse-ring pqq-ring-1" />
+          <span className="pqq-pulse-ring pqq-ring-2" />
+          <span className="pqq-pulse-ring pqq-ring-3" />
+          <span className="pqq-pulse-ring pqq-ring-4" />
+          <span className="pqq-pulse-wing pqq-wing-1" />
+          <span className="pqq-pulse-wing pqq-wing-2" />
+        </>
+      )}
+    </div>
+  )
+})
 function normalizeLyricColor(input?: string): string {
   const v = String(input || '').trim()
   return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : '#ffffff'
@@ -250,6 +310,7 @@ function MobileLyricPreview({
 }) {
   const [lyricWindow, setLyricWindow] = useState(() => getLyricWindow(parsed, usePlayerStore.getState().currentTime + offsetMs))
   const textRef = useRef<HTMLSpanElement | null>(null)
+  const transRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
     const update = (time: number) => {
       const next = getLyricWindow(parsed, time + offsetMs)
@@ -264,7 +325,46 @@ function MobileLyricPreview({
   }, [parsed, offsetMs])
   // 封面页当前歌词预览同样按行内时间从左到右扫色（仅封面页可见时运行）
   useEffect(() => {
-    if (!active || !parsed?.synced || lyricWindow.index < 0) return
+    if (!active) return
+    const line = textRef.current
+    const trans = transRef.current
+    // 只在切行/尺寸变化时测量一次滚动范围，rAF 内只写 transform，不做逐帧布局读取
+    type ScrollMeta = { el: HTMLElement; max: number; width: number; view: number } | null
+    const measure = (el: HTMLElement | null): ScrollMeta => {
+      if (!el) return null
+      const clip = el.parentElement
+      if (!clip) return null
+      const width = el.offsetWidth
+      const view = clip.clientWidth
+      return { el, max: Math.max(0, width - view), width, view }
+    }
+    let meta: ScrollMeta = measure(line)
+    let tmeta: ScrollMeta = measure(trans)
+    let lastMain = -1
+    let lastTrans = -1
+    let pendingResetMain = false
+    let pendingResetTrans = false
+    const applyScroll = (m: ScrollMeta, ratio: number, isTrans: boolean) => {
+      if (!m) return
+      const r = Math.max(0, Math.min(1, ratio))
+      const target = m.max > 1 ? Math.max(0, Math.min(m.max, r * m.width - m.view * 0.4)) : 0
+      const last = isTrans ? lastTrans : lastMain
+      if (target <= 0.4) {
+        const pending = isTrans ? pendingResetTrans : pendingResetMain
+        if (!pending && last !== 0) {
+          m.el.style.transform = ''
+          if (isTrans) { lastTrans = 0; pendingResetTrans = true } else { lastMain = 0; pendingResetMain = true }
+        }
+        return
+      }
+      if (isTrans) { pendingResetTrans = false; if (Math.abs(target - last) < 0.45) return; lastTrans = target }
+      else { pendingResetMain = false; if (Math.abs(target - last) < 0.45) return; lastMain = target }
+      m.el.style.transform = `translate3d(${(-target).toFixed(2)}px, 0, 0)`
+    }
+    if (!parsed?.synced || lyricWindow.index < 0) {
+      if (line) line.style.removeProperty('--lyric-progress')
+      return
+    }
     const lines = parsed.lines
     const start = lines[lyricWindow.index]?.time ?? 0
     const end = lyricWindow.index + 1 < lines.length ? lines[lyricWindow.index + 1].time : start + 6000
@@ -272,6 +372,18 @@ function MobileLyricPreview({
     let raf = 0
     let last = -1
     let hostEl: HTMLElement | null = null
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && line?.parentElement) {
+      ro = new ResizeObserver(() => {
+        meta = measure(textRef.current)
+        tmeta = measure(transRef.current)
+        lastMain = -1
+        lastTrans = -1
+        pendingResetMain = false
+        pendingResetTrans = false
+      })
+      ro.observe(line.parentElement)
+    }
     const tick = () => {
       const el = textRef.current
       if (el) {
@@ -282,25 +394,37 @@ function MobileLyricPreview({
           return
         }
         const nowMs = getSmoothPlaybackTimeMs() + offsetMs
-        const pct = Math.max(0, Math.min(100, ((nowMs - start) / span) * 100))
+        const ratio = (nowMs - start) / span
+        const pct = Math.max(0, Math.min(100, ratio * 100))
         if (Math.abs(pct - last) >= 0.25) {
           el.style.setProperty('--lyric-progress', `${pct.toFixed(2)}%`)
           last = pct
         }
+        applyScroll(meta, ratio, false)
+        applyScroll(tmeta, ratio, true)
       }
       raf = window.requestAnimationFrame(tick)
     }
     tick()
     return () => {
       window.cancelAnimationFrame(raf)
+      ro?.disconnect()
       textRef.current?.style.removeProperty('--lyric-progress')
+      if (textRef.current) textRef.current.style.transform = ''
+      if (transRef.current) transRef.current.style.transform = ''
     }
-  }, [active, parsed, lyricWindow.index, offsetMs])
+  }, [active, parsed, lyricWindow.index, lyricWindow.current, lyricWindow.translation, offsetMs])
   return (
-    <button type="button" className="mobile-full-lyric-preview" onClick={onClick}>
-      <span ref={textRef}>{lyricWindow.current || (loading ? '歌词加载中…' : '暂无歌词')}</span>
+    <button type="button" className={`mobile-full-lyric-preview${showTranslation && lyricWindow.translation ? ' has-trans' : ''}`} onClick={onClick}>
+      <span className="mobile-full-lyric-preview-clip">
+        <span className="mobile-full-lyric-preview-line" ref={textRef}>
+          {lyricWindow.current || (loading ? '正在载入歌词…' : '暂无歌词')}
+        </span>
+      </span>
       {showTranslation && lyricWindow.translation && (
-        <em className="mobile-full-lyric-preview-trans">{lyricWindow.translation}</em>
+        <span className="mobile-full-lyric-preview-clip is-trans">
+          <em className="mobile-full-lyric-preview-trans" ref={transRef}>{lyricWindow.translation}</em>
+        </span>
       )}
     </button>
   )
@@ -855,9 +979,21 @@ export function MobileFullPlayer() {
     }, 250)
   }
 
+  // 系统返回键/边缘返回手势优先关闭播放页内浮层，而不是把整个播放页收起
+  useBackLayer(Boolean(sheet), () => setSheet(null))
+  useBackLayer(moreOpen, () => {
+    if (moreClosing) return
+    if (moreSub !== 'main') {
+      setMoreSub('main')
+      return
+    }
+    closeMoreSheet()
+  })
+  useBackLayer(sourcePickerOpen, () => setSourcePickerOpen(false))
+  useBackLayer(coverPickerOpen, () => setCoverPickerOpen(false))
+
   // 更多菜单子页：支持屏幕左右边缘/面板内左右滑退出（跟手位移 + 松手滑出，复用子页横滑手势）
-  useHorizontalSwipe(morePanelRef, {
-    enabled: moreOpen && !moreClosing,
+  useHorizontalSwipe(morePanelRef, {    enabled: moreOpen && !moreClosing,
     canNext: true,
     canPrev: true,
     surfaceRef: moreLayerRef,
@@ -1332,14 +1468,10 @@ export function MobileFullPlayer() {
         target.localTrack ||
         lib.localTracks.find((t) => t.source === 'local' && t.filePath === target.filePath)
       const localId = localTrack?.id
-      if (localId) lib.removeLocalTrack(localId, true)
-      const player = usePlayerStore.getState()
-      if (
-        player.currentTrack &&
-        player.currentTrack.source === 'local' &&
-        (player.currentTrack.filePath === target.filePath || player.currentTrack.id === localId)
-      ) {
-        player.stop()
+      if (localId) {
+        lib.removeLocalTrack(localId, true)
+      } else if (currentTrack?.source === 'local') {
+        notifyTracksRemoved([{ ...currentTrack, filePath: target.filePath }])
       }
       const taskIds = useDownloadsStore
         .getState()
@@ -1433,6 +1565,7 @@ export function MobileFullPlayer() {
             <canvas ref={bgCanvasRef} width={64} height={128} className="mobile-full-bg-canvas" />
           </div>
         )}
+        <PlayerBgFx effect={bgEffect} />
         <span className="mobile-full-bg-vignette" aria-hidden="true" />
       </div>
       <div className="mobile-full-shade" />
@@ -2008,7 +2141,7 @@ export function MobileFullPlayer() {
                     )
                   })}
                 </div>
-                <p className="mm-bgfx-note">背景动效候选已暂时下线，入口保留；当前默认且仅使用无特效，确保播放与歌词扫色保持流畅。</p>
+                <p className="mm-bgfx-note">动效随封面主色实时变化，全部采用无缝闭合循环与合成层动画；拖动页面、切后台或开启省电模式时自动暂停，选择会随账号设置云同步。</p>
               </div>
             ) : moreSub === 'speed' ? (
               <div className="mm-sub">
@@ -2422,8 +2555,7 @@ export function MobileFullPlayer() {
                 </button>
                 {coverLoading ? (
                   <div className="mobile-source-state">
-                    <Loader2 size={20} className="spin" />
-                    <span>正在检索其他音源的同曲封面…</span>
+                    <QqLoading compact label="正在检索其他音源的同曲封面…" />
                   </div>
                 ) : coverError ? (
                   <div className="mobile-source-state">
@@ -2497,8 +2629,7 @@ export function MobileFullPlayer() {
             </div>
             {sourceLoading ? (
               <div className="mobile-source-state">
-                <Loader2 size={20} className="spin" />
-                <span>正在检索多平台音源…</span>
+                <QqLoading compact label="正在检索多平台音源…" />
               </div>
             ) : sourceError ? (
               <div className="mobile-source-state">

@@ -8,6 +8,7 @@ import { useLibraryStore } from './library'
 import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
 import { isLocalCoverUrl } from '@shared/cover'
+import { TRACKS_REMOVED_EVENT } from '@/lib/trackRemoval'
 import { toast } from './toast'
 
 export type RightTab = 'lyrics' | 'queue' | 'info'
@@ -77,6 +78,8 @@ interface PlayerState {
   addToQueue: (track: Track) => void
   playNext: (track: Track) => void
   removeFromQueue: (index: number) => void
+  /** 歌曲资源被删除（本地文件、下载资源等）：从队列剔除；若为当前曲目自动跳下一首继续播放 */
+  handleTracksRemoved: (removed: Track[]) => void
   clearQueue: () => void
   jumpTo: (index: number) => Promise<void>
   switchTrackSource: (index: number, track: Track) => Promise<void>
@@ -1058,14 +1061,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const s = get()
     if (index < 0 || index >= s.queue.length) return
     const wasCurrent = index === s.currentIndex
-    const wasPlaying = s.isPlaying
+    const wasActive = s.isPlaying || s.isLoading || s.isBuffering
     const queue = s.queue.filter((_, i) => i !== index)
     if (!queue.length) {
       get().clearQueue()
       return
     }
     if (wasCurrent) {
-      const newIndex = Math.min(index, queue.length - 1)
+      // 删除当前曲目后从原位置接续真正意义上的“下一首”；删的是队尾则回到队首继续播放，而不是倒回上一首
+      const newIndex = index >= queue.length ? 0 : index
+      clearAutoNext()
+      playRequestId++
       audioEngine.stop()
       set({
         queue,
@@ -1080,12 +1086,86 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         playSource: null,
         error: null
       })
-      if (wasPlaying) startTrack(newIndex).catch(() => undefined)
+      if (wasActive) startTrack(newIndex).catch(() => undefined)
       persistPlayer()
       return
     }
     const newIndex = index < s.currentIndex ? s.currentIndex - 1 : s.currentIndex
     set({ queue, currentIndex: newIndex })
+    persistPlayer()
+  },
+
+  handleTracksRemoved: (removed) => {
+    if (!removed.length) return
+    const s = get()
+    const isRemoved = (t: Track) =>
+      removed.some((r) => {
+        if (r.filePath && t.filePath && r.filePath === t.filePath) return true
+        if (t.source !== r.source || t.id !== r.id) return false
+        if (t.source === 'musicfree') return (t.mfPlatform || '') === (r.mfPlatform || '')
+        return true
+      })
+    const current = s.currentTrack
+    const inQueueIndex = current
+      ? s.queue.findIndex((t) => t.source === current.source && t.id === current.id)
+      : -1
+    const currentPos = inQueueIndex >= 0 ? inQueueIndex : s.currentIndex
+    const queueItemAtCurrent = currentPos >= 0 && currentPos < s.queue.length ? s.queue[currentPos] : null
+    const currentRemoved = Boolean(current && (isRemoved(current) || (queueItemAtCurrent && isRemoved(queueItemAtCurrent))))
+    const remaining = s.queue.filter((t) => !isRemoved(t))
+    if (remaining.length === s.queue.length && !currentRemoved) return
+    if (!currentRemoved) {
+      const nextCurrentIndex = current
+        ? remaining.findIndex((t) => t.source === current.source && t.id === current.id)
+        : Math.min(s.currentIndex, remaining.length - 1)
+      set({ queue: remaining, currentIndex: nextCurrentIndex >= 0 ? nextCurrentIndex : 0 })
+      persistPlayer()
+      return
+    }
+    if (!remaining.length) {
+      get().clearQueue()
+      return
+    }
+    // 优先接续删除位置之后的下一首；已是队尾则回到队首循环
+    let nextOldPos = -1
+    for (let i = currentPos + 1; i < s.queue.length; i++) {
+      if (!isRemoved(s.queue[i])) {
+        nextOldPos = i
+        break
+      }
+    }
+    if (nextOldPos < 0) {
+      for (let i = 0; i < Math.max(0, currentPos); i++) {
+        if (!isRemoved(s.queue[i])) {
+          nextOldPos = i
+          break
+        }
+      }
+    }
+    if (nextOldPos < 0) nextOldPos = s.queue.findIndex((t) => !isRemoved(t))
+    const newIndex = Math.max(
+      0,
+      Math.min(remaining.length - 1, s.queue.slice(0, Math.max(0, nextOldPos)).filter((t) => !isRemoved(t)).length)
+    )
+    const nextTrack = remaining[newIndex]
+    const wasActive = s.isPlaying || s.isLoading || s.isBuffering
+    clearAutoNext()
+    playRequestId++
+    audioEngine.stop()
+    set({
+      queue: remaining,
+      currentIndex: newIndex,
+      currentTrack: nextTrack,
+      isPlaying: false,
+      isLoading: false,
+      isBuffering: false,
+      currentTime: 0,
+      duration: nextTrack.duration || 0,
+      buffered: 0,
+      playSource: null,
+      error: null
+    })
+    if (wasActive) startTrack(newIndex).catch(() => undefined)
     persistPlayer()
   },
 
@@ -1543,6 +1623,12 @@ audioEngine.onError = (message) => {
 }
 
 if (typeof window !== 'undefined') {
+  window.addEventListener(TRACKS_REMOVED_EVENT, (event) => {
+    const tracks = (event as CustomEvent<{ tracks?: Track[] }>).detail?.tracks
+    if (Array.isArray(tracks) && tracks.length) {
+      usePlayerStore.getState().handleTracksRemoved(tracks)
+    }
+  })
   window.addEventListener('beforeunload', () => {
     persistProgressNow()
   })

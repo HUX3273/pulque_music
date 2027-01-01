@@ -6,6 +6,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatCount, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { QqPlay, QqRefresh } from '@/components/QqIcons'
@@ -420,12 +421,13 @@ export function MobileSquarePage({ embedded = false, active = true }: MobileSqua
 
         {loading ? (
           active || !embedded ? (
-            <div className="qq-square-loading">
-              <Loader2 size={22} className="spin" />
-              <span>正在加载歌单…</span>
+            <div className="qq-square-loading-wrap">
+              <QqLoading compact label="正在载入歌单…" />
             </div>
           ) : (
-            <div className="qq-square-loading-static" aria-hidden="true" />
+            <div className="qq-square-loading-wrap">
+              <QqLoading compact label="正在载入…" />
+            </div>
           )
         ) : error ? (
           <div className="qq-square-empty">
@@ -480,7 +482,7 @@ export function MobileSquarePage({ embedded = false, active = true }: MobileSqua
               <button type="button" onClick={() => setArtistSheet(false)} aria-label="关闭"><X size={18} /></button>
             </div>
             {artistsLoading ? (
-              <div className="qq-listen-sheet-state"><Loader2 size={20} className="spin" /> 正在加载歌手…</div>
+              <div className="qq-listen-sheet-state"><QqLoading compact label="正在载入歌手…" /></div>
             ) : artists.length === 0 ? (
               <div className="qq-listen-sheet-state">暂未获取到歌手，请稍后再试</div>
             ) : (

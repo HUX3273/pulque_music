@@ -28,6 +28,7 @@ import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
 import { QqCamera, QqChevronLeft, QqChevronRight, QqCloud, QqRefresh } from './QqIcons'
 import { ImageViewerModal, IMAGE_VIEWER_ICONS } from './ImageViewerModal'
+import { QqLoading } from './QqLoading'
 import { saveImageToDevice } from '@/lib/saveImage'
 
 interface SettingsSubpageProps {
@@ -423,8 +424,7 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
     >
       {!status && !loaded ? (
         <div className="px-cloud-loading">
-          <Loader2 size={20} className="spin" />
-          <span>正在读取账号状态…</span>
+          <QqLoading compact label="正在读取账号状态…" />
         </div>
       ) : configured ? (
         <div className="px-cloud px-cloud-connected">

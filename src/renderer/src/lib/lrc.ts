@@ -9,7 +9,11 @@ export interface ParsedLyrics {
   synced: boolean
   hasTranslation: boolean
   raw: string
+  /** 解析器版本：用于让旧版持久化歌词缓存自动按新规则重排（缺省视为旧版） */
+  parserVersion?: number
 }
+
+export const LYRICS_PARSER_VERSION = 2
 
 const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
 
@@ -43,9 +47,19 @@ function parseTimestampLines(raw: string): { lines: { time: number; text: string
   return { lines, offset }
 }
 
+type LyricScript = 'ja' | 'ko' | 'zh' | 'latin' | 'other'
+
+function detectLyricScript(text: string): LyricScript {
+  if (/[\u3040-\u30ff\u31f0-\u31ff]/.test(text)) return 'ja'
+  if (/[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/.test(text)) return 'ko'
+  if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(text)) return 'zh'
+  if (/[A-Za-z\u00c0-\u024f\u0400-\u04ff]/.test(text)) return 'latin'
+  return 'other'
+}
+
 export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
   const source = (raw || '').trim()
-  if (!source) return { lines: [], synced: false, hasTranslation: false, raw: '' }
+  if (!source) return { lines: [], synced: false, hasTranslation: false, raw: '', parserVersion: LYRICS_PARSER_VERSION }
   const main = parseTimestampLines(source)
   if (!main.lines.length) {
     const staticLines = source
@@ -65,23 +79,75 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
       lines,
       synced: false,
       hasTranslation: lines.some((l) => Boolean(l.translation)),
-      raw: source
+      raw: source,
+      parserVersion: LYRICS_PARSER_VERSION
     }
   }
 
-  // 部分音源（尤其双语 LRC / KRC 转换后的文本）把原文和翻译写成同一时间戳的两行：
-  // 旧逻辑会把两行当成两条独立歌词，导致同一时刻高亮落在后一行（翻译）上，
-  // 且翻译以正文大字号显示、翻译开关对其无效。这里先按时间戳合并为「原文 + 小字翻译」。
-  const inlineMerged: LyricLine[] = []
+  // 部分音源（尤其双语 LRC / KRC / 酷我转换后的文本）会把原文和翻译内嵌在同一份歌词里：
+  // 1) 同一时间戳（或相差几十毫秒）的「原文 + 译文」两行；
+  // 2) 另一种更隐蔽的错位结构：原文 A、译文 A 与下句原文 B 共用同一时间戳、译文 B 与下句原文 C 共用时间戳……
+  //    例如 Lemon：`[01.54]夢ならば` / `[02.88]如果只是一场梦` / `[02.88]どれほどよかったでしょう`。
+  // 旧逻辑会把译文行当成正文，并把下一句原文当成它的翻译，导致主歌词变成译文且整体错位一行。
+  const slots: { time: number; texts: string[] }[] = []
   for (const line of main.lines) {
-    const prev = inlineMerged[inlineMerged.length - 1]
-    if (prev && line.time >= prev.time && line.time - prev.time <= 60) {
-      // 同一句原文与译文可能完全同时间戳，也可能相差几十毫秒（KRC 逐句转换时常见）
-      if (line.text === prev.text) continue
-      prev.translation = prev.translation ? `${prev.translation} / ${line.text}` : line.text
+    const slot = slots[slots.length - 1]
+    if (slot && line.time - slot.time <= 60) {
+      if (slot.texts[slot.texts.length - 1] !== line.text) slot.texts.push(line.text)
       continue
     }
-    inlineMerged.push({ time: line.time, text: line.text })
+    slots.push({ time: line.time, texts: [line.text] })
+  }
+  const scriptCache = new Map<string, LyricScript>()
+  const scriptOf = (text: string): LyricScript => {
+    let s = scriptCache.get(text)
+    if (!s) {
+      s = detectLyricScript(text)
+      scriptCache.set(text, s)
+    }
+    return s
+  }
+  const inlineMerged: LyricLine[] = []
+  let shiftedTranslationScripts: Set<LyricScript> | null = null
+  for (const slot of slots) {
+    const texts = slot.texts
+    const prev = inlineMerged[inlineMerged.length - 1]
+    if (texts.length >= 2) {
+      const first = texts[0]
+      const second = texts[1]
+      const sFirst = scriptOf(first)
+      const sSecond = scriptOf(second)
+      const sPrev = prev ? scriptOf(prev.text) : null
+      // 错位双语：当前时间戳第一行其实是上一句的译文，第二行才是本时间戳的原文
+      const firstIsPrevTranslation =
+        Boolean(prev && !prev.translation) &&
+        sPrev !== null &&
+        sFirst !== sPrev &&
+        sSecond === sPrev &&
+        sFirst !== sSecond
+      if (firstIsPrevTranslation && prev) {
+        prev.translation = first
+        shiftedTranslationScripts = shiftedTranslationScripts || new Set<LyricScript>()
+        shiftedTranslationScripts.add(sFirst)
+        inlineMerged.push({ time: slot.time, text: second, translation: texts.length > 2 ? texts.slice(2).join(' / ') : undefined })
+      } else {
+        inlineMerged.push({ time: slot.time, text: first, translation: texts.slice(1).join(' / ') })
+      }
+      continue
+    }
+    const only = texts[0]
+    // 错位双语的最后一句译文可能没有下句原文与之共用时间戳，按已识别出的译语脚本归并到上一句
+    if (
+      prev &&
+      !prev.translation &&
+      shiftedTranslationScripts &&
+      shiftedTranslationScripts.has(scriptOf(only)) &&
+      scriptOf(only) !== scriptOf(prev.text)
+    ) {
+      prev.translation = only
+      continue
+    }
+    inlineMerged.push({ time: slot.time, text: only })
   }
 
   const trans = translationRaw ? parseTimestampLines(translationRaw).lines : []
@@ -119,7 +185,8 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
     lines: deduped,
     synced: true,
     hasTranslation: deduped.some((l) => Boolean(l.translation)),
-    raw: source
+    raw: source,
+    parserVersion: LYRICS_PARSER_VERSION
   }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LyricCandidate, LyricOverride } from '@shared/types'
-import { Check, CloudDownload, FileText, Loader2, MicVocal, RefreshCw, X } from 'lucide-react'
+import { Check, CloudDownload, FileText, MicVocal, RefreshCw, X } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { useLyricsStore } from '@/store/lyrics'
@@ -8,6 +8,7 @@ import { toast } from '@/store/toast'
 import { favoriteKey } from '@/lib/localSync'
 import { collectLyricCandidates } from '@/lib/lyricMatch'
 import { formatDuration } from '@/lib/utils'
+import { QqLoading } from './QqLoading'
 
 function previewLines(lyric: string): string[] {
   return (lyric || '')
@@ -134,8 +135,7 @@ export function LyricMatchSheet() {
         <div className="lyric-match-list">
           {loading && candidates.length === 0 && (
             <div className="lyric-match-empty">
-              <Loader2 size={24} className="lyric-match-spin" />
-              <strong>正在多渠道搜索歌词…</strong>
+              <QqLoading label="正在多渠道搜索歌词…" />
               <span>正在同时查询当前音源、LRCLIB、网易云与 MusicFree</span>
             </div>
           )}
@@ -180,8 +180,7 @@ export function LyricMatchSheet() {
           })}
           {loading && candidates.length > 0 && (
             <div className="lyric-match-more">
-              <Loader2 size={15} className="lyric-match-spin" />
-              <span>仍在搜索更多渠道…</span>
+              <QqLoading compact label="仍在搜索更多渠道…" />
             </div>
           )}
         </div>

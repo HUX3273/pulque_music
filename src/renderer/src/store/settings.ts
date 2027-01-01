@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Settings } from '@shared/types'
 import { useLibraryStore } from './library'
+import { DEFAULT_PLAYER_BG_EFFECT, normalizePlayerBgEffect } from '@/lib/playerBgEffects'
 
 export const DEFAULT_SETTINGS: Settings = {
   downloadDir: '',
@@ -31,7 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lyricsFontSize: 21,
   lyricsAutoScroll: true,
   lyricColor: '#ffffff',
-  playerBgEffect: 'off',
+  playerBgEffect: DEFAULT_PLAYER_BG_EFFECT,
   audioEffect: 'off',
   enabledSources: { netease: true, joox: true, flac: true, musicfree: true },
   musicFreeUrl: 'https://moro.cn.mt/plugins/index.json',
@@ -51,6 +52,20 @@ interface SettingsState {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+const BG_FX_MIGRATION_KEY = 'pulque.player_bg_fx.v180'
+
+/** 1.7.23–1.7.24 曾强制把所有用户归一为 off；升级 1.8.0 后首次启动恢复默认流光极光，之后尊重用户选择。 */
+function migrateStoredBgEffect(value?: string | null): Settings['playerBgEffect'] {
+  try {
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem(BG_FX_MIGRATION_KEY)) {
+      localStorage.setItem(BG_FX_MIGRATION_KEY, '1')
+      if (!value || value === 'off') return DEFAULT_PLAYER_BG_EFFECT
+    }
+  } catch {
+    // 存储不可用时按传入值归一
+  }
+  return normalizePlayerBgEffect(value)
+}
 
 function persist(settings: Settings): void {
   if (persistTimer) clearTimeout(persistTimer)
@@ -64,11 +79,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: { ...DEFAULT_SETTINGS },
   hydrated: false,
   hydrate: (s) => {
-    // 背景动效候选暂时下线：旧版本本地配置或云端同步值一律归一为无特效
-    set({ settings: { ...DEFAULT_SETTINGS, ...(s || {}), playerBgEffect: 'off' }, hydrated: true })
+    const merged = { ...DEFAULT_SETTINGS, ...(s || {}) }
+    set({
+      settings: { ...merged, playerBgEffect: migrateStoredBgEffect(merged.playerBgEffect) },
+      hydrated: true
+    })
   },
   update: (patch) => {
     const next = { ...get().settings, ...patch }
+    if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
     set({ settings: next })
     persist(next)
     try {
@@ -78,7 +97,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
   },
   applyRemote: (patch) => {
-    const next = { ...get().settings, ...patch, playerBgEffect: 'off' }
+    const next = { ...get().settings, ...patch }
+    if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
     set({ settings: next })
     persist(next)
   },

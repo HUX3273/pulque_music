@@ -13,14 +13,16 @@ import {
   Trash2,
   UserRound
 } from 'lucide-react'
-import { usePlayerStore } from '@/store/player'
+import { getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
-import { getLyricWindow } from '@/lib/lrc'
+import { getLyricWindow, type ParsedLyrics } from '@/lib/lrc'
+import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
+import { QqLoading } from './QqLoading'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
@@ -77,11 +79,181 @@ function UserGlyph() {
   )
 }
 
+interface ShuageLyricView {
+  status: 'content' | 'loading' | 'empty'
+  prev: string
+  current: string
+  translation: string
+  next: string
+  index: number
+  synced: boolean
+}
+
+/**
+ * 刷歌歌词区：上一句淡出、当前句大字逐字扫色 + 译文独占一行、下一句弱化预览。
+ * 长句在当前行内单行横向滚动；外文歌的译文始终独立显示，不再和原文挤在同一行被截断。
+ */
+function ShuageLyrics({
+  view,
+  parsed,
+  live
+}: {
+  view: ShuageLyricView
+  parsed: ParsedLyrics | null
+  live: boolean
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const canSweep = live && view.status === 'content' && view.synced && view.index >= 0 && Boolean(parsed?.synced)
+  const tokens = useMemo(
+    () => (canSweep ? tokenizeLyricText(view.current) : null),
+    [canSweep, view.current]
+  )
+
+  useEffect(() => {
+    if (!canSweep || !parsed || view.index < 0) return
+    const root = rootRef.current
+    if (!root) return
+    const clipEl = root.querySelector('.shuage-lyric-clip') as HTMLElement | null
+    const trackEl = root.querySelector('.shuage-lyric-track') as HTMLElement | null
+    if (!clipEl || !trackEl) return
+    const lines = parsed.lines
+    const start = lines[view.index]?.time ?? 0
+    const end = view.index + 1 < lines.length ? lines[view.index + 1].time : start + 6000
+    const span = Math.max(300, end - start)
+    const tokenEls = Array.from(trackEl.querySelectorAll('.lyric-token')) as HTMLElement[]
+    const widths = tokenEls.map((el) => el.offsetWidth)
+    const totalWidth = widths.reduce((sum, width) => sum + width, 0)
+    const viewWidth = clipEl.clientWidth
+    const contentWidth = Math.max(totalWidth, trackEl.offsetWidth)
+    const maxScroll = Math.max(0, contentWidth - viewWidth)
+    let raf = 0
+    let sweeping: HTMLElement | null = null
+    let lastBoundary = -2
+    let lastPct = -1
+    let lastScroll = -1
+    let lastRatio = -1
+
+    const clearSweep = () => {
+      if (sweeping) {
+        sweeping.classList.remove('is-sweeping')
+        sweeping.style.removeProperty('--lyric-char-progress')
+        sweeping = null
+      }
+      tokenEls.forEach((el) => el.classList.remove('is-sung', 'is-sweeping'))
+      tokenEls.forEach((el) => el.style.removeProperty('--lyric-char-progress'))
+      lastBoundary = -2
+      lastPct = -1
+      trackEl.style.transform = ''
+      lastScroll = -1
+    }
+
+    const tick = () => {
+      // 切后台/横滑切页时不做任何样式写入，把主线程让给手势与后台音频
+      if (document.documentElement.classList.contains('app-background')) {
+        raf = window.requestAnimationFrame(tick)
+        return
+      }
+      const nowMs = getSmoothPlaybackTimeMs()
+      let ratio = Math.max(0, Math.min(1, (nowMs - start) / span))
+      // 同一句内单调推进：避免 timeupdate 校准造成左侧已唱字回闪
+      if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
+      lastRatio = ratio
+      const target = ratio * totalWidth
+      if (tokenEls.length && totalWidth > 0) {
+        let acc = 0
+        let boundary = tokenEls.length
+        for (let i = 0; i < widths.length; i++) {
+          const w = widths[i]
+          if (w <= 0) continue
+          if (target < acc + w) {
+            boundary = i
+            break
+          }
+          acc += w
+        }
+        if (boundary !== lastBoundary) {
+          if (lastBoundary < 0) {
+            for (let i = 0; i < Math.min(boundary, tokenEls.length); i++) tokenEls[i].classList.add('is-sung')
+          } else if (boundary > lastBoundary) {
+            for (let i = lastBoundary; i < Math.min(boundary, tokenEls.length); i++) {
+              tokenEls[i].classList.add('is-sung')
+              tokenEls[i].classList.remove('is-sweeping')
+              tokenEls[i].style.removeProperty('--lyric-char-progress')
+            }
+          } else {
+            for (let i = boundary; i < Math.min(lastBoundary, tokenEls.length); i++) {
+              tokenEls[i].classList.remove('is-sung', 'is-sweeping')
+              tokenEls[i].style.removeProperty('--lyric-char-progress')
+            }
+          }
+          lastBoundary = boundary
+          lastPct = -1
+        }
+        const cur = boundary < tokenEls.length ? tokenEls[boundary] : null
+        if (sweeping && sweeping !== cur) {
+          sweeping.classList.remove('is-sweeping')
+          sweeping.style.removeProperty('--lyric-char-progress')
+          sweeping = null
+        }
+        if (cur) {
+          if (!cur.classList.contains('is-sweeping')) cur.classList.add('is-sweeping')
+          sweeping = cur
+          const w = widths[boundary] || 1
+          const pct = Math.max(0, Math.min(100, ((target - acc) / w) * 100))
+          if (Math.abs(pct - lastPct) >= 0.35) {
+            cur.style.setProperty('--lyric-char-progress', `${pct.toFixed(2)}%`)
+            lastPct = pct
+          }
+        } else {
+          sweeping = null
+        }
+      }
+      if (maxScroll > 1) {
+        const next = Math.max(0, Math.min(maxScroll, target - viewWidth * 0.36))
+        if (lastScroll < 0 || Math.abs(next - lastScroll) >= 0.45) {
+          lastScroll = next
+          trackEl.style.transform = `translate3d(${(-next).toFixed(2)}px, 0, 0)`
+        }
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
+    tick()
+    return () => {
+      window.cancelAnimationFrame(raf)
+      clearSweep()
+    }
+  }, [canSweep, parsed, view.index, view.current, tokens])
+
+  return (
+    <div className={`shuage-lyrics${live ? ' is-live' : ' is-preview'}`} ref={rootRef}>
+      {view.status === 'loading' && <p className="shuage-lyric-state">歌词加载中…</p>}
+      {view.status === 'empty' && <p className="shuage-lyric-state">暂无歌词</p>}
+      {view.status === 'content' && (
+        <>
+          {view.prev && <p className="shuage-lyric-prev">{view.prev}</p>}
+          <div className="shuage-lyric-main" key={`${view.index}-${view.current}`}>
+            <span className="shuage-lyric-clip">
+              <span className="shuage-lyric-track">
+                <span className="shuage-lyric-current">
+                  {tokens ? <KaraokeTokens tokens={tokens} /> : view.current}
+                </span>
+              </span>
+            </span>
+          </div>
+          {view.translation && <p className="shuage-lyric-trans">{view.translation}</p>}
+          {view.next && !view.translation && <p className="shuage-lyric-next">{view.next}</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
 interface FeedPageProps {
   track: Track
   role: 'prev' | 'current' | 'next'
   pageRef: (el: HTMLDivElement | null) => void
-  lines: string[]
+  lyricView: ShuageLyricView
+  lyricParsed: ParsedLyrics | null
   fav: boolean
   downloaded: boolean
   commentCount: number | null
@@ -106,7 +278,8 @@ function FeedPage({
   track,
   role,
   pageRef,
-  lines,
+  lyricView,
+  lyricParsed,
   fav,
   downloaded,
   commentCount,
@@ -182,13 +355,7 @@ function FeedPage({
             </svg>
           </button>
         </div>
-        <div className="shuage-lyrics">
-          {lines.map((line, i) => (
-            <p key={`${i}-${line}`} className={i === lines.length - 1 ? 'current' : 'prev'}>
-              {line}
-            </p>
-          ))}
-        </div>
+        <ShuageLyrics view={lyricView} parsed={lyricParsed} live={interactive} />
       </div>
 
       <div className="shuage-spacer" />
@@ -347,27 +514,68 @@ export function ShuageFeed({
     if (timeCur) timeCur.textContent = feedTime((preview != null ? ratio * dur : st.currentTime) / 1000)
   }
 
-  const getLyricLines = (t: Track | null, active: boolean): string[] => {
-    if (!t) return []
-    const key = lyricKey(t)
-    const parsed = lyricCache[key]
+  const getLyricView = (t: Track | null, active: boolean, parsed: ParsedLyrics | null): ShuageLyricView => {
+    const emptyView = (status: ShuageLyricView['status'], text = ''): ShuageLyricView => ({
+      status,
+      prev: '',
+      current: text,
+      translation: '',
+      next: '',
+      index: -1,
+      synced: false
+    })
+    if (!t) return emptyView('empty')
     if (!parsed || !parsed.lines.length) {
-      if (lyricLoadingMap[key]) return ['歌词加载中…']
-      return ['暂无歌词']
+      const key = lyricKey(t)
+      if (lyricLoadingMap[key]) return emptyView('loading', '歌词加载中…')
+      return emptyView('empty')
+    }
+    if (!parsed.synced) {
+      return {
+        status: 'content',
+        prev: '',
+        current: parsed.lines[0]?.text || '',
+        translation: parsed.lines[0]?.translation || '',
+        next: parsed.lines[1]?.text || '',
+        index: -1,
+        synced: false
+      }
     }
     if (active) {
       const nowTime = usePlayerStore.getState().currentTime || 0
       const win = getLyricWindow(parsed, nowTime)
       if (win.index < 0) {
-        const first = parsed.lines[0]?.text || ''
-        const second = parsed.lines[1]?.text || ''
-        return [first, second].filter(Boolean)
+        return {
+          status: 'content',
+          prev: '',
+          current: win.current || '♪ 前奏',
+          translation: '',
+          next: win.next,
+          index: -1,
+          synced: true
+        }
       }
       const prevLine = win.index > 0 ? parsed.lines[win.index - 1]?.text || '' : ''
-      const curLine = win.translation ? `${win.current} · ${win.translation}` : win.current
-      return [prevLine, curLine].filter(Boolean)
+      return {
+        status: 'content',
+        prev: prevLine,
+        current: win.current,
+        translation: win.translation || parsed.lines[win.index]?.translation || '',
+        next: win.next,
+        index: win.index,
+        synced: true
+      }
     }
-    return [parsed.lines[0]?.text || '', parsed.lines[1]?.text || ''].filter(Boolean)
+    // 相邻页预览：只展示开头两句，不参与实时扫色
+    return {
+      status: 'content',
+      prev: '',
+      current: parsed.lines[0]?.text || '',
+      translation: parsed.lines[0]?.translation || '',
+      next: parsed.lines[1]?.text || '',
+      index: -1,
+      synced: false
+    }
   }
 
   // 轻量定时器：只更新进度条 DOM（不触发 React 重渲染），歌词行变化时才触发一次重渲染。
@@ -496,6 +704,14 @@ export function ShuageFeed({
       return
     }
     if (currentIndex === prevIndex && trackId === prevId) return
+    if (currentIndex === prevIndex) {
+      // 同一队列位置内的曲目源替换/封面与元数据补全（如 playUrl resolvedTrack、本地匹配刷新）：
+      // 只替换文字与封面，绝不能再次播放整页入场动画，否则手动滑到下一首后会从下方弹回一次。
+      prevTrackIdRef.current = trackId
+      manualSwipeRef.current = false
+      resetPages(false)
+      return
+    }
     prevIndexRef.current = currentIndex
     prevTrackIdRef.current = trackId
     if (manualSwipeRef.current) {
@@ -930,13 +1146,16 @@ export function ShuageFeed({
     const tProgress = active ? progress : 0
     const fav = isFavoriteTrack(favorites, t)
     const downloadedInfo = getDownloadedTrackInfo(t, tasks, localTracks)
+    const lKey = lyricKey(t)
+    const lParsed = lyricCache[lKey] || null
     return (
       <FeedPage
         key={role}
         track={t}
         role={role}
         pageRef={pageRef}
-        lines={getLyricLines(t, active)}
+        lyricView={getLyricView(t, active, lParsed)}
+        lyricParsed={lParsed}
         fav={fav}
         downloaded={Boolean(downloadedInfo)}
         commentCount={active ? commentCount : null}
@@ -988,8 +1207,7 @@ export function ShuageFeed({
         <>
           <div className="shuage-bg shuage-bg-fallback" />
           <div className="shuage-state">
-            <span className="shuage-spinner" />
-            <p>正在准备刷歌队列…</p>
+            <QqLoading compact label="正在准备刷歌队列…" />
           </div>
         </>
       ) : !track ? (

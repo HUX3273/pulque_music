@@ -4,6 +4,8 @@ import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
 import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
+import { QqLoading } from './QqLoading'
+import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
 
 interface LyricsViewProps {
   parsed: ParsedLyrics | null
@@ -29,34 +31,8 @@ interface LyricsViewProps {
 }
 
 /**
- * 把歌词拆成可独立着色的最小单元：中文逐字、英文/数字连续词整体、空白保留为独立 token。
- * 每个 token 是 inline-block，可自然换行；字号放大换行后按阅读顺序逐 token 推进扫色，
- * 不会出现整段两行共用一条水平渐变、两行同时从左到右变色的错误。
+ * 把歌词拆成可独立着色的最小单元（与刷歌页共用同一套分词/扫色 DOM 结构）。
  */
-function tokenizeLyricText(text: string): string[] {
-  const tokens: string[] = []
-  let latin = ''
-  const flush = () => {
-    if (latin) {
-      tokens.push(latin)
-      latin = ''
-    }
-  }
-  for (const ch of Array.from(text)) {
-    if (/\s/.test(ch)) {
-      flush()
-      tokens.push(ch)
-    } else if (/[A-Za-z0-9'’\-_&.]/u.test(ch)) {
-      latin += ch
-    } else {
-      flush()
-      tokens.push(ch)
-    }
-  }
-  flush()
-  return tokens.length ? tokens : [text]
-}
-
 const LyricLineButton = memo(function LyricLineButton({
   line,
   active,
@@ -87,20 +63,16 @@ const LyricLineButton = memo(function LyricLineButton({
         }
       }}
     >
-      <span className="lyric-text">
-        {tokens
-          ? tokens.map((token, index) => (
-              <span key={index} className="lyric-token">
-                {token}
-                {/* 扫色使用双层文字 + 纯 transform 裁切显影：不重绘字形，避免渐变 background-clip 每帧重栅格化造成卡顿跳变 */}
-                <span className="lyric-token-fill" aria-hidden="true">
-                  <span className="lyric-token-fill-mask">
-                    <span className="lyric-token-fill-text">{token}</span>
-                  </span>
-                </span>
-              </span>
-            ))
-          : line.text}
+      <span className="lyric-text-clip">
+        <span className="lyric-text-scroll">
+          <span className="lyric-text">
+            {tokens ? (
+              <KaraokeTokens tokens={tokens} />
+            ) : (
+              line.text
+            )}
+          </span>
+        </span>
       </span>
       {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
     </button>
@@ -262,6 +234,12 @@ export function LyricsView({
     let lastBoundary = -2
     let lastBoundaryPct = -1
     let lastLegacyPct = -1
+    // 长歌词横向滚动：只在当前高亮行内做单行滚动，读完整句的同时保持逐字扫色连贯
+    let scrollEl: HTMLElement | null = null
+    let clipWidth = 0
+    let maxScrollX = 0
+    let lastScrollX = -1
+    let scrollLineEl: HTMLElement | null = null
     // 当前句的扫色比例单调递增：只有真实 seek（修订号变化）才允许重置回 0，
     // 避免 timeupdate 校准或 seek 边界抖动导致左侧几个字反复回闪
     let lastSeekRev = getPlaybackSeekRevision()
@@ -275,14 +253,55 @@ export function LyricsView({
       sweepingToken = null
     }
 
+    const resetScroll = () => {
+      if (scrollEl) scrollEl.style.transform = ''
+      scrollEl = null
+      clipWidth = 0
+      maxScrollX = 0
+      lastScrollX = -1
+      if (scrollLineEl) scrollLineEl.classList.remove('is-long')
+      scrollLineEl = null
+    }
+
     const measure = (lineEl: HTMLElement) => {
+      if (scrollEl && scrollLineEl !== lineEl) resetScroll()
       tokens = Array.from(lineEl.querySelectorAll('.lyric-token')) as HTMLElement[]
-      widths = tokens.map((token) => token.getBoundingClientRect().width)
+      // 用布局宽度而不是 getBoundingClientRect，避免当前行放大/滚动变换影响扫色进度计算
+      widths = tokens.map((token) => token.offsetWidth)
       totalWidth = widths.reduce((sum, width) => sum + width, 0)
       measuredFor = lineEl
       lastBoundary = -2
       lastBoundaryPct = -1
       lastLegacyPct = -1
+      const scroller = lineEl.querySelector('.lyric-text-scroll') as HTMLElement | null
+      const clip = lineEl.querySelector('.lyric-text-clip') as HTMLElement | null
+      const textEl = lineEl.querySelector('.lyric-text') as HTMLElement | null
+      if (scroller && clip && textEl) {
+        const contentWidth = textEl.offsetWidth
+        const viewWidth = clip.clientWidth
+        // 放大后的整行超出可视宽度时改为单行横向滚动，并取消放大避免上下被裁切
+        const needsSingleLine = contentWidth * 1.14 > viewWidth + 1
+        lineEl.classList.toggle('is-long', needsSingleLine)
+        scrollEl = scroller
+        scrollLineEl = lineEl
+        clipWidth = viewWidth
+        maxScrollX = needsSingleLine ? Math.max(0, contentWidth - viewWidth) : 0
+        lastScrollX = -1
+        scroller.style.transform = ''
+      } else {
+        scrollEl = null
+        clipWidth = 0
+        maxScrollX = 0
+        scrollLineEl = null
+      }
+    }
+
+    const applyScroll = (playhead: number) => {
+      if (!scrollEl || maxScrollX <= 1) return
+      const next = Math.max(0, Math.min(maxScrollX, playhead - clipWidth * 0.42))
+      if (lastScrollX >= 0 && Math.abs(next - lastScrollX) < 0.4) return
+      lastScrollX = next
+      scrollEl.style.transform = `translate3d(${(-next).toFixed(2)}px, 0, 0)`
     }
 
     /** 只在跨过 token 边界时增量更新相邻 token 状态，避免整行几十个节点同时触发样式重算 */
@@ -340,6 +359,8 @@ export function LyricsView({
         acc += width
       }
       applyBoundary(boundary)
+      // 读取进度时同步横向滚动当前行，让正在唱的字始终留在可视区域
+      applyScroll(target)
       const current = boundary < tokens.length ? tokens[boundary] : null
       if (sweepingToken && sweepingToken !== current) {
         sweepingToken.classList.remove('is-sweeping')
@@ -410,9 +431,11 @@ export function LyricsView({
       window.cancelAnimationFrame(raf)
       resizeObserver?.disconnect()
       resetTokens()
+      resetScroll()
       if (lastLine) {
         lastLine.style.removeProperty('--lyric-progress')
         lastLine.style.removeProperty('--lyric-progress-px')
+        lastLine.classList.remove('is-long')
       }
     }
   }, [active, parsed, activeIndex, timeOffsetMs, fontSize, followStoreTime])
@@ -422,10 +445,8 @@ export function LyricsView({
   if (loading) {
     return (
       <div className={cn('lyrics-view', `lyrics-${variant}`, className)} style={rootStyle}>
-        <div className="lyrics-skeleton">
-          {[72, 54, 86, 62, 78, 48, 68].map((w, i) => (
-            <div key={i} className="skeleton-line" style={{ width: `${w}%` }} />
-          ))}
+        <div className="lyrics-loading-wrap">
+          <QqLoading compact label="正在载入歌词…" />
         </div>
       </div>
     )

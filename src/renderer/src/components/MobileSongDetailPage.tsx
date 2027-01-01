@@ -11,6 +11,7 @@ import { LruCache } from '@/lib/lruCache'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { cn, formatCount } from '@/lib/utils'
 import { Cover } from './Cover'
+import { QqLoading } from './QqLoading'
 import { QqHeart } from './QqIcons'
 
 interface SongDetailData {
@@ -372,15 +373,7 @@ function MobileSongDetailPageInner({
         </div>
         <div className="mobile-detail-songlist">
           {loading && similar.length === 0
-            ? Array.from({ length: 3 }).map((_, i) => (
-                <div className="mobile-detail-songrow skeleton" key={i}>
-                  <span className="sk-cover" />
-                  <div className="sk-lines">
-                    <i />
-                    <i />
-                  </div>
-                </div>
-              ))
+            ? <div className="mobile-detail-loading"><QqLoading compact label="正在载入…" /></div>
             : similar.slice(0, 3).map((t) => {
                 const liked = isFavoriteTrack(favorites, t)
                 const orig = normName(t.artist?.[0] || '') === normName(mainArtist)
@@ -438,13 +431,7 @@ function MobileSongDetailPageInner({
           </div>
           <div className="mobile-detail-cards">
             {loading && visiblePlaylists.length === 0
-              ? Array.from({ length: 3 }).map((_, i) => (
-                  <div className="mobile-detail-card skeleton" key={i}>
-                    <span className="sk-card-cover" />
-                    <i />
-                    <i />
-                  </div>
-                ))
+              ? <div className="mobile-detail-cards-loading"><QqLoading compact label="正在载入…" /></div>
               : visiblePlaylists.map((pl, idx) => (
                   <button
                     key={`${pl.id}-${idx}`}

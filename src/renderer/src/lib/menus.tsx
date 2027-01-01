@@ -167,10 +167,6 @@ export function openTrackMenu(track: Track, options: TrackMenuOptions): void {
               }
               if (res.deleted > 0) {
                 library.removeLocalTrack(track.id, true)
-                const player = usePlayerStore.getState()
-                if (player.currentTrack && player.currentTrack.source === 'local' && player.currentTrack.id === track.id) {
-                  player.stop()
-                }
                 const tasks = useDownloadsStore.getState().tasks
                 const match = tasks.find((t) => t.filePath === filePath || (t as any).localUri === filePath)
                 if (match) await useDownloadsStore.getState().remove(match.id, false).catch(() => undefined)

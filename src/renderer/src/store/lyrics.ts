@@ -7,7 +7,7 @@ import {
   isInstrumentalLyricResult,
   isInstrumentalTrack
 } from '@shared/instrumental'
-import { parseLyrics, type ParsedLyrics } from '@/lib/lrc'
+import { LYRICS_PARSER_VERSION, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { readLocalLyricResource } from '@/lib/localResources'
@@ -57,6 +57,47 @@ function isLocalLyricKey(key: string): boolean {
 }
 
 type PersistedLyricEntry = { parsed: ParsedLyrics; savedAt: number }
+
+function detectInlineBilingualRaw(raw: string): boolean {
+  const timeRe = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
+  const rows: { time: number; text: string }[] = []
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    timeRe.lastIndex = 0
+    let match: RegExpExecArray | null
+    let firstTime = -1
+    while ((match = timeRe.exec(line))) {
+      const frac = match[3] || ''
+      const ms = frac.length === 1 ? Number(frac) * 100 : frac.length === 2 ? Number(frac) * 10 : Number((frac + '000').slice(0, 3))
+      const t = Number(match[1]) * 60000 + Number(match[2]) * 1000 + ms
+      if (firstTime < 0) firstTime = t
+    }
+    if (firstTime < 0) continue
+    const text = line.replace(timeRe, '').trim()
+    if (text) rows.push({ time: firstTime, text })
+  }
+  rows.sort((a, b) => a.time - b.time)
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].time - rows[i - 1].time <= 60 && rows[i].text !== rows[i - 1].text) return true
+  }
+  return false
+}
+
+/** 旧版双语错位解析结果在启动时按新规则重排；独立 tlyric 的缓存保留译文不做破坏性重算。 */
+function migratePersistedLyric(parsed: ParsedLyrics): ParsedLyrics {
+  if (!parsed || parsed.parserVersion === LYRICS_PARSER_VERSION) return parsed
+  if (parsed.hasTranslation && parsed.raw && detectInlineBilingualRaw(parsed.raw)) {
+    try {
+      const reparsed = parseLyrics(parsed.raw)
+      if (reparsed.lines.length) return reparsed
+    } catch {
+      // 保留原缓存
+    }
+  }
+  return { ...parsed, parserVersion: LYRICS_PARSER_VERSION }
+}
+
 let persistedLyrics: Record<string, PersistedLyricEntry> = {}
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let listenersBound = false
@@ -86,11 +127,15 @@ export async function hydrateLyricsCache(): Promise<void> {
     const { value } = await Preferences.get({ key: LYRIC_PREF_KEY })
     const parsed = value ? JSON.parse(value) : null
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      let migrated = false
       for (const [key, entry] of Object.entries(parsed as Record<string, PersistedLyricEntry>)) {
         if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
-          persistedLyrics[key] = entry
+          const nextParsed = migratePersistedLyric(entry.parsed)
+          if (nextParsed !== entry.parsed) migrated = true
+          persistedLyrics[key] = { ...entry, parsed: nextParsed }
         }
       }
+      if (migrated) schedulePersistLyrics()
     }
   } catch {
     // ignore
@@ -103,7 +148,7 @@ export async function hydrateLyricsCache(): Promise<void> {
         let migrated = false
         for (const [key, entry] of Object.entries(legacy as Record<string, PersistedLyricEntry>)) {
           if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
-            persistedLyrics[key] = entry
+            persistedLyrics[key] = { ...entry, parsed: migratePersistedLyric(entry.parsed) }
             migrated = true
           }
         }

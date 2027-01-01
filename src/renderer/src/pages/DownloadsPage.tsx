@@ -27,6 +27,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { openDownloadTaskMenu } from '@/lib/menus'
+import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import {
   cn,
   formatBytes,
@@ -155,16 +156,27 @@ export function DownloadsPage() {
     if (!ok) return
     try {
       const deletedPaths = new Set<string>()
+      const removedForPlayback: Track[] = []
       for (const task of selectedTasks) {
         const deleteFile = task.status === 'completed' && Boolean(task.filePath)
         await useDownloadsStore.getState().remove(task.id, deleteFile)
-        if (deleteFile && task.filePath) deletedPaths.add(task.filePath)
+        if (deleteFile && task.filePath) {
+          deletedPaths.add(task.filePath)
+          removedForPlayback.push({
+            ...task.track,
+            id: `local:dl:${task.id}`,
+            source: 'local',
+            filePath: task.filePath,
+            fileName: task.fileName
+          } as Track)
+        }
       }
       if (deletedPaths.size) {
         const lib = useLibraryStore.getState()
         for (const t of lib.localTracks) {
           if (t.filePath && deletedPaths.has(t.filePath)) lib.removeLocalTrack(t.id, true)
         }
+        notifyTracksRemoved(removedForPlayback)
       }
       toast.success(`已删除 ${withFiles.length} 个本地文件`, '对应的下载记录已移除')
       exitSelection()
@@ -216,6 +228,13 @@ export function DownloadsPage() {
         for (const t of lib.localTracks) {
           if (t.filePath === task.filePath) lib.removeLocalTrack(t.id, true)
         }
+        notifyTracksRemoved([{
+          ...task.track,
+          id: `local:dl:${task.id}`,
+          source: 'local',
+          filePath: task.filePath,
+          fileName: task.fileName
+        } as Track])
       }
       toast.success(deleteFile ? '已删除下载记录和本地文件' : '已删除下载记录', task.track.name)
     } catch (err) {

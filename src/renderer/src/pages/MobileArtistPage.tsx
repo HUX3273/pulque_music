@@ -18,6 +18,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { SwipePager } from '@/components/SwipePager'
 import { ImageViewerModal, IMAGE_VIEWER_ICONS } from '@/components/ImageViewerModal'
 import { fetchArtistCached, peekArtistMemory, peekArtistMemoryAge, ARTIST_MEMORY_FRESH_MS } from '@/lib/artistCache'
@@ -799,24 +800,7 @@ export function MobileArtistPage({ id, artistName: artistNameProp }: { id: strin
       )}
 
       {loading ? (
-        <div className="qqa-skeleton">
-          <div className="qqa-skel-hero">
-            <div className="qqa-skel-line name" />
-            <div className="qqa-skel-line stat" />
-          </div>
-          <div className="qqa-skel-tools">
-            <div className="qqa-skel-pill" />
-            <div className="qqa-skel-pill short" />
-          </div>
-          <div className="qqa-skel-rows">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="qqa-skel-row" style={{ '--i': i } as CSSProperties}>
-                <div className="qqa-skel-bar title" />
-                <div className="qqa-skel-bar sub" />
-              </div>
-            ))}
-          </div>
-        </div>
+        <QqLoading page label="正在载入…" className="qqa-loading" />
       ) : error || !detail ? (
         <div className="qqa-state">
           <div className="qqa-state-icon">

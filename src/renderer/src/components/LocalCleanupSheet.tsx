@@ -10,7 +10,6 @@ import {
   type LocalCleanupReport
 } from '@shared/localCleanup'
 import { useLibraryStore } from '@/store/library'
-import { usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
@@ -207,12 +206,7 @@ export function LocalCleanupSheet({ open, onClose }: LocalCleanupSheetProps) {
       }
       const failed = new Set(res.failed || [])
       const removed = targets.filter((i) => !i.track.filePath || !failed.has(i.track.filePath))
-      const removedIds = new Set(removed.map((i) => i.track.id))
       removed.forEach((i) => removeLocalTrack(i.track.id, true))
-      const player = usePlayerStore.getState()
-      if (player.currentTrack && player.currentTrack.source === 'local' && removedIds.has(player.currentTrack.id)) {
-        player.stop()
-      }
       const removedPaths = new Set(removed.map((i) => i.track.filePath).filter(Boolean) as string[])
       for (const task of useDownloadsStore.getState().tasks) {
         if (task.filePath && removedPaths.has(task.filePath)) {

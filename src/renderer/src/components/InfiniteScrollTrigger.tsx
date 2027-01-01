@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { QqLoading } from './QqLoading'
 
 interface InfiniteScrollTriggerProps {
   hasMore: boolean
@@ -45,10 +45,7 @@ export function InfiniteScrollTrigger({
   return (
     <div ref={ref} className={cn('infinite-scroll-trigger', loading && 'loading', className)}>
       {loading ? (
-        <>
-          <Loader2 size={15} className="spin" />
-          <span>正在加载更多…</span>
-        </>
+        <QqLoading compact label="正在加载更多…" />
       ) : (
         <span className="infinite-scroll-sentinel" aria-hidden="true" />
       )}

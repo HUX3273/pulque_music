@@ -4,6 +4,7 @@ import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
 import { buildDuplicateCleanupPlan, localCleanupTrackKey } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
+import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
 import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
@@ -813,6 +814,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       Boolean(t.source === 'local' && targetSyncId && localSyncId(t) === targetSyncId)
     const localTracksAfterRemove = state.localTracks.filter((t) => t.id !== trackId)
     const localCleanupWhitelistAfterRemove = pruneLocalCleanupWhitelist(state.localCleanupWhitelist, localTracksAfterRemove)
+    const removedForPlayback: Track = track || {
+      id: trackId,
+      name: '',
+      artist: [],
+      album: '',
+      source: 'local'
+    }
     if (!removeFromCollections) {
       set({
         localTracks: localTracksAfterRemove,
@@ -820,6 +828,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         localCleanupWhitelist: localCleanupWhitelistAfterRemove
       })
       schedulePersist()
+      notifyTracksRemoved([removedForPlayback])
       return
     }
     const now = Date.now()
@@ -856,6 +865,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       syncMeta: removedFavorites.length ? { ...meta, favoriteMeta } : meta
     })
     schedulePersist()
+    notifyTracksRemoved([removedForPlayback])
   },
   replaceAll: (data) => {
     const localTracks = repairSwappedLocalTrackOrientations(

@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { formatCount, safeError, sourceLabel } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { MarqueeText } from '@/components/MarqueeText'
 import { QqClose, QqComment, QqDownload, QqHeadphones, QqHeart, QqLeaf, QqNext, QqPause, QqPlay, QqPlus, QqPrev, QqRefresh } from '@/components/QqIcons'
 import { isFavoriteTrack } from '@/lib/localSync'
@@ -931,7 +932,7 @@ export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
       if (indexRef.current !== 0 || refreshingLocal || refreshingRef.current) return
       const scroll = getScroll()
       if (!scroll || scroll.scrollTop > 0.5) return
-      if (scroll.querySelector('.qq-home-skeleton')) return
+      if (scroll.querySelector('.qq-home-skeleton, .qq-home-loading-wrap .qq-loading')) return
       const t = e.touches[0]
       start = { x: t.clientX, y: t.clientY }
       active = true
@@ -1074,13 +1075,8 @@ export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
             {mountedPages.includes(0) && (
               <div className="qq-home-recommend">
                 {loading && !data ? (
-                  <div className="qq-home-skeleton">
-                    <div className="qq-skel-cards">
-                      <span /><span /><span />
-                    </div>
-                    <div className="qq-skel-row" />
-                    <div className="qq-skel-row" />
-                    <div className="qq-skel-row" />
+                  <div className="qq-home-loading-wrap">
+                    <QqLoading page label="正在载入…" />
                   </div>
                 ) : (
                   <>

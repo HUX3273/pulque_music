@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Heart, Loader2, MapPin, MessageCircle, RefreshCw, X } from 'lucide-react'
+import { Heart, MapPin, MessageCircle, RefreshCw, X } from 'lucide-react'
 import type { CommentItem, Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { formatCount, formatRelativeTime, normalizeText, safeError } from '@/lib/utils'
 import { matchOnlineTrackDetailed } from '@/lib/localSync'
 import { Cover } from './Cover'
+import { QqLoading } from './QqLoading'
 import { InfiniteScrollTrigger } from './InfiniteScrollTrigger'
 
 interface ResolvedCommentTarget {
@@ -327,8 +328,7 @@ export function CommentsDrawer() {
         <div className="comments-body" ref={bodyRef}>
           {resolving && (
             <div className="comments-loading">
-              <Loader2 size={22} className="spin" />
-              <span>正在匹配网易云歌曲评论…</span>
+              <QqLoading compact label="正在匹配网易云歌曲评论…" />
             </div>
           )}
 
@@ -342,8 +342,7 @@ export function CommentsDrawer() {
 
           {showComments && loading && (
             <div className="comments-loading">
-              <Loader2 size={22} className="spin" />
-              <span>正在加载精彩评论…</span>
+              <QqLoading compact label="正在加载精彩评论…" />
             </div>
           )}
 

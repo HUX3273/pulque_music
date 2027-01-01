@@ -28,6 +28,7 @@ import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed,
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
@@ -503,13 +504,8 @@ export function UserPlaylistPage({ id }: { id: string }) {
                   <span>换个关键词试试</span>
                 </div>
               ) : !listReady ? (
-                <div className="qqp-tracks" aria-hidden="true">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <div key={i} className="qqp-skeleton-row">
-                      <i />
-                      <div><i /><i /></div>
-                    </div>
-                  ))}
+                <div className="qqp-list-loading" aria-live="polite">
+                  <QqLoading compact label="正在载入…" />
                 </div>
               ) : (
                 <div className="qqp-tracks">

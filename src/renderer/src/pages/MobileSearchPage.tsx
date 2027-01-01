@@ -7,13 +7,11 @@ import {
   Disc3,
   Film,
   ListMusic,
-  Loader2,
   MoreHorizontal,
   Play,
   Radio,
   Search,
   Shuffle,
-  Sparkles,
   Trash2,
   TrendingUp,
   UserRound,
@@ -37,6 +35,7 @@ import { cn, formatCount, formatDuration, formatTime, safeError, sourceLabel } f
 import { recordSearchResultClick } from '@/lib/searchPersonalization'
 import { openTrackMenu } from '@/lib/menus'
 import { Cover } from '@/components/Cover'
+import { QqLoading } from '@/components/QqLoading'
 import { InfiniteScrollTrigger } from '@/components/InfiniteScrollTrigger'
 import { VirtualList } from '@/components/VirtualList'
 import { SwipePager } from '@/components/SwipePager'
@@ -89,19 +88,9 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 function SkeletonRows({ count = 4 }: { count?: number }) {
-  return (
-    <div className="qq-sr-skeleton">
-      {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="qq-sr-skel-row">
-          <span className="qq-sr-skel-cover" />
-          <div className="qq-sr-skel-lines">
-            <span style={{ width: `${56 + ((i * 13) % 28)}%` }} />
-            <span style={{ width: `${32 + ((i * 17) % 22)}%` }} />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
+  // 统一改用融入背景的律动加载态，不再画深色骨架占位块
+  void count
+  return <QqLoading compact label="正在载入…" className="qq-search-inline-loading" />
 }
 
 export function MobileSearchPage() {
@@ -409,20 +398,16 @@ export function MobileSearchPage() {
   }, [playlists, playlistSort])
 
   const topSong = results[0]
-  const topPlaylist = sortedPlaylists[0]
-  const topAlbum = albums[0]
-  const topArtist = artists[0]
-  const topArtistPic = topArtist?.pic || topAlbum?.cover || topSong?.pic || topPlaylist?.cover || ''
-
-  const aiSummary = useMemo(() => {
-    if (!searchedQuery) return ''
-    const bits: string[] = []
-    if (topSong) bits.push(`《${topSong.name}》- ${topSong.artist.join(' / ') || '未知歌手'}`)
-    if (topPlaylist) bits.push(`歌单「${topPlaylist.name}」`)
-    if (topAlbum) bits.push(`专辑《${topAlbum.name}》`)
-    const lead = `为你挑了几首与「${searchedQuery}」相关的音乐`
-    return bits.length ? `${lead}：${bits.join('、')}，安静耐听，适合现在循环播放。` : `${lead}，涵盖单曲、歌单、专辑与歌手，陪你找到想听的声音。`
-  }, [searchedQuery, topSong, topPlaylist, topAlbum])
+  const topCover = topSong?.pic || artists[0]?.pic || albums[0]?.cover || sortedPlaylists[0]?.cover || ''
+  const playTopSong = () => {
+    if (!topSong) return
+    recordSearchResultClick(topSong)
+    playTrack(topSong, results).catch(() => undefined)
+  }
+  const artistCount = artists.length
+  const albumCount = albums.length
+  const playlistCount = extraTotal.playlists || playlists.length
+  const songCount = total || results.length
 
   const renderSong = (track: Track, index?: number) => {
     const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
@@ -653,37 +638,51 @@ export function MobileSearchPage() {
           {/* 综合 */}
           <div className="qq-sr-pane qq-search-results qq-sr-all">
             {loading && !results.length && extraLoading && !playlists.length ? (
-              <SkeletonRows count={5} />
+              <QqLoading page label={`正在搜索 ${searchedQuery}…`} className="qq-search-loading-page" />
             ) : (
               <>
-                <section className="qq-ai-card">
-                  <div className="qq-ai-card-head">
-                    <div className="qq-ai-card-title">
-                      <span className="qq-ai-hash">#</span>{searchedQuery}
-                    </div>
-                    <div className="qq-ai-disc">
-                      <Cover src={topArtistPic} seed={searchedQuery} />
-                    </div>
-                  </div>
-                  <p className="qq-ai-text">
-                    <Sparkles size={16} />
-                    <span><b>解读：</b>{aiSummary}</span>
-                  </p>
-                  <div className="qq-ai-tiles">
-                    <button type="button" className="qq-ai-tile" onClick={() => setTab('songs')}>
-                      <span className="qq-ai-tile-cover"><Cover src={topSong?.pic || ''} seed={searchedQuery} track={topSong} /></span>
-                      <em>单曲</em>
-                      <strong>{topSong?.name || '歌曲'}</strong>
+                <section className="qq-best-match">
+                  {topSong && (
+                    <>
+                      <div className="qq-best-head">
+                        <h2>最佳匹配</h2>
+                        <span>综合排序</span>
+                      </div>
+                      <div className="qq-best-card">
+                        <button
+                          type="button"
+                          className="qq-best-cover"
+                          onClick={playTopSong}
+                          aria-label={`播放 ${topSong.name}`}
+                        >
+                          <Cover src={topSong.pic || topCover} seed={topSong.name} track={topSong} />
+                          <span className="qq-best-cover-play"><Play size={17} fill="currentColor" /></span>
+                        </button>
+                        <button type="button" className="qq-best-main" onClick={playTopSong}>
+                          <span className="qq-best-kind">单曲{topSong.lossless ? ' · SQ' : ''}</span>
+                          <strong className="qq-best-title"><Highlight text={topSong.name} query={searchedQuery} /></strong>
+                          <span className="qq-best-sub">{(topSong.artist || []).join(' / ') || '未知歌手'}</span>
+                          <span className="qq-best-meta">
+                            {topSong.album ? `专辑《${topSong.album}》 · ` : ''}{sourceLabel(topSong.source)}
+                          </span>
+                        </button>
+                        <button type="button" className="qq-best-go" onClick={playTopSong} aria-label="播放最佳匹配">
+                          <Play size={22} fill="currentColor" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  <div className="qq-best-links">
+                    <button type="button" onClick={() => setTab('songs')}>
+                      <b>单曲</b><span>{songCount} 首</span><ChevronRight size={16} />
                     </button>
-                    <button type="button" className="qq-ai-tile" onClick={() => setTab('playlists')}>
-                      <span className="qq-ai-tile-cover"><Cover src={topPlaylist?.cover || ''} seed={searchedQuery} /></span>
-                      <em>歌单</em>
-                      <strong>{topPlaylist?.name || '精选歌单'}</strong>
+                    <button type="button" onClick={() => setTab('playlists')}>
+                      <b>歌单</b><span>{playlistCount} 个</span><ChevronRight size={16} />
                     </button>
-                    <button type="button" className="qq-ai-tile" onClick={() => setTab(topArtist ? 'artists' : 'albums')}>
-                      <span className="qq-ai-tile-cover"><Cover src={topArtistPic} seed={searchedQuery} /></span>
-                      <em>{topArtist ? '歌手' : '专辑'}</em>
-                      <strong>{topArtist?.name || topAlbum?.name || '更多内容'}</strong>
+                    <button type="button" onClick={() => setTab(artistCount ? 'artists' : 'albums')}>
+                      <b>{artistCount ? '歌手' : '专辑'}</b>
+                      <span>{artistCount || albumCount} {artistCount ? '位' : '张'}</span>
+                      <ChevronRight size={16} />
                     </button>
                   </div>
                 </section>
@@ -779,10 +778,7 @@ export function MobileSearchPage() {
               )}
             </div>
             {loading ? (
-              <div className="qq-search-loading">
-                <Loader2 size={22} className="spin" />
-                <span>正在搜索 {searchedQuery}…</span>
-              </div>
+              <QqLoading page label={`正在搜索 ${searchedQuery}…`} className="qq-search-loading-page" />
             ) : results.length === 0 ? (
               <div className="qq-sr-empty">
                 <Search size={28} />
