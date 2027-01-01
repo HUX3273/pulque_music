@@ -98,6 +98,79 @@ describe('parseLyrics', () => {
       ['Third line', '第三句']
     ])
   })
+
+  it('swaps reversed separate tlyric for English songs (Chinese main / English translation)', () => {
+    const lrc = ['[00:01.00]宝贝告诉我你想要什么', '[00:04.00]我会带你去看整片星光'].join('\n')
+    const trans = ['[00:01.00]Baby tell me what you want', '[00:04.00]I will show you all the starlight'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: 'Starlight', artist: ['Example Singer'], album: 'Night' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['Baby tell me what you want', '宝贝告诉我你想要什么'],
+      ['I will show you all the starlight', '我会带你去看整片星光']
+    ])
+    expect(parsed.hasTranslation).toBe(true)
+  })
+
+  it('keeps Chinese original + English translation for Chinese songs', () => {
+    const lrc = ['[00:01.00]雨下整夜', '[00:04.00]我的爱溢出就像雨水'].join('\n')
+    const trans = ['[00:01.00]Rain falls through the night', '[00:04.00]My love overflows like rain'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: '七里香', artist: ['周杰伦'], album: '七里香' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['雨下整夜', 'Rain falls through the night'],
+      ['我的爱溢出就像雨水', 'My love overflows like rain']
+    ])
+  })
+
+  it('does not swap a Chinese song that only has a Latin title/artist spelling', () => {
+    const lrc = ['[00:01.00]麻烦给我的爱人来一杯Mojito', '[00:04.00]我喜欢阅读她微醺时的眼眸'].join('\n')
+    const trans = ['[00:01.00]Please give my lover a Mojito', '[00:04.00]I love reading her tipsy eyes'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: 'Mojito', artist: ['周杰伦'], album: '最伟大的作品' })
+    expect(parsed.lines[0]).toMatchObject({ text: '麻烦给我的爱人来一杯Mojito', translation: 'Please give my lover a Mojito' })
+  })
+
+  it('swaps inline same-timestamp bilingual lines when Chinese is listed first for an English song', () => {
+    const lrc = [
+      '[00:01.00]你好世界',
+      '[00:01.00]Hello world',
+      '[00:03.50]再见',
+      '[00:03.50]Goodbye'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Hello World', artist: ['English Singer'] })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['Hello world', '你好世界'],
+      ['Goodbye', '再见']
+    ])
+  })
+
+  it('keeps inline English-first bilingual lines unchanged for an English song', () => {
+    const lrc = ['[00:01.00]Hello world', '[00:01.00]你好世界'].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Hello World', artist: ['English Singer'] })
+    expect(parsed.lines[0]).toMatchObject({ text: 'Hello world', translation: '你好世界' })
+  })
+
+  it('swaps shifted inline bilingual lyrics where the Chinese translation is listed first', () => {
+    const lrc = [
+      '[00:10.00]这是第一句',
+      '[00:13.00]This is line one',
+      '[00:13.00]这是第二句',
+      '[00:16.00]This is line two',
+      '[00:16.00]这是第三句',
+      '[00:19.00]This is line three'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Three Lines', artist: ['English Singer'] })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['This is line one', '这是第一句'],
+      ['This is line two', '这是第二句'],
+      ['This is line three', '这是第三句']
+    ])
+  })
+
+  it('does not swap when the track hint is missing', () => {
+    const lrc = ['[00:01.00]中文原文', '[00:03.00]第二句'].join('\n')
+    const trans = ['[00:01.00]English translation', '[00:03.00]Second line'].join('\n')
+    const parsed = parseLyrics(lrc, trans)
+    expect(parsed.lines[0].text).toBe('中文原文')
+    expect(parsed.lines[0].translation).toBe('English translation')
+  })
 })
 
 describe('lyric timeline', () => {

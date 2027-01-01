@@ -13,7 +13,14 @@ export interface ParsedLyrics {
   parserVersion?: number
 }
 
-export const LYRICS_PARSER_VERSION = 2
+export const LYRICS_PARSER_VERSION = 3
+
+/** 仅用于判断双语歌词方向的曲目元信息（Track 可直接传入） */
+export interface LyricDirectionHint {
+  name?: string
+  artist?: string[] | string
+  album?: string
+}
 
 const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
 
@@ -57,7 +64,84 @@ function detectLyricScript(text: string): LyricScript {
   return 'other'
 }
 
-export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
+function countScriptChars(text: string): { zh: number; ja: number; ko: number; latin: number } {
+  let zh = 0
+  let ja = 0
+  let ko = 0
+  let latin = 0
+  for (const ch of text || '') {
+    const code = ch.codePointAt(0) || 0
+    if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x31f0 && code <= 0x31ff)) ja++
+    else if ((code >= 0xac00 && code <= 0xd7af) || (code >= 0x1100 && code <= 0x11ff) || (code >= 0x3130 && code <= 0x318f)) ko++
+    else if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) zh++
+    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 0xc0 && code <= 0x24f) || (code >= 0x400 && code <= 0x4ff)) latin++
+  }
+  return { zh, ja, ko, latin }
+}
+
+function isChineseDominantLine(text: string): boolean {
+  const s = countScriptChars(text)
+  return s.zh > 0 && s.ja === 0 && s.ko === 0 && s.zh >= s.latin * 2
+}
+
+function isLatinDominantLine(text: string): boolean {
+  const s = countScriptChars(text)
+  return s.latin > 0 && s.zh === 0 && s.ja === 0 && s.ko === 0
+}
+
+/**
+ * 判断曲目是否明显是拉丁字母（英文）歌曲。
+ * 必须标题为纯拉丁字母歌名，歌手名不能是中文/日韩文；
+ * 避免把《Mojito》《Super Star》这类英文歌名的华语歌曲误判成英文歌而把中英互换。
+ */
+function isLatinTrackHint(hint?: LyricDirectionHint | null): boolean {
+  if (!hint) return false
+  const title = String(hint.name || '').trim()
+  const album = String(hint.album || '').trim()
+  const artist = (Array.isArray(hint.artist) ? hint.artist.join(' ') : String(hint.artist || '')).trim()
+  const titleStats = countScriptChars(title)
+  const titleEast = titleStats.zh + titleStats.ja + titleStats.ko
+  if (titleStats.latin < 2 || titleEast > 0) return false
+  const artistUnknown = !artist || /^(未知歌手|unknown|<unknown>)$/i.test(artist)
+  if (!artistUnknown) {
+    const artistStats = countScriptChars(artist)
+    const artistEast = artistStats.zh + artistStats.ja + artistStats.ko
+    if (artistEast > 0 || artistStats.latin < 1) return false
+  }
+  const albumStats = countScriptChars(album)
+  const albumEast = albumStats.zh + albumStats.ja + albumStats.ko
+  if (albumEast > 0 && albumEast >= albumStats.latin) return false
+  return true
+}
+
+/** 判断双语歌词是否为「中文在原文位、英文在翻译位」的反向排布（仅用于方向判定/旧缓存失效） */
+export function hasReversedChineseEnglishBilingual(lines: Pick<LyricLine, 'text' | 'translation'>[] | null | undefined): boolean {
+  const translated = (lines || []).filter((line) => line && line.text && line.translation)
+  if (!translated.length) return false
+  let reversed = 0
+  let normal = 0
+  for (const line of translated) {
+    if (isChineseDominantLine(line.text) && isLatinDominantLine(line.translation || '')) reversed++
+    else if (isLatinDominantLine(line.text) && isChineseDominantLine(line.translation || '')) normal++
+  }
+  return reversed > 0 && reversed / translated.length >= 0.6 && reversed > normal
+}
+
+function applyBilingualDirection(parsed: ParsedLyrics, hint?: LyricDirectionHint | null): ParsedLyrics {
+  if (!parsed.hasTranslation || !isLatinTrackHint(hint) || !hasReversedChineseEnglishBilingual(parsed.lines)) return parsed
+  const lines = parsed.lines.map((line) => {
+    if (!line.translation) return line
+    return { ...line, text: line.translation, translation: line.text }
+  })
+  return {
+    ...parsed,
+    lines,
+    hasTranslation: lines.some((line) => Boolean(line.translation)),
+    parserVersion: LYRICS_PARSER_VERSION
+  }
+}
+
+export function parseLyrics(raw: string, translationRaw = '', directionHint?: LyricDirectionHint | null): ParsedLyrics {
   const source = (raw || '').trim()
   if (!source) return { lines: [], synced: false, hasTranslation: false, raw: '', parserVersion: LYRICS_PARSER_VERSION }
   const main = parseTimestampLines(source)
@@ -75,13 +159,14 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
       text,
       translation: staticTrans[index] && staticTrans[index] !== text ? staticTrans[index] : undefined
     }))
-    return {
+    const staticParsed: ParsedLyrics = {
       lines,
       synced: false,
       hasTranslation: lines.some((l) => Boolean(l.translation)),
       raw: source,
       parserVersion: LYRICS_PARSER_VERSION
     }
+    return applyBilingualDirection(staticParsed, directionHint)
   }
 
   // 部分音源（尤其双语 LRC / KRC / 酷我转换后的文本）会把原文和翻译内嵌在同一份歌词里：
@@ -181,13 +266,14 @@ export function parseLyrics(raw: string, translationRaw = ''): ParsedLyrics {
     }
     deduped.push(line)
   }
-  return {
+  const dedupedResult: ParsedLyrics = {
     lines: deduped,
     synced: true,
     hasTranslation: deduped.some((l) => Boolean(l.translation)),
     raw: source,
     parserVersion: LYRICS_PARSER_VERSION
   }
+  return applyBilingualDirection(dedupedResult, directionHint)
 }
 
 export function findActiveLine(lines: LyricLine[], timeMs: number): number {

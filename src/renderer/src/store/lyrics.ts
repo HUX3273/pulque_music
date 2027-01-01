@@ -7,7 +7,7 @@ import {
   isInstrumentalLyricResult,
   isInstrumentalTrack
 } from '@shared/instrumental'
-import { LYRICS_PARSER_VERSION, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
+import { LYRICS_PARSER_VERSION, hasReversedChineseEnglishBilingual, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { readLocalLyricResource } from '@/lib/localResources'
@@ -85,8 +85,12 @@ function detectInlineBilingualRaw(raw: string): boolean {
 }
 
 /** 旧版双语错位解析结果在启动时按新规则重排；独立 tlyric 的缓存保留译文不做破坏性重算。 */
-function migratePersistedLyric(parsed: ParsedLyrics): ParsedLyrics {
-  if (!parsed || parsed.parserVersion === LYRICS_PARSER_VERSION) return parsed
+function migratePersistedLyric(parsed: ParsedLyrics): ParsedLyrics | null {
+  if (!parsed || !Array.isArray(parsed.lines)) return null
+  if (parsed.parserVersion === LYRICS_PARSER_VERSION) return parsed
+  // 旧缓存里可能保存了「英文歌把中文当原词、英文当翻译」的反向结果；
+  // 缓存未保存曲目元信息且独立 tlyric 原文不落盘，无法可靠翻转，直接失效并在播放时按曲目语言重新拉取。
+  if (parsed.hasTranslation && hasReversedChineseEnglishBilingual(parsed.lines)) return null
   if (parsed.hasTranslation && parsed.raw && detectInlineBilingualRaw(parsed.raw)) {
     try {
       const reparsed = parseLyrics(parsed.raw)
@@ -131,6 +135,10 @@ export async function hydrateLyricsCache(): Promise<void> {
       for (const [key, entry] of Object.entries(parsed as Record<string, PersistedLyricEntry>)) {
         if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
           const nextParsed = migratePersistedLyric(entry.parsed)
+          if (!nextParsed) {
+            migrated = true
+            continue
+          }
           if (nextParsed !== entry.parsed) migrated = true
           persistedLyrics[key] = { ...entry, parsed: nextParsed }
         }
@@ -148,8 +156,9 @@ export async function hydrateLyricsCache(): Promise<void> {
         let migrated = false
         for (const [key, entry] of Object.entries(legacy as Record<string, PersistedLyricEntry>)) {
           if (entry && entry.parsed && Array.isArray(entry.parsed.lines) && !persistedLyrics[key]) {
-            persistedLyrics[key] = { ...entry, parsed: migratePersistedLyric(entry.parsed) }
+            const nextParsed = migratePersistedLyric(entry.parsed)
             migrated = true
+            if (nextParsed) persistedLyrics[key] = { ...entry, parsed: nextParsed }
           }
         }
         localStorage.removeItem(LEGACY_LYRIC_KEY)
@@ -312,7 +321,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     const state = get()
     const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
     if (override && override.lyric) {
-      const parsedOverride = parseLyrics(override.lyric, override.tlyric || '')
+      const parsedOverride = parseLyrics(override.lyric, override.tlyric || '', track)
       if (!state.cache[key] || force) {
         set({
           cache: { ...state.cache, [key]: parsedOverride },
@@ -327,7 +336,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     if (track.source === 'local' && track.filePath) {
       const raw = await readLocalLyricResource(track, force)
       if (raw) {
-        const localParsed = isInstrumentalLyric(raw) ? instrumentalParsed() : parseLyrics(raw)
+        const localParsed = isInstrumentalLyric(raw) ? instrumentalParsed() : parseLyrics(raw, '', track)
         if (localParsed.lines.length) {
           savePersistedLyric(pKey, localParsed)
           const current = get()
@@ -419,11 +428,11 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           if (!onlineTrack) return parsed
           const res = await fetchOnlineLyric(onlineTrack)
           if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
-          return parseLyrics(res?.lyric || '', res?.tlyric || '')
+          return parseLyrics(res?.lyric || '', res?.tlyric || '', onlineTrack)
         }
         const res = await fetchOnlineLyric(track)
         if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
-        return parseLyrics(res?.lyric || '', res?.tlyric || '')
+        return parseLyrics(res?.lyric || '', res?.tlyric || '', track)
       })()
       const parsed = await withTimeout(work, force ? 14000 : 10000, null as ParsedLyrics | null)
       if (!parsed) {
@@ -480,7 +489,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   },
   applyOverride: (track, override) => {
     const key = lyricKey(track)
-    const parsed = parseLyrics(override.lyric, override.tlyric || '')
+    const parsed = parseLyrics(override.lyric, override.tlyric || '', track)
     set((s) => ({
       cache: { ...s.cache, [key]: parsed },
       loading: { ...s.loading, [key]: false },

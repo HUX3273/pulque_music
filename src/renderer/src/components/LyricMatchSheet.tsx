@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { LyricCandidate, LyricOverride } from '@shared/types'
+import type { LyricCandidate, LyricOverride, Track } from '@shared/types'
 import { Check, CloudDownload, FileText, MicVocal, RefreshCw, X } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -7,10 +7,21 @@ import { useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { favoriteKey } from '@/lib/localSync'
 import { collectLyricCandidates } from '@/lib/lyricMatch'
+import { parseLyrics } from '@/lib/lrc'
 import { formatDuration } from '@/lib/utils'
 import { QqLoading } from './QqLoading'
 
-function previewLines(lyric: string): string[] {
+function previewLines(lyric: string, tlyric: string, track: Track): string[] {
+  try {
+    const parsed = parseLyrics(lyric || '', tlyric || '', track)
+    const lines = parsed.lines
+      .map((line) => line.text.trim())
+      .filter((line) => line && !/^(作词|作曲|编曲|制作人|混音|母带|词|曲|OP|SP|出品|监制|录音|吉他|贝斯|鼓|和声|统筹|发行|策划|营销|封面|文案)\s*[:：]/.test(line))
+      .slice(0, 3)
+    if (lines.length) return lines
+  } catch {
+    // fall through to raw text preview
+  }
   return (lyric || '')
     .split(/\r?\n/)
     .map((line) => line.replace(/\[[^\]]*\]/g, '').trim())
@@ -149,7 +160,7 @@ export function LyricMatchSheet() {
           {candidates.map((candidate) => {
             const active = candidate.id === selectedId
             const applied = override?.candidateId === candidate.id
-            const lines = previewLines(candidate.lyric)
+            const lines = previewLines(candidate.lyric, candidate.tlyric || '', track)
             return (
               <button
                 key={candidate.id}

@@ -25861,3 +25861,14 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
     row-gap: 4px;
   }
 }
+
+/* ============================================================
+   1.8.4 修复「我的」页最后一行歌单被迷你播放窗遮挡且无法继续下滑：
+   `.mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page` 的
+   `padding: 0` 优先级高于 `.qq-root-library` 的底部安全留白（360u + safe-area），
+   导致滚动容器实际 padding-bottom 为 0，列表底部停在固定迷你播放窗下方。
+   ============================================================ */
+.mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page.qq-root-library {
+  padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
+}
+

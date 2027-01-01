@@ -135,4 +135,19 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - **徽章**：三枚徽章统一 20px 高、9.5px 字号、`padding: 0 6px 0 7px`、`gap: 4px`，默认 412px 视口不裁切；≤380px 窄屏在媒体查询里允许换行并把上区左内边距收到 78px。
 - **整页留白**：`.qq-user-wrap` 顶距 14px；`.qq-stats` 26/12px 内边距；`.qq-recent-section` 顶距 26px，`.qq-mine-head h2` 清零默认 margin 并设 18px；`.qq-playlists-section` 顶距 28px，`.qq-pl-tabs` 底部 13px，`.qq-pl-list` 顶部 3px，歌单行间距 12px；`.qq-mine` 底部留白 24px。不要恢复 h2 的浏览器默认 margin。
 
+## 10. 「我的」页面滚动底部安全留白（1.8.4）
+
+- 根页舞台的 `.mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page { padding: 0; }` 优先级高于 `.qq-root-library` 原定的 `padding-bottom: calc(var(--u) * 360 + env(safe-area-inset-bottom))`，导致「我的」滚动容器实际底部内边距为 0：最后一条歌单只显示半行并被固定迷你播放窗 + 底部导航遮住，且滚动到内容尽头也无法再上滑。
+- 修复选择器必须提高到 `.mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page.qq-root-library`（末尾 1.8.4 段）并保留 `padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom))`；360u 约等于迷你播放窗（56px）+ 底部导航（约 49px）+ 12px 呼吸间隙。改根页栈式布局时不要把这层底部留白覆盖掉。验收时至少注入/创建 5 个歌单使页面可滚动，真实触控滑到底后最后一行底边应高于迷你播放窗顶边。
+
+## 11. 双语歌词方向校正（1.8.4）
+
+部分音源会把英文歌的原文与译文放反：主歌词流是中文译文、翻译流是英文原词（或同时间戳/错位双语 LRC 中中文在前、英文在后），旧解析器一律把第一行当原词，于是英文歌出现「中文大字、英文小字」，关闭翻译后英文消失。
+
+- `parseLyrics(raw, translationRaw, directionHint)` 新增第三个参数 `LyricDirectionHint`（可直接传 `Track`）。`loadLyrics` / 本地 LRC / 在线歌词 / 手动歌词覆盖（`applyOverride`）都必须传入对应曲目。
+- 方向判定：`isLatinTrackHint(hint)` 要求歌名为拉丁字母且不含中日韩文字，歌手名缺失/未知或歌手名不含中日韩文字；歌手为中文/日韩文时保守不交换，避免《Mojito》这类英文歌名的华语歌曲被误伤。`hasReversedChineseEnglishBilingual(lines)` 在 ≥60% 的已翻译行中是「中文原文位 + 英文翻译位」时返回 true。
+- `applyBilingualDirection` 命中后逐行交换 `text` ↔ `translation`；UI 不再需要关心方向，`showTranslation=false` 只隐藏 `translation`，因此英文原词保持大字不变、中文小字隐藏。
+- `LYRICS_PARSER_VERSION` 升到 **3**；旧版持久化缓存若命中 `hasReversedChineseEnglishBilingual` 会直接失效并在播放时按曲目元信息重新拉取，避免升级后继续显示已反的缓存。`LyricMatchSheet` 预览也改用 `parseLyrics(lyric, tlyric, track)` 的前三行，保证列表预览与最终展示方向一致。
+
+
 
