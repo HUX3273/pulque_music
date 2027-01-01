@@ -6,13 +6,13 @@ import { useLibraryStore, flushLibraryPersistence } from '@/store/library'
 import { checkPlaybackHealth, getActualPlaybackPositionSec, getPlaybackSeekRevision, getSmoothPlaybackTimeMs, prepareForAppExit, usePlayerStore, ensureLocalTrackCover, syncNativePlaybackProgress } from '@/store/player'
 import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResources'
 import { useDownloadsStore } from '@/store/downloads'
-import { useSyncStore } from '@/store/sync'
+import { useSyncStore, refreshCloudFromRemote } from '@/store/sync'
 import { lyricKey, flushPersistedLyrics, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
 import { getLyricWindow } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverrideForTrack, lyricOffsetForTrack } from '@shared/songOverrides'
 import { isMobileApp } from '@/lib/platform'
 import { runAutoCleanupIfNeeded } from '@/lib/autoClean'
 import { applyAudioEffect } from '@/lib/audioEffects'
@@ -90,7 +90,7 @@ function pushDesktopLyricState() {
   const smoothTimeMs = getSmoothPlaybackTimeMs()
   const lyricOffsets = useLibraryStore.getState().lyricOffsets
   const lyricOffsetMs = track
-    ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(track)]?.offsetMs) || 0))
+    ? Math.max(-5000, Math.min(5000, Number(lyricOffsetForTrack(track, lyricOffsets, useLibraryStore.getState().sourceOverrides)?.offsetMs) || 0))
     : 0
   const lyricTimeMs = smoothTimeMs + lyricOffsetMs
   const win = getLyricWindow(parsed, lyricTimeMs)
@@ -344,6 +344,7 @@ export default function App() {
   const favorites = useLibraryStore((s) => s.favorites)
   const lyricOverrides = useLibraryStore((s) => s.lyricOverrides)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
+  const sourceOverrides = useLibraryStore((s) => s.sourceOverrides)
   const queueLength = usePlayerStore((s) => s.queue.length)
   const rate = usePlayerStore((s) => s.rate)
   const fullPlayerOpen = usePlayerStore((s) => s.fullPlayerOpen)
@@ -364,9 +365,13 @@ export default function App() {
       } catch {
         setAppBackgrounded(document.visibilityState === 'hidden')
       }
+      if (document.visibilityState === 'visible') refreshCloudFromRemote().catch(() => undefined)
     }
     const onBackground = () => setAppBackgrounded(true)
-    const onForeground = () => setAppBackgrounded(false)
+    const onForeground = () => {
+      setAppBackgrounded(false)
+      refreshCloudFromRemote().catch(() => undefined)
+    }
     window.addEventListener('pulque:native-background', onBackground)
     window.addEventListener('pulque:native-foreground', onForeground)
     document.addEventListener('visibilitychange', sync)
@@ -384,7 +389,7 @@ export default function App() {
   useEffect(() => {
     if (!currentTrack) return
     useLyricsStore.getState().refreshOverride(currentTrack)
-  }, [lyricOverrides, currentTrack?.source, currentTrack?.id])
+  }, [lyricOverrides, sourceOverrides, currentTrack?.source, currentTrack?.id, currentTrack?.overrideKey])
 
   useEffect(() => {
     applyAppearance({ theme, accent, reduceMotion })
@@ -599,6 +604,8 @@ export default function App() {
         state.history !== prev.history ||
         state.searchHistory !== prev.searchHistory ||
         state.syncMeta !== prev.syncMeta ||
+        state.lyricOverrides !== prev.lyricOverrides ||
+        state.lyricOffsets !== prev.lyricOffsets ||
         state.coverOverrides !== prev.coverOverrides ||
         state.sourceOverrides !== prev.sourceOverrides
       ) {
@@ -804,7 +811,7 @@ export default function App() {
     const applyMediaSession = () => {
       if (!('mediaSession' in navigator)) return
       const overrideCover = currentTrack
-        ? effectiveCoverOverride(currentTrack, useLibraryStore.getState().coverOverrides, songIdentityKey(currentTrack))?.url || ''
+        ? effectiveCoverOverrideForTrack(currentTrack, useLibraryStore.getState().coverOverrides, useLibraryStore.getState().sourceOverrides)?.url || ''
         : ''
       const effectiveCover = currentTrack
         ? resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || fallbackCoverUrl(currentTrack)
@@ -844,7 +851,7 @@ export default function App() {
       unsub?.()
       if (raf) window.cancelAnimationFrame(raf)
     }
-  }, [currentTrack, isPlaying, queueLength, coverOverrides])
+  }, [currentTrack, isPlaying, queueLength, coverOverrides, sourceOverrides])
 
   useEffect(() => {
     if (!isMobileApp() || quitInFlightRef.current) return
@@ -860,7 +867,9 @@ export default function App() {
     if (!playbackEngagedRef.current) return
     const isFavorite = isFavoriteTrack(favorites, currentTrack)
     const applyPlaybackState = () => {
-      const overrideCover = currentTrack ? effectiveCoverOverride(currentTrack, useLibraryStore.getState().coverOverrides, songIdentityKey(currentTrack))?.url || '' : ''
+      const overrideCover = currentTrack
+        ? effectiveCoverOverrideForTrack(currentTrack, useLibraryStore.getState().coverOverrides, useLibraryStore.getState().sourceOverrides)?.url || ''
+        : ''
       const effectiveCover =
         resolveCoverPlan(currentTrack, currentTrack.pic || '', overrideCover).items[0]?.url || overrideCover || fallbackCoverUrl(currentTrack)
       const livePos = getActualPlaybackPositionSec() * 1000
@@ -892,7 +901,7 @@ export default function App() {
       unsub?.()
       if (raf) window.cancelAnimationFrame(raf)
     }
-  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides, rate])
+  }, [currentTrack?.id, currentTrack?.source, currentTrack?.name, currentTrack?.pic, currentTrack?.album, isPlaying, duration, favorites, coverOverrides, sourceOverrides, rate])
 
   // 前台：仅用纯 JS 1s 做健康检查；原生通知栏/锁屏进度由 PlaybackService 按 position + speed 自行外推，
   // 不再每秒跨桥 startService。后台/息屏直接停掉此定时器，由原生 10s 心跳统一唤醒。

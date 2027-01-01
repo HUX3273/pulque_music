@@ -1,8 +1,9 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
+import { refreshCloudFromRemote } from '@/store/sync'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
@@ -41,6 +42,11 @@ export function MobileHistoryPage() {
 
   const tracks = useMemo(() => history.map((h) => h.track), [history])
   const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
+
+  useEffect(() => {
+    // 打开最近播放页立即轻量校准云端，保证看到/点击的历史歌曲能拿到另一端的封面、歌词、音源覆盖
+    refreshCloudFromRemote().catch(() => undefined)
+  }, [])
 
   const openMenu = (e: React.MouseEvent, entry: (typeof history)[number]) => {
     e.stopPropagation()

@@ -7,12 +7,18 @@ import {
   isInstrumentalLyricResult,
   isInstrumentalTrack
 } from '@shared/instrumental'
-import { LYRICS_PARSER_VERSION, hasReversedChineseEnglishBilingual, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
+import { LYRICS_PARSER_VERSION, hasReversedBilingual, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
-import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
+import { clearOnlineMatchCache, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { readLocalLyricResourceDetailed } from '@/lib/localResources'
 import { getLyricDebugMode } from '@/lib/lyricDebug'
+import { findLyricOverride } from '@/lib/lyricOverrides'
 import { useLibraryStore } from './library'
+
+function lyricOverrideFor(track: Track): LyricOverride | undefined {
+  const lib = useLibraryStore.getState()
+  return findLyricOverride(track, lib.lyricOverrides, lib.sourceOverrides)
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -111,7 +117,7 @@ function migratePersistedLyric(parsed: ParsedLyrics): ParsedLyrics | null {
   if (parsed.parserVersion === LYRICS_PARSER_VERSION) return parsed
   // 旧缓存里可能保存了「英文歌把中文当原词、英文当翻译」的反向结果；
   // 缓存未保存曲目元信息且独立 tlyric 原文不落盘，无法可靠翻转，直接失效并在播放时按曲目语言重新拉取。
-  if (parsed.hasTranslation && hasReversedChineseEnglishBilingual(parsed.lines)) return null
+  if (parsed.hasTranslation && hasReversedBilingual(parsed.lines)) return null
   if (parsed.hasTranslation && parsed.raw && detectInlineBilingualRaw(parsed.raw)) {
     try {
       const reparsed = parseLyrics(parsed.raw)
@@ -299,7 +305,7 @@ export async function clearLyricsCache(): Promise<void> {
   } catch {
     // ignore
   }
-  useLyricsStore.setState({ cache: {}, loading: {}, errors: {} })
+  useLyricsStore.setState({ cache: {}, loading: {}, errors: {}, overrideApplied: {} })
   try {
     await Preferences.remove({ key: LYRIC_PREF_KEY })
   } catch {
@@ -315,6 +321,8 @@ interface LyricsState {
   cache: Record<string, ParsedLyrics>
   loading: Record<string, boolean>
   errors: Record<string, string>
+  /** 当前缓存是否来自手动歌词覆盖：云端删除/恢复默认覆盖时需要清掉旧覆盖缓存并重新加载原歌词 */
+  overrideApplied: Record<string, boolean>
   fetch: (track: Track, force?: boolean) => Promise<void>
   reload: (track: Track) => Promise<void>
   applyOverride: (track: Track, override: LyricOverride) => void
@@ -328,6 +336,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   cache: {},
   loading: {},
   errors: {},
+  overrideApplied: {},
   fetch: async (track, force = false) => {
     // 冷启动时 fetch 可能早于首帧后的歌词缓存恢复：先等缓存就绪，避免离线/弱网重启后误报歌词加载失败
     if (!lyricsHydrated) {
@@ -382,14 +391,15 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
     }
     const state = get()
-    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
+    const override = lyricOverrideFor(track)
     if (override && override.lyric) {
       const parsedOverride = parseLyrics(override.lyric, override.tlyric || '', track)
       if (!state.cache[key] || force) {
         set({
           cache: { ...state.cache, [key]: parsedOverride },
           loading: { ...state.loading, [key]: false },
-          errors: { ...state.errors, [key]: '' }
+          errors: { ...state.errors, [key]: '' },
+          overrideApplied: { ...state.overrideApplied, [key]: true }
         })
       }
       return
@@ -601,7 +611,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   },
   reload: async (track) => {
     const key = lyricKey(track)
-    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
+    const override = lyricOverrideFor(track)
     if (override && override.lyric) {
       get().applyOverride(track, override)
       return
@@ -610,7 +620,9 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     set((s) => {
       const cache = { ...s.cache }
       delete cache[key]
-      return { cache, loading: { ...s.loading, [key]: false }, errors: { ...s.errors, [key]: '' } }
+      const overrideApplied = { ...s.overrideApplied }
+      delete overrideApplied[key]
+      return { cache, overrideApplied, loading: { ...s.loading, [key]: false }, errors: { ...s.errors, [key]: '' } }
     })
     await get().fetch(track, true)
   },
@@ -620,13 +632,34 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     set((s) => ({
       cache: { ...s.cache, [key]: parsed },
       loading: { ...s.loading, [key]: false },
-      errors: { ...s.errors, [key]: '' }
+      errors: { ...s.errors, [key]: '' },
+      overrideApplied: { ...s.overrideApplied, [key]: true }
     }))
   },
   refreshOverride: (track) => {
     if (!track) return
-    const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
-    if (override && override.lyric) get().applyOverride(track, override)
+    const key = lyricKey(track)
+    const override = lyricOverrideFor(track)
+    if (override && override.lyric) {
+      get().applyOverride(track, override)
+      return
+    }
+    // 云端删掉手动歌词/恢复默认后，必须清掉旧的覆盖缓存并回源加载普通歌词，否则会一直停留在旧覆盖
+    if (get().overrideApplied[key]) {
+      set((s) => {
+        const cache = { ...s.cache }
+        delete cache[key]
+        const overrideApplied = { ...s.overrideApplied }
+        delete overrideApplied[key]
+        return {
+          cache,
+          overrideApplied,
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '' }
+        }
+      })
+      void get().fetch(track, false)
+    }
   },
   get: (track) => {
     if (!track) return null

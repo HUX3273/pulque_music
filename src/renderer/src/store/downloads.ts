@@ -1,17 +1,14 @@
 import { create } from 'zustand'
 import type { DownloadQuality, DownloadTask, Track } from '@shared/types'
-import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverrideForTrack } from '@shared/songOverrides'
 import { useLibraryStore } from './library'
 
 /** 下载时嵌入用户手动为该歌曲选定的封面（未自定义时保持音源自带图片） */
 function withManualCover(track: Track): Track {
   if (!track || track.source === 'local') return track
   try {
-    const override = effectiveCoverOverride(
-      track,
-      useLibraryStore.getState().coverOverrides,
-      songIdentityKey(track)
-    )?.url
+    const lib = useLibraryStore.getState()
+    const override = effectiveCoverOverrideForTrack(track, lib.coverOverrides, lib.sourceOverrides)?.url
     if (!override) return track
     return { ...track, pic: override, manualCoverUrl: override }
   } catch {

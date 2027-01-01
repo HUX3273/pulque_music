@@ -69,3 +69,19 @@
 - UI 端到端：AI 实验室配置页显示内置模型池与「当前：智能多模型自动选择（无需 API Key）」；点击「测试连接」显示「连接成功（Vireonix Qwen）：OK」。
 - 重新搜词 → `Someone Like You` 仅原文候选 → AI 翻译：6s 时 `32 / 51` 行，约 12s 完成 `49 行译文 · 智能多模型`，无 HTTP 402/429；应用后歌词页双语正常（例：「我快要撑不住了」「我说不清自己身在哪个城市」「那些街道和楼宇」「我的往事在眼前浮现」）。
 - 单测：`ai-pool.test.ts` 覆盖 402→429→成功切换与成功通道粘性、全部限额冷却不再请求、译文校验失败切下一路、自定义失败自动降级；`lyric-ai-translate.test.ts` 覆盖旧版 OpenCode 默认配置迁移、402 自动切换、自定义优先/失败降级。
+
+## 10. 跨端云同步覆盖数据对齐与日文歌词方向（1.8.10+）
+
+### 验收环境
+- Android 16 模拟器 `emulator-5554`（AVD `pq_phone`），`com.qiyin.music` 1.8.10 versionCode 60，APK sha256 `d62b1891a5c821bee2449f642e1303cbbff681eb206aa9a66239a46b059782cd`。
+- 本地 QA WebDAV（`D:\AndroidDev\qa-webdav-server.mjs`，端口 18080，存储 `D:\AndroidDev\qa-webdav-data`），模拟器内通过 `http://10.0.2.2:18080/` 配置 custom 同步（remotePath `Qiyin/qa-sync.json`，passphrase `qa-sync-pass`）。
+- 跨端模拟数据（设备 A 加密 payload）：收藏与历史为网易云 `Lemon`（`netease:536622304`，米津玄師）；手动音源覆盖指向无损 `Lemon-《Unnatural》日剧主题曲`（`flac:40602735`，专辑 `レモン`）；手动封面为 `data:image/svg+xml` 的 `QA CLOUD` 蓝绿图；歌词覆盖主槽为中文译文、翻译槽为日文原文（模拟反向双语缓存）；歌词偏移 `+500ms`。
+
+### 实测结果
+- **自定义 WebDAV 状态**：`pulque.sync.saveConfig(...)` 返回 `configured: true`（修复前 custom provider 因 `accountOk` 只看 qiyin 账号恒为 false）。
+- **拉取与合并**：冷启动 + 前台恢复触发 `HEAD → GET → MKCOL → PUT → HEAD`；云端历史 `Lemon` 合并后逻辑身份与 `sourceOverrides` 对齐为 `Lemon-《Unnatural》日剧主题曲`；「我的」页最近播放、收藏、歌单均正确落库；同步后服务器 payload 中收藏与历史均已规范化为目标音源 `flac:40602735`，`lemon|米津玄師` 的歌词/封面/音源覆盖与 `+500` 偏移完整保留。
+- **点击历史歌曲对齐**：在模拟器「我的 → 最近播放」点击该曲后，播放标题/迷你窗/专辑变为 `Lemon-《Unnatural》日剧主题曲 · レモン`（未覆盖时会是 `Lemon`），迷你窗与全屏封面均加载云端 `data:image/svg+xml` 手动封面，歌词为云端歌词覆盖（非在线默认词）。
+- **日文歌词方向（云端覆盖）**：全屏播放器歌词行 DOM 为 `lyric-text=これは夢だった` / `lyric-translation=这是一场梦`，即日文原文大字、中文译文小字。
+- **日文歌词方向（本地 LRC）**：向 `/sdcard/Music/PQTest/` 推送 `Lemon - 米津玄師.wav` + 同目录同名 `.lrc`（中文译文行在前、日文原文行在后，同时间戳成对）；重新扫描后本地页出现 `米津玄師 / Lemon / 0:14`；播放并进入全屏播放器，当前行 DOM 为 `lyric-text=どれほどよかったでしょう` / `lyric-translation=那该有多好`（日文大字、中文小字，方向正确）。
+- **收藏删除跨端防复活**：在模拟器收藏页取消喜欢目标歌曲 → 前台同步后服务器 payload 收藏仅剩 `QA 歌单曲`，并写入 `favoriteMeta["flac:40602735"].removedAt` 墓碑；随后向服务器重新 PUT 设备 A 旧 payload（收藏含 `Lemon`、无墓碑），模拟器前台再次合并后收藏仍保持 1 首 `QA 歌单曲`，旧端未复活已删除收藏。
+- **自动化**：`npm run typecheck` 通过；`npm test` 38 文件 / 232 用例全部通过（含新增 `tests/unit/sync-cross-device.test.ts` 13 例与 `tests/unit/lrc.test.ts` 新增 6 例日文方向用例）。

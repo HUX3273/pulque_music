@@ -15,7 +15,7 @@ import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortS
 import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
 import { FolderOpen, Image as ImageIcon, Loader2, Plus, Sparkles, X } from 'lucide-react'
 import type { CoverCandidate } from '@shared/types'
-import { songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverrideForTrack } from '@shared/songOverrides'
 import {
   QqAddPlaylist,
   QqCheckList,
@@ -431,8 +431,8 @@ export function MobileLocalPage() {
         const track = targets[cursor++]
         try {
           // 已有用户手动指定的封面不覆盖
-          const currentOverrides = useLibraryStore.getState().coverOverrides || {}
-          if (currentOverrides[songIdentityKey(track)]?.url) {
+          const libState = useLibraryStore.getState()
+          if (effectiveCoverOverrideForTrack(track, libState.coverOverrides, libState.sourceOverrides)?.url) {
             skipped += 1
           } else {
             const list: CoverCandidate[] = await api.coverCandidates(track, 1000)

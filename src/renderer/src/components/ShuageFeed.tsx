@@ -28,7 +28,7 @@ import { isFavoriteTrack } from '@/lib/localSync'
 import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { shareText } from '@/lib/share'
 import { useTrackCommentCount } from '@/lib/commentCount'
-import { songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverrideUrl } from '@shared/songOverrides'
 import { resolveCoverPlan, runCoverCacheTask } from '@/lib/coverCache'
 import { Cover } from './Cover'
 import { QqDownload } from './QqIcons'
@@ -673,8 +673,8 @@ export function ShuageFeed({
     }
     useLyricsStore.getState().fetch(nextTrack).catch(() => undefined)
     if (nextTrack.pic) {
-      const overrides = useLibraryStore.getState().coverOverrides || {}
-      const plan = resolveCoverPlan(nextTrack, nextTrack.pic, overrides[songIdentityKey(nextTrack)]?.url)
+      const lib = useLibraryStore.getState()
+      const plan = resolveCoverPlan(nextTrack, nextTrack.pic, effectiveCoverOverrideUrl(nextTrack, lib.coverOverrides, lib.sourceOverrides))
       for (const task of plan.tasks) runCoverCacheTask(task).catch(() => undefined)
       const preloadUrl = plan.items[0]?.url
       if (preloadUrl) {
@@ -689,10 +689,10 @@ export function ShuageFeed({
   useEffect(() => {
     if (!pageActive) return
     const list = [track, nextTrack, prevTrack].filter(Boolean) as Track[]
-    const overrides = useLibraryStore.getState().coverOverrides || {}
+    const lib = useLibraryStore.getState()
     for (const t of list) {
       try {
-        const plan = resolveCoverPlan(t, t.pic, overrides[songIdentityKey(t)]?.url)
+        const plan = resolveCoverPlan(t, t.pic, effectiveCoverOverrideUrl(t, lib.coverOverrides, lib.sourceOverrides))
         for (const task of plan.tasks) runCoverCacheTask(task).catch(() => undefined)
         const u = plan.items[0]?.url
         if (!u) continue

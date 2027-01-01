@@ -1,0 +1,550 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LyricOverride, SourceOverride, SyncPayload, Track } from '@shared/types'
+import { songIdentityKey } from '@shared/cover'
+import { applySourceOverride, effectiveCoverOverrideForTrack, logicalSongKey } from '@shared/songOverrides'
+import { favoriteKey, localSyncId } from '@/lib/localSync'
+import { canonicalizeLyricOverrides, findLyricOverride } from '@/lib/lyricOverrides'
+
+let useLibraryStore: typeof import('@/store/library').useLibraryStore
+let mergePayloads: typeof import('@/store/sync').mergePayloads
+
+beforeAll(async () => {
+  ;(globalThis as any).window = {
+    pulque: {
+      store: { set: vi.fn(async () => true) }
+    },
+    addEventListener: () => undefined
+  }
+  ;(globalThis as any).document = { visibilityState: 'visible', addEventListener: () => undefined }
+  ;({ useLibraryStore } = await import('@/store/library'))
+  ;({ mergePayloads } = await import('@/store/sync'))
+})
+
+const A: Track = {
+  source: 'netease',
+  id: '100',
+  name: '夜に駆ける',
+  artist: ['YOASOBI'],
+  album: '夜に駆ける',
+  duration: 260_000,
+  pic: 'https://img.example/netease.jpg'
+}
+const B: Track = {
+  source: 'flac',
+  id: '200',
+  name: '夜に駆ける (Album Version)',
+  artist: ['YOASOBI'],
+  album: 'THE BOOK',
+  duration: 262_000,
+  pic: 'https://img.example/flac.jpg'
+}
+const C: Track = {
+  source: 'joox',
+  id: '300',
+  name: '夜に駆ける (Album Version)',
+  artist: ['YOASOBI'],
+  album: 'THE BOOK',
+  duration: 262_000,
+  pic: 'https://img.example/joox.jpg'
+}
+const KEY = songIdentityKey(A)
+const cover = { url: 'https://img.example/manual.jpg', sourceLabel: '手动', updatedAt: 5000, manual: true }
+const lyric: LyricOverride = {
+  candidateId: 'l1',
+  channel: 'lrclib',
+  sourceLabel: 'LRCLIB',
+  title: A.name,
+  artist: A.artist.join(' / '),
+  lyric: '[00:01.00]夢ならば\n[00:05.00]どれほどよかったでしょう',
+  tlyric: '[00:01.00]如果只是一场梦\n[00:05.00]那该有多好',
+  updatedAt: 5000
+}
+const overrideB: SourceOverride = { track: { ...B, overrideKey: KEY }, updatedAt: 4000 }
+const sourceOverrides: Record<string, SourceOverride> = { [KEY]: overrideB }
+
+function payload(partial: Partial<SyncPayload> = {}): SyncPayload {
+  const base: SyncPayload = {
+    version: 1,
+    updatedAt: Date.now(),
+    deviceId: 'device-a',
+    settingsUpdatedAt: 0,
+    data: {
+      favorites: [],
+      playlists: [],
+      history: [],
+      searchHistory: [],
+      settings: {},
+      lyricOverrides: {},
+      coverOverrides: {},
+      sourceOverrides: {},
+      lyricOffsets: {}
+    },
+    tombstones: { deletedPlaylists: {}, favoriteMeta: {} }
+  }
+  return {
+    ...base,
+    ...partial,
+    data: { ...base.data, ...(partial.data || {}) },
+    tombstones: { ...base.tombstones, ...(partial.tombstones || {}) }
+  }
+}
+
+beforeEach(() => {
+  useLibraryStore.setState({
+    favorites: [],
+    playlists: [],
+    history: [],
+    searchHistory: [],
+    localTracks: [],
+    localFolders: [],
+    localFiles: [],
+    syncMeta: {},
+    lyricOverrides: {},
+    coverOverrides: {},
+    sourceOverrides: {},
+    lyricOffsets: {},
+    dailyPlays: {},
+    hydrated: true
+  })
+})
+
+describe('跨端歌曲云数据（封面/歌词/音源覆盖）', () => {
+  it('手动换源后目标曲目仍保留原曲逻辑身份，且能找到换源前保存的封面与歌词', () => {
+    const resolved = applySourceOverride(A, sourceOverrides)
+    expect(resolved.source).toBe('flac')
+    expect(resolved.id).toBe('200')
+    expect(resolved.overrideKey).toBe(KEY)
+    expect(logicalSongKey(resolved, sourceOverrides)).toBe(KEY)
+
+    // 换源前按原曲身份保存的封面/歌词，换源后目标曲目（专辑/歌名写法不同）仍能查到
+    const coverOverrides = { [KEY]: cover }
+    expect(effectiveCoverOverrideForTrack(resolved, coverOverrides, sourceOverrides)?.url).toBe(cover.url)
+    const lyricOverrides = { [KEY]: lyric }
+    expect(findLyricOverride(resolved, lyricOverrides, sourceOverrides)?.lyric).toBe(lyric.lyric)
+
+    // 没有 overrideKey 的旧端目标曲目，也能靠 sourceOverrides 反向命中
+    const bareB = { ...B }
+    expect(findLyricOverride(bareB, lyricOverrides, sourceOverrides)?.lyric).toBe(lyric.lyric)
+  })
+
+  it('在换源后的曲目上修改/清空歌词覆盖：写入稳定逻辑键，清空写墓碑并压过旧端旧歌词', () => {
+    const store = useLibraryStore.getState()
+    const resolved = applySourceOverride(A, sourceOverrides)
+    useLibraryStore.setState({ sourceOverrides })
+    store.setLyricOverride(resolved, { ...lyric, updatedAt: 3000 })
+
+    const state1 = useLibraryStore.getState()
+    expect(state1.lyricOverrides?.[KEY]?.lyric).toBe(lyric.lyric)
+    expect(Object.keys(state1.lyricOverrides || {})).toEqual([KEY])
+    expect(findLyricOverride(A, state1.lyricOverrides, state1.sourceOverrides)?.lyric).toBe(lyric.lyric)
+
+    store.setLyricOverride(resolved, null)
+    const state2 = useLibraryStore.getState()
+    expect(state2.lyricOverrides?.[KEY]?.removed).toBe(true)
+    expect(findLyricOverride(resolved, state2.lyricOverrides, state2.sourceOverrides)).toBeUndefined()
+
+    // 旧端仍保留旧歌词（updatedAt 更早），合并后删除墓碑生效
+    const local = payload({
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOverrides: state2.lyricOverrides
+      }
+    })
+    const remote = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        lyricOverrides: { [KEY]: lyric }
+      }
+    })
+    const merged = mergePayloads(local, remote)
+    expect(merged.payload.data.lyricOverrides?.[KEY]?.removed).toBe(true)
+    expect(findLyricOverride(A, merged.payload.data.lyricOverrides, sourceOverrides)).toBeUndefined()
+  })
+
+  it('再次切换音源时继续沿用原逻辑键，不产生嵌套新键', () => {
+    useLibraryStore.setState({ sourceOverrides })
+    const resolvedB = applySourceOverride(A, sourceOverrides)
+    useLibraryStore.getState().setSourceOverride(resolvedB, C)
+    const next = useLibraryStore.getState().sourceOverrides || {}
+    expect(Object.keys(next)).toEqual([KEY])
+    expect(next[KEY].track.source).toBe('joox')
+    expect(next[KEY].track.overrideKey).toBe(KEY)
+    expect(applySourceOverride(A, next).source).toBe('joox')
+  })
+
+  it('合并时把旧版 source:id 键的歌词覆盖迁移到稳定歌曲身份键（换源前后都能迁移）', () => {
+    const legacyKey = favoriteKey(A)
+    expect(legacyKey).toBe('netease:100')
+    const merged = mergePayloads(
+      payload(),
+      payload({
+        deviceId: 'device-b',
+        data: {
+          favorites: [A],
+          playlists: [],
+          history: [],
+          searchHistory: [],
+          settings: {},
+          lyricOverrides: { [legacyKey]: lyric }
+        }
+      })
+    )
+    expect(merged.payload.data.lyricOverrides?.[KEY]?.lyric).toBe(lyric.lyric)
+    expect(merged.payload.data.lyricOverrides?.[legacyKey]).toBeUndefined()
+
+    // 换源后旧端用目标音源 id 保存的歌词键，也映射回原曲逻辑键
+    const targetLegacyKey = favoriteKey(B)
+    const merged2 = mergePayloads(
+      payload({
+        data: {
+          favorites: [],
+          playlists: [],
+          history: [],
+          searchHistory: [],
+          settings: {},
+          sourceOverrides
+        }
+      }),
+      payload({
+        deviceId: 'device-b',
+        data: {
+          favorites: [B],
+          playlists: [],
+          history: [],
+          searchHistory: [],
+          settings: {},
+          sourceOverrides,
+          lyricOverrides: { [targetLegacyKey]: lyric }
+        }
+      })
+    )
+    expect(merged2.payload.data.lyricOverrides?.[KEY]?.lyric).toBe(lyric.lyric)
+    expect(merged2.payload.data.lyricOverrides?.[targetLegacyKey]).toBeUndefined()
+  })
+
+  it('本地歌曲元数据修正后，旧的歌曲身份覆盖键会迁移到新键', () => {
+    const localOld: Track = {
+      source: 'local',
+      id: 'local:1',
+      name: 'Unknown',
+      artist: ['未知歌手'],
+      album: '未知专辑',
+      duration: 200_000,
+      filePath: '/Music/a.mp3'
+    }
+    const localNew: Track = {
+      ...localOld,
+      name: '夜に駆ける',
+      artist: ['YOASOBI'],
+      album: '夜に駆ける'
+    }
+    const kOld = songIdentityKey(localOld)
+    const kNew = songIdentityKey(localNew)
+    useLibraryStore.setState({
+      localTracks: [localOld],
+      favorites: [localOld],
+      coverOverrides: { [kOld]: cover },
+      lyricOverrides: { [kOld]: lyric },
+      lyricOffsets: { [kOld]: { offsetMs: 500, updatedAt: 5000 } }
+    })
+    useLibraryStore.getState().enrichLocalTrack(localOld, {
+      name: localNew.name,
+      artist: localNew.artist,
+      album: localNew.album
+    })
+    const state = useLibraryStore.getState()
+    expect(state.coverOverrides?.[kNew]?.url).toBe(cover.url)
+    expect(state.lyricOverrides?.[kNew]?.lyric).toBe(lyric.lyric)
+    expect(state.lyricOffsets?.[kNew]?.offsetMs).toBe(500)
+    expect(state.coverOverrides?.[kOld]).toBeUndefined()
+  })
+
+  it('canonicalizeLyricOverrides 清理旧键并保留最新墓碑', () => {
+    const legacyKey = favoriteKey(A)
+    const tombstone: LyricOverride = { ...lyric, lyric: '', removed: true, updatedAt: 9000 }
+    const out = canonicalizeLyricOverrides({ [legacyKey]: lyric, [KEY]: tombstone }, [A], sourceOverrides)
+    expect(out[KEY]?.removed).toBe(true)
+    expect(out[legacyKey]).toBeUndefined()
+  })
+})
+
+describe('跨端历史与搜索历史合并', () => {
+  it('不同端用不同音源播同一首歌，历史按逻辑歌曲合并为一条而不是重复', () => {
+    const local = payload({
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [{ id: 'h1', track: A, playedAt: 1000, playCount: 3 }],
+        searchHistory: [],
+        settings: {},
+        sourceOverrides
+      }
+    })
+    const remote = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [{ id: 'h2', track: B, playedAt: 2000, playCount: 2 }],
+        searchHistory: [],
+        settings: {},
+        sourceOverrides
+      }
+    })
+    const merged = mergePayloads(local, remote)
+    expect(merged.payload.data.history).toHaveLength(1)
+    expect(merged.payload.data.history[0].track.source).toBe('flac')
+    expect(merged.payload.data.history[0].track.overrideKey).toBe(KEY)
+    expect(merged.payload.data.history[0].playedAt).toBe(2000)
+    expect(merged.payload.data.history[0].playCount).toBe(3)
+  })
+
+  it('单条删除最近播放的墓碑生效；重新播放时间更晚则合法恢复', () => {
+    const local = payload({
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {},
+        historyRemoved: { [KEY]: 5000 }
+      }
+    })
+    const remoteOld = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [{ id: 'h1', track: A, playedAt: 4000, playCount: 1 }],
+        searchHistory: [],
+        settings: {},
+        sourceOverrides
+      }
+    })
+    const mergedOld = mergePayloads(local, remoteOld)
+    expect(mergedOld.payload.data.history).toHaveLength(0)
+
+    const remoteNew = payload({
+      deviceId: 'device-c',
+      data: {
+        favorites: [],
+        playlists: [],
+        history: [{ id: 'h3', track: B, playedAt: 9000, playCount: 1 }],
+        searchHistory: [],
+        settings: {},
+        sourceOverrides
+      }
+    })
+    const mergedNew = mergePayloads(local, remoteNew)
+    expect(mergedNew.payload.data.history).toHaveLength(1)
+    expect(mergedNew.payload.data.history[0].playedAt).toBe(9000)
+  })
+
+  it('本地 store 播放同一首歌的不同音源时更新同一条历史并记录删除墓碑', () => {
+    useLibraryStore.setState({ sourceOverrides })
+    useLibraryStore.getState().addHistory(A)
+    const first = useLibraryStore.getState().history
+    expect(first).toHaveLength(1)
+    useLibraryStore.getState().addHistory(B)
+    const second = useLibraryStore.getState().history
+    expect(second).toHaveLength(1)
+    expect(second[0].track.overrideKey).toBe(KEY)
+    expect(second[0].playCount).toBe(2)
+
+    useLibraryStore.getState().removeHistory(second[0].id)
+    const third = useLibraryStore.getState()
+    expect(third.history).toHaveLength(0)
+    expect(third.syncMeta?.historyRemoved?.[KEY]).toBeGreaterThan(0)
+  })
+
+  it('搜索历史删除/清空不会从旧端复活，重新搜索后可以恢复', () => {
+    const state = useLibraryStore.getState()
+    state.addSearchHistory('yoasobi')
+    state.addSearchHistory('夜に駆ける')
+    state.removeSearchHistory('yoasobi')
+    const afterRemove = useLibraryStore.getState()
+    expect(afterRemove.searchHistory).toEqual(['夜に駆ける'])
+    expect(afterRemove.syncMeta?.searchHistoryMeta?.yoasobi?.removedAt).toBeGreaterThan(0)
+
+    const mergedRemove = mergePayloads(
+      payload({
+        data: { favorites: [], playlists: [], history: [], searchHistory: afterRemove.searchHistory, settings: {} },
+        tombstones: {
+          deletedPlaylists: {},
+          favoriteMeta: {},
+          searchHistoryMeta: afterRemove.syncMeta?.searchHistoryMeta || {}
+        }
+      }),
+      payload({
+        deviceId: 'device-b',
+        data: { favorites: [], playlists: [], history: [], searchHistory: ['yoasobi', 'jay'], settings: {} }
+      })
+    )
+    expect(mergedRemove.payload.data.searchHistory).toEqual(['夜に駆ける', 'jay'])
+
+    // 重新搜索后被删除关键词恢复（addedAt 晚于 removedAt）
+    useLibraryStore.getState().addSearchHistory('yoasobi')
+    const readded = useLibraryStore.getState()
+    expect(readded.searchHistory[0]).toBe('yoasobi')
+    const mergedReadd = mergePayloads(
+      payload({
+        data: { favorites: [], playlists: [], history: [], searchHistory: readded.searchHistory, settings: {} },
+        tombstones: {
+          deletedPlaylists: {},
+          favoriteMeta: {},
+          searchHistoryMeta: readded.syncMeta?.searchHistoryMeta || {}
+        }
+      }),
+      payload({
+        deviceId: 'device-b',
+        data: { favorites: [], playlists: [], history: [], searchHistory: ['yoasobi'], settings: {} },
+        tombstones: {
+          deletedPlaylists: {},
+          favoriteMeta: {},
+          searchHistoryMeta: { yoasobi: { addedAt: 1000, removedAt: 5000 } }
+        }
+      })
+    )
+    expect(mergedReadd.payload.data.searchHistory[0]).toBe('yoasobi')
+
+    useLibraryStore.getState().clearSearchHistory()
+    const cleared = useLibraryStore.getState()
+    expect(cleared.syncMeta?.searchHistoryClearedAt).toBeGreaterThan(0)
+    const mergedClear = mergePayloads(
+      payload({
+        data: { favorites: [], playlists: [], history: [], searchHistory: [], settings: {} },
+        tombstones: {
+          deletedPlaylists: {},
+          favoriteMeta: {},
+          searchHistoryClearedAt: cleared.syncMeta?.searchHistoryClearedAt,
+          searchHistoryMeta: {}
+        }
+      }),
+      payload({
+        deviceId: 'device-c',
+        data: { favorites: [], playlists: [], history: [], searchHistory: ['旧关键词', 'jay'], settings: {} }
+      })
+    )
+    expect(mergedClear.payload.data.searchHistory).toEqual([])
+  })
+})
+
+describe('跨端歌单并发编辑合并', () => {
+  const plBase = {
+    id: 'pl1',
+    name: '通勤',
+    description: '旧描述',
+    cover: null,
+    tracks: [A],
+    createdAt: 1000,
+    updatedAt: 1000,
+    metaUpdatedAt: 1000,
+    order: 0,
+    orderUpdatedAt: 1000,
+    trackMeta: { [KEY]: { addedAt: 1000 } }
+  }
+
+  it('一个端重命名歌单、另一个端同时加歌：两边修改都保留，不互相覆盖', () => {
+    const local = payload({
+      data: {
+        favorites: [],
+        playlists: [{ ...plBase, name: '夜跑', description: '新描述', updatedAt: 2000, metaUpdatedAt: 2000 }],
+        history: [],
+        searchHistory: [],
+        settings: {}
+      }
+    })
+    const remote = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [
+          {
+            ...plBase,
+            tracks: [A, C],
+            updatedAt: 3000,
+            trackMeta: { [KEY]: { addedAt: 1000 }, [songIdentityKey(C)]: { addedAt: 3000 } }
+          }
+        ],
+        history: [],
+        searchHistory: [],
+        settings: {}
+      }
+    })
+    const merged = mergePayloads(local, remote)
+    const pl = merged.payload.data.playlists[0]
+    expect(pl.name).toBe('夜跑')
+    expect(pl.description).toBe('新描述')
+    expect(pl.tracks.map((t) => t.id)).toEqual(['100', '300'])
+    expect(pl.trackMeta?.[songIdentityKey(C)]?.addedAt).toBe(3000)
+  })
+
+  it('一个端删除歌单内歌曲，不会被另一端旧歌单重新加回来', () => {
+    const local = payload({
+      data: {
+        favorites: [],
+        playlists: [
+          {
+            ...plBase,
+            tracks: [C],
+            updatedAt: 4000,
+            trackMeta: {
+              [KEY]: { addedAt: 1000, removedAt: 4000 },
+              [songIdentityKey(C)]: { addedAt: 3000 }
+            }
+          }
+        ],
+        history: [],
+        searchHistory: [],
+        settings: {}
+      }
+    })
+    const remote = payload({
+      deviceId: 'device-b',
+      data: {
+        favorites: [],
+        playlists: [
+          {
+            ...plBase,
+            tracks: [A, C],
+            updatedAt: 3000,
+            trackMeta: { [KEY]: { addedAt: 1000 }, [songIdentityKey(C)]: { addedAt: 3000 } }
+          }
+        ],
+        history: [],
+        searchHistory: [],
+        settings: {}
+      }
+    })
+    const merged = mergePayloads(local, remote)
+    const pl = merged.payload.data.playlists[0]
+    expect(pl.tracks.map((t) => t.id)).toEqual(['300'])
+  })
+
+  it('store 增删歌单歌曲会记录逐曲事件供跨端合并', () => {
+    const D: Track = {
+      source: 'netease',
+      id: '900',
+      name: '群青',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 244_000
+    }
+    const store = useLibraryStore.getState()
+    const created = store.createPlaylist('测试歌单')
+    useLibraryStore.getState().addToPlaylist(created.id, [A, D])
+    const withTracks = useLibraryStore.getState().playlists.find((p) => p.id === created.id)!
+    expect(withTracks.trackMeta?.[songIdentityKey(A)]?.addedAt).toBeGreaterThan(0)
+    expect(withTracks.trackMeta?.[songIdentityKey(D)]?.addedAt).toBeGreaterThan(0)
+    useLibraryStore.getState().removeFromPlaylist(created.id, A.id)
+    const afterRemove = useLibraryStore.getState().playlists.find((p) => p.id === created.id)!
+    expect(afterRemove.tracks.map((t) => t.id)).toEqual([D.id])
+    expect(afterRemove.trackMeta?.[songIdentityKey(A)]?.removedAt).toBeGreaterThan(0)
+  })
+})

@@ -5,6 +5,7 @@ import type {
   HistoryEntry,
   LyricOffsetOverride,
   LyricOverride,
+  SearchHistoryMetaEntry,
   Settings,
   SourceOverride,
   SyncConfigInput,
@@ -32,6 +33,8 @@ import {
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
+import { collectTracksFromSyncData, logicalSongKey } from '@shared/songOverrides'
+import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
 import { applySourceOverride } from './library'
 
 const SYNC_SETTING_KEYS: (keyof Settings)[] = [
@@ -91,10 +94,175 @@ function canonicalTombstones(t: Partial<SyncTombstones> | undefined): SyncTombst
   const favoriteMeta = Object.fromEntries(
     Object.entries(t?.favoriteMeta || {}).sort(([a], [b]) => a.localeCompare(b))
   )
+  const historyRemoved = Object.fromEntries(
+    Object.entries(t?.historyRemoved || {})
+      .filter(([, ts]) => Number(ts) > 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+  )
+  const searchHistoryMeta: Record<string, SearchHistoryMetaEntry> = Object.fromEntries(
+    Object.entries(t?.searchHistoryMeta || {})
+      .filter(([, meta]) => Boolean(meta && ((meta.addedAt || 0) > 0 || (meta.removedAt || 0) > 0)))
+      .map(([key, meta]): [string, SearchHistoryMetaEntry] => [
+        key,
+        {
+          ...(meta.addedAt ? { addedAt: Number(meta.addedAt) } : {}),
+          ...(meta.removedAt ? { removedAt: Number(meta.removedAt) } : {})
+        }
+      ])
+      .sort((a, b) => a[0].localeCompare(b[0]))
+  )
   return {
     deletedPlaylists: deleted,
     favoriteMeta,
-    historyClearedAt: t?.historyClearedAt || 0
+    historyClearedAt: t?.historyClearedAt || 0,
+    historyRemoved,
+    searchHistoryClearedAt: t?.searchHistoryClearedAt || 0,
+    searchHistoryMeta
+  }
+}
+
+function mergeTimestampMaps(
+  local: Record<string, number> | undefined,
+  remote: Record<string, number> | undefined
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [key, ts] of Object.entries(local || {})) {
+    const value = Number(ts) || 0
+    if (key && value > 0) out[key] = value
+  }
+  for (const [key, ts] of Object.entries(remote || {})) {
+    const value = Number(ts) || 0
+    if (key && value > 0 && value > (out[key] || 0)) out[key] = value
+  }
+  return out
+}
+
+function mergeSearchHistoryMeta(
+  local: Record<string, SearchHistoryMetaEntry> | undefined,
+  remote: Record<string, SearchHistoryMetaEntry> | undefined
+): Record<string, SearchHistoryMetaEntry> {
+  const out: Record<string, SearchHistoryMetaEntry> = {}
+  const put = (key: string, entry: SearchHistoryMetaEntry | undefined) => {
+    if (!key || !entry) return
+    const normalized: SearchHistoryMetaEntry = {
+      ...(entry.addedAt ? { addedAt: Number(entry.addedAt) } : {}),
+      ...(entry.removedAt ? { removedAt: Number(entry.removedAt) } : {})
+    }
+    const prev = out[key]
+    if (!prev) {
+      out[key] = normalized
+      return
+    }
+    const prevAt = Math.max(prev.addedAt || 0, prev.removedAt || 0)
+    const nextAt = Math.max(normalized.addedAt || 0, normalized.removedAt || 0)
+    if (nextAt > prevAt || (nextAt === prevAt && normalized.removedAt && !prev.removedAt)) out[key] = normalized
+  }
+  for (const [key, entry] of Object.entries(local || {})) put(key, entry)
+  for (const [key, entry] of Object.entries(remote || {})) put(key, entry)
+  return out
+}
+
+function historyLogicalKey(track: Track, sourceOverrides?: Record<string, SourceOverride>): string {
+  return logicalSongKey(track, sourceOverrides) || songIdentityKey(track) || trackKey(track)
+}
+
+function mergePlaylistTrackMeta(
+  local: Record<string, { addedAt?: number; removedAt?: number }> | undefined,
+  remote: Record<string, { addedAt?: number; removedAt?: number }> | undefined
+): Record<string, { addedAt?: number; removedAt?: number }> {
+  const out: Record<string, { addedAt?: number; removedAt?: number }> = {}
+  const put = (key: string, entry: { addedAt?: number; removedAt?: number } | undefined) => {
+    if (!key || !entry) return
+    const normalized = {
+      ...(entry.addedAt ? { addedAt: Number(entry.addedAt) } : {}),
+      ...(entry.removedAt ? { removedAt: Number(entry.removedAt) } : {})
+    }
+    const prev = out[key]
+    if (!prev) {
+      out[key] = normalized
+      return
+    }
+    const prevAt = Math.max(prev.addedAt || 0, prev.removedAt || 0)
+    const nextAt = Math.max(normalized.addedAt || 0, normalized.removedAt || 0)
+    // 同一毫秒冲突时删除优先，避免被旧端重新加回
+    if (nextAt > prevAt || (nextAt === prevAt && normalized.removedAt && !prev.removedAt)) out[key] = normalized
+  }
+  for (const [key, entry] of Object.entries(local || {})) put(key, entry)
+  for (const [key, entry] of Object.entries(remote || {})) put(key, entry)
+  return out
+}
+
+function mergePlaylistRecord(
+  localP: UserPlaylist,
+  remoteP: UserPlaylist,
+  sourceOverrides: Record<string, SourceOverride>,
+  canonicalTrack: (track: Track) => Track
+): UserPlaylist {
+  const base = remoteP.updatedAt > localP.updatedAt ? remoteP : localP
+  const orderSource = (remoteP.orderUpdatedAt || 0) > (localP.orderUpdatedAt || 0) ? remoteP : localP
+  const localMetaAt = localP.metaUpdatedAt || 0
+  const remoteMetaAt = remoteP.metaUpdatedAt || 0
+  const metaSource = localMetaAt || remoteMetaAt ? (remoteMetaAt >= localMetaAt ? remoteP : localP) : base
+
+  const hasTrackMeta = Boolean(Object.keys(localP.trackMeta || {}).length || Object.keys(remoteP.trackMeta || {}).length)
+  if (!hasTrackMeta) {
+    // 旧版数据没有逐曲事件：沿用整条歌单最新 updatedAt 覆盖旧顺序的兼容策略
+    return {
+      ...base,
+      order: orderSource.order ?? base.order,
+      orderUpdatedAt: orderSource.orderUpdatedAt ?? base.orderUpdatedAt
+    }
+  }
+
+  const mergedMeta = mergePlaylistTrackMeta(localP.trackMeta, remoteP.trackMeta)
+  const tracksByKey = new Map<string, Track>()
+  const keyOf = (track: Track): string => historyLogicalKey(canonicalTrack(track), sourceOverrides)
+  const addCandidate = (track: Track, prefer = false) => {
+    if (!track) return
+    const key = keyOf(track)
+    if (!key) return
+    if (prefer || !tracksByKey.has(key)) tracksByKey.set(key, canonicalTrack(track))
+  }
+  for (const t of base.tracks || []) addCandidate(t, true)
+  for (const t of orderSource.tracks || []) addCandidate(t)
+  for (const t of [...(localP.tracks || []), ...(remoteP.tracks || [])]) addCandidate(t)
+
+  const isActive = (key: string): boolean => {
+    const meta = mergedMeta[key]
+    if (!meta) return tracksByKey.has(key)
+    const addedAt = meta.addedAt || 0
+    const removedAt = meta.removedAt || 0
+    if (removedAt > addedAt) return false
+    return tracksByKey.has(key)
+  }
+  const included = new Set<string>()
+  const tracks: Track[] = []
+  const pushKey = (key: string) => {
+    if (!key || included.has(key) || !isActive(key)) return
+    const track = tracksByKey.get(key)
+    if (!track) return
+    included.add(key)
+    tracks.push(track)
+  }
+  for (const t of orderSource.tracks || []) pushKey(keyOf(t))
+  for (const t of base.tracks || []) pushKey(keyOf(t))
+  for (const key of [...tracksByKey.keys()].sort((a, b) => (mergedMeta[a]?.addedAt || 0) - (mergedMeta[b]?.addedAt || 0))) {
+    pushKey(key)
+  }
+
+  const minCreated = Math.min(localP.createdAt || Number.MAX_SAFE_INTEGER, remoteP.createdAt || Number.MAX_SAFE_INTEGER)
+  return {
+    ...base,
+    name: metaSource.name ?? base.name,
+    description: metaSource.description,
+    cover: metaSource.cover,
+    tracks,
+    createdAt: Number.isFinite(minCreated) ? minCreated : base.createdAt,
+    updatedAt: Math.max(localP.updatedAt || 0, remoteP.updatedAt || 0),
+    ...(localMetaAt || remoteMetaAt ? { metaUpdatedAt: Math.max(localMetaAt, remoteMetaAt) } : {}),
+    order: orderSource.order ?? base.order,
+    orderUpdatedAt: orderSource.orderUpdatedAt ?? base.orderUpdatedAt,
+    trackMeta: mergedMeta
   }
 }
 
@@ -156,6 +324,15 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       if (!favoriteMeta[key]) favoriteMeta[key] = { addedAt: 0 }
     }
   }
+  const sourceOverrides = lib.sourceOverrides || {}
+  // 旧版歌词覆盖键会随换音源/本地元数据修正而失效；上传前统一迁到稳定逻辑身份键
+  const localTracksForOverrides = [
+    ...(lib.favorites || []),
+    ...(lib.playlists || []).flatMap((p) => p.tracks || []),
+    ...(lib.history || []).map((e) => e.track),
+    ...(lib.localTracks || [])
+  ]
+  const lyricOverrides = canonicalizeLyricOverrides(lib.lyricOverrides, localTracksForOverrides, sourceOverrides)
   return {
     version: 1,
     updatedAt: Date.now(),
@@ -168,15 +345,18 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       history: toSyncHistory(lib.history),
       searchHistory: lib.searchHistory,
       settings: pickSettings(settings),
-      lyricOverrides: lib.lyricOverrides || {},
+      lyricOverrides,
       coverOverrides: lib.coverOverrides || {},
-      sourceOverrides: lib.sourceOverrides || {},
+      sourceOverrides,
       lyricOffsets: lib.lyricOffsets || {}
     },
     tombstones: {
       deletedPlaylists: meta.deletedPlaylists || {},
       favoriteMeta,
-      historyClearedAt: meta.historyClearedAt
+      historyClearedAt: meta.historyClearedAt,
+      historyRemoved: meta.historyRemoved || {},
+      searchHistoryClearedAt: meta.searchHistoryClearedAt,
+      searchHistoryMeta: meta.searchHistoryMeta || {}
     }
   }
 }
@@ -212,33 +392,10 @@ export function mergePayloads(
     remote.tombstones.favoriteMeta || {}
   )
   const historyClearedAt = Math.max(local.tombstones.historyClearedAt || 0, remote.tombstones.historyClearedAt || 0) || undefined
-
-  // Playlists: union by id, newer updatedAt wins, tombstones remove older deletions
-  const playlistMap = new Map<string, UserPlaylist>()
-  for (const p of local.data.playlists || []) playlistMap.set(p.id, p)
-  for (const p of remote.data.playlists || []) {
-    const existing = playlistMap.get(p.id)
-    if (!existing) {
-      playlistMap.set(p.id, p)
-      continue
-    }
-    const base = p.updatedAt > existing.updatedAt ? p : existing
-    const orderSource = (p.orderUpdatedAt || 0) > (existing.orderUpdatedAt || 0) ? p : existing
-    playlistMap.set(p.id, {
-      ...base,
-      order: orderSource.order ?? base.order,
-      orderUpdatedAt: orderSource.orderUpdatedAt ?? base.orderUpdatedAt
-    })
-  }
-  const playlists = [...playlistMap.values()]
-    .filter((p) => !(deletedPlaylists[p.id] && deletedPlaylists[p.id] > p.updatedAt))
-    .sort((a, b) => {
-      const ao = a.order ?? Number.MAX_SAFE_INTEGER
-      const bo = b.order ?? Number.MAX_SAFE_INTEGER
-      if (ao !== bo) return ao - bo
-      return b.updatedAt - a.updatedAt
-    })
-    .map(toSyncPlaylist)
+  const historyRemoved = mergeTimestampMaps(local.tombstones.historyRemoved, remote.tombstones.historyRemoved)
+  const searchHistoryClearedAt =
+    Math.max(local.tombstones.searchHistoryClearedAt || 0, remote.tombstones.searchHistoryClearedAt || 0) || undefined
+  const searchHistoryMeta = mergeSearchHistoryMeta(local.tombstones.searchHistoryMeta, remote.tombstones.searchHistoryMeta)
 
   // Favorites: union by key, then apply add/remove events by time.
   // 规则（收藏一致性，修改前先看 tests/unit/sync-favorites.test.ts）：
@@ -269,6 +426,28 @@ export function mergePayloads(
     if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOffsets[key] = value
   }
   const canonicalTrack = (track: Track): Track => applySourceOverride(track, sourceOverrides)
+
+  // Playlists: merge by id; per-track add/remove events preserve concurrent edits from
+  // different devices (new version), legacy playlists fall back to newest whole-playlist wins.
+  const playlistMap = new Map<string, UserPlaylist>()
+  for (const p of local.data.playlists || []) playlistMap.set(p.id, p)
+  for (const p of remote.data.playlists || []) {
+    const existing = playlistMap.get(p.id)
+    if (!existing) {
+      playlistMap.set(p.id, p)
+      continue
+    }
+    playlistMap.set(p.id, mergePlaylistRecord(existing, p, sourceOverrides, canonicalTrack))
+  }
+  const playlists = [...playlistMap.values()]
+    .filter((p) => !(deletedPlaylists[p.id] && deletedPlaylists[p.id] > p.updatedAt))
+    .sort((a, b) => {
+      const ao = a.order ?? Number.MAX_SAFE_INTEGER
+      const bo = b.order ?? Number.MAX_SAFE_INTEGER
+      if (ao !== bo) return ao - bo
+      return b.updatedAt - a.updatedAt
+    })
+    .map(toSyncPlaylist)
 
   const favMap = new Map<string, Track>()
   for (const t of local.data.favorites || []) {
@@ -399,19 +578,24 @@ export function mergePayloads(
 
   const favorites = [...favMap.values()].map(toSyncLocalTrack)
 
-  // History: union by track, newest playedAt wins, playCount max, respect clear timestamp
+  // History: union by logical song identity (not source:id), so the same song played from a
+  // different source/device doesn't duplicate; newest playedAt wins, playCount max; respect
+  // clear and per-song removal tombstones.
   const histMap = new Map<string, HistoryEntry>()
   const addHistory = (entry: HistoryEntry) => {
+    if (!entry?.track) return
     if (historyClearedAt && entry.playedAt <= historyClearedAt) return
     const mapped: HistoryEntry = { ...entry, track: canonicalTrack(entry.track) }
-    const key = trackKey(mapped.track)
-    const existing = histMap.get(key)
+    const logicalKey = historyLogicalKey(mapped.track, sourceOverrides)
+    const removedAt = historyRemoved[logicalKey] || 0
+    if (removedAt && mapped.playedAt <= removedAt) return
+    const existing = histMap.get(logicalKey)
     if (!existing) {
-      histMap.set(key, mapped)
+      histMap.set(logicalKey, mapped)
       return
     }
     const newer = mapped.playedAt > existing.playedAt ? mapped : existing
-    histMap.set(key, {
+    histMap.set(logicalKey, {
       ...newer,
       id: existing.id,
       playedAt: Math.max(existing.playedAt, mapped.playedAt),
@@ -422,8 +606,28 @@ export function mergePayloads(
   for (const e of remote.data.history || []) addHistory(e)
   const history = toSyncHistory([...histMap.values()].sort((a, b) => b.playedAt - a.playedAt).slice(0, 300))
 
-  // Search history: union, local first, cap 12
-  const searchHistory = [...new Set([...(local.data.searchHistory || []), ...(remote.data.searchHistory || [])])].slice(0, 12)
+  // Search history: merge per-keyword latest add/remove event; legacy entries without meta
+  // keep the old union behavior, while explicit removals/clears never resurrect from old devices.
+  const searchHistoryMetaOut = { ...searchHistoryMeta }
+  const searchKeywordActive = (keyword: string): boolean => {
+    const meta = searchHistoryMetaOut[keyword]
+    if (meta) {
+      const addedAt = meta.addedAt || 0
+      const removedAt = meta.removedAt || 0
+      if (searchHistoryClearedAt && addedAt <= searchHistoryClearedAt) return false
+      return addedAt > 0 && addedAt > removedAt
+    }
+    return !searchHistoryClearedAt
+  }
+  const searchSeen = new Set<string>()
+  const searchHistory: string[] = []
+  for (const keyword of [...(local.data.searchHistory || []), ...(remote.data.searchHistory || [])]) {
+    if (!keyword || searchSeen.has(keyword)) continue
+    searchSeen.add(keyword)
+    if (!searchKeywordActive(keyword)) continue
+    searchHistory.push(keyword)
+    if (searchHistory.length >= 12) break
+  }
 
   // Settings: newer settingsUpdatedAt wins for syncable keys
   const localSettingsAt = local.settingsUpdatedAt || 0
@@ -436,18 +640,6 @@ export function mergePayloads(
     : { ...remoteSettings, ...localSettings }
   const settingsUpdatedAt = Math.max(localSettingsAt, remoteSettingsAt)
 
-  const lyricOverrides: Record<string, LyricOverride> = {}
-  const localOverrides = local.data.lyricOverrides || {}
-  const remoteOverrides = remote.data.lyricOverrides || {}
-  for (const [key, value] of Object.entries(localOverrides)) {
-    if (value && value.lyric) lyricOverrides[key] = value
-  }
-  for (const [key, value] of Object.entries(remoteOverrides)) {
-    if (!value || !value.lyric) continue
-    const existing = lyricOverrides[key]
-    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOverrides[key] = value
-  }
-
   const mergedPlaylists = playlists.map((p) => {
     let changed = false
     const tracks = (p.tracks || []).map((t) => {
@@ -457,6 +649,26 @@ export function mergePayloads(
     })
     return changed ? { ...p, tracks } : p
   })
+
+  // Lyric overrides: merge newest record per key (删除墓碑也参与合并), then migrate legacy
+  // source:id / localSyncId keys to the stable logical song identity key.
+  const rawLyricOverrides: Record<string, LyricOverride> = {}
+  for (const [key, value] of Object.entries(local.data.lyricOverrides || {})) {
+    if (isUsableLyricOverrideRecord(value)) rawLyricOverrides[key] = value
+  }
+  for (const [key, value] of Object.entries(remote.data.lyricOverrides || {})) {
+    if (!isUsableLyricOverrideRecord(value)) continue
+    const existing = rawLyricOverrides[key]
+    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) rawLyricOverrides[key] = value
+  }
+  const lyricTracks: Track[] = [
+    ...favorites,
+    ...mergedPlaylists.flatMap((p) => p.tracks || []),
+    ...history.map((e) => e.track),
+    ...collectTracksFromSyncData(local.data),
+    ...collectTracksFromSyncData(remote.data)
+  ]
+  const lyricOverrides = canonicalizeLyricOverrides(rawLyricOverrides, lyricTracks, sourceOverrides)
 
   return {
     payload: {
@@ -476,7 +688,14 @@ export function mergePayloads(
         sourceOverrides,
         lyricOffsets
       },
-      tombstones: { deletedPlaylists, favoriteMeta: mergedFavoriteMeta, historyClearedAt }
+      tombstones: {
+        deletedPlaylists,
+        favoriteMeta: mergedFavoriteMeta,
+        historyClearedAt,
+        historyRemoved,
+        searchHistoryClearedAt,
+        searchHistoryMeta: searchHistoryMetaOut
+      }
     },
     settingsFromRemote
   }
@@ -492,7 +711,10 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
       settingsUpdatedAt: payload.settingsUpdatedAt || 0,
       deletedPlaylists: payload.tombstones.deletedPlaylists || {},
       favoriteMeta: payload.tombstones.favoriteMeta || {},
-      historyClearedAt: payload.tombstones.historyClearedAt
+      historyClearedAt: payload.tombstones.historyClearedAt,
+      historyRemoved: payload.tombstones.historyRemoved || {},
+      searchHistoryClearedAt: payload.tombstones.searchHistoryClearedAt,
+      searchHistoryMeta: payload.tombstones.searchHistoryMeta || {}
     },
     lyricOverrides: payload.data.lyricOverrides || {},
     coverOverrides: payload.data.coverOverrides || {},
@@ -514,7 +736,10 @@ function clearLocalCloudData(): void {
       settingsUpdatedAt: 0,
       deletedPlaylists: {},
       favoriteMeta: {},
-      historyClearedAt: 0
+      historyClearedAt: 0,
+      historyRemoved: {},
+      searchHistoryClearedAt: 0,
+      searchHistoryMeta: {}
     },
     lyricOverrides: {},
     coverOverrides: {},
@@ -541,8 +766,8 @@ const CHECKPOINT_KEY = 'qiyin_sync_checkpoint_v1'
 // 冷启动后给本地库/设置恢复留出稳定时间：期间不排自动同步，也不做正文拉取
 const AUTO_SYNC_BOOT_DELAY_MS = 45_000
 const SYNC_MODULE_BOOT_AT = Date.now()
-// 其他设备持续改云端时，自动同步最少间隔多久才做一次完整正文拉取
-const AUTO_PULL_COOLDOWN_MS = 5 * 60_000
+// 其他设备改云端时，自动同步最少间隔多久才做一次完整正文拉取（交互/起播刷新可绕过该冷却）
+const AUTO_PULL_COOLDOWN_MS = 30_000
 
 interface SyncCheckpoint {
   scope: string
@@ -625,7 +850,7 @@ interface SyncState {
   test: (input?: Partial<SyncConfigInput>) => Promise<SyncTestResult>
   syncNow: (
     mode: 'merge' | 'push' | 'pull',
-    options?: { auto?: boolean; startup?: boolean }
+    options?: { auto?: boolean; startup?: boolean; interactive?: boolean }
   ) => Promise<{ ok: boolean; message: string }>
   logout: () => Promise<SyncStatus>
   scheduleAutoSync: () => void
@@ -732,6 +957,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       // 避免每次轮询/每次冷启动都下载整份 1~2MB 同步文件（手动同步不受限）。
       if (
         options?.auto &&
+        !options?.interactive &&
         !localDirty &&
         remoteMeta &&
         remoteMeta.exists &&
@@ -825,9 +1051,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   },
 
   scheduleAutoSync: () => {
-    // 启动恢复阶段本地库/设置还会经历几次异步落稳，此时指纹变化不代表用户改动，
-    // 直接跳过，交给 startAutoSync 的启动延迟检查处理。
-    if (Date.now() - SYNC_MODULE_BOOT_AT < AUTO_SYNC_BOOT_DELAY_MS) return
+    // 调用方（App 订阅 / 持久化层）已经排除了 hydrate 之前的初始状态；
+    // 用户刚打开软件就修改收藏/歌词/封面/音源时也必须尽快上传，不能因为冷启动保护窗口被跳过。
     if (autoTimer) clearTimeout(autoTimer)
     autoTimer = setTimeout(async () => {
       autoTimer = null
@@ -908,3 +1133,67 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     }
   }
 }))
+
+let lastCloudRefreshAt = 0
+let lastPlaybackCloudRefreshAt = 0
+
+/**
+ * 前台恢复/打开最近播放等交互时立即做一次轻量云端校准（HEAD 不变零正文，交互绕过自动拉取冷却），
+ * 避免另一端的封面/歌词/音源覆盖要等最多数分钟才同步过来。
+ */
+export async function refreshCloudFromRemote(options?: { force?: boolean }): Promise<void> {
+  if (typeof window === 'undefined') return
+  const syncApi = (window as any).pulque?.sync
+  if (!syncApi || typeof syncApi.status !== 'function') return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  const now = Date.now()
+  if (!options?.force && now - lastCloudRefreshAt < 5000) return
+  let store = useSyncStore.getState()
+  if (!store.status) {
+    try {
+      await store.loadStatus()
+    } catch {
+      return
+    }
+    store = useSyncStore.getState()
+  }
+  const status = store.status
+  if (!status?.configured || !status.config.autoSync || store.syncing) return
+  lastCloudRefreshAt = now
+  try {
+    await useSyncStore.getState().syncNow('merge', { auto: true, interactive: true })
+  } catch {
+    // 交互式刷新是 best-effort，不打断当前操作
+  }
+}
+
+/**
+ * 起播前轻量校准云端数据：本地云数据可能落后于另一端的手动封面/歌词/音源调整。
+ * 有节流且最多等待 1.2 秒；网络慢时让同步在后台继续，不阻塞本地歌曲起播。
+ */
+export async function ensureCloudFreshBeforePlayback(): Promise<void> {
+  if (typeof window === 'undefined') return
+  const syncApi = (window as any).pulque?.sync
+  if (!syncApi || typeof syncApi.status !== 'function') return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  const now = Date.now()
+  if (now - lastPlaybackCloudRefreshAt < 8000) return
+  let store = useSyncStore.getState()
+  if (!store.status) {
+    try {
+      await store.loadStatus()
+    } catch {
+      return
+    }
+    store = useSyncStore.getState()
+  }
+  const status = store.status
+  if (!status?.configured || !status.config.autoSync || store.syncing) return
+  lastPlaybackCloudRefreshAt = now
+  const run = useSyncStore
+    .getState()
+    .syncNow('merge', { auto: true, interactive: true })
+    .then(() => undefined)
+    .catch(() => undefined)
+  await Promise.race([run, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))])
+}

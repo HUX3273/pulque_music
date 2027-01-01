@@ -6,7 +6,7 @@ import { useLibraryStore } from '@/store/library'
 import { useSettingsStore } from '@/store/settings'
 import { useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
-import { favoriteKey } from '@/lib/localSync'
+import { findLyricOverride } from '@/lib/lyricOverrides'
 import { collectLyricCandidates } from '@/lib/lyricMatch'
 import { parseLyrics } from '@/lib/lrc'
 import {
@@ -102,6 +102,7 @@ export function LyricMatchSheet() {
   const track = useAppStore((s) => s.lyricMatchTrack)
   const close = useAppStore((s) => s.closeLyricMatch)
   const overrides = useLibraryStore((s) => s.lyricOverrides)
+  const sourceOverrides = useLibraryStore((s) => s.sourceOverrides)
   const [candidates, setCandidates] = useState<LyricCandidate[]>([])
   const [loading, setLoading] = useState(false)
   const [selectedId, setSelectedId] = useState('')
@@ -113,7 +114,7 @@ export function LyricMatchSheet() {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const backdropRef = useRef<HTMLDivElement | null>(null)
   const trackKey = track ? `${track.source}:${track.id}` : ''
-  const override = track ? overrides?.[favoriteKey(track)] : undefined
+  const override = findLyricOverride(track, overrides, sourceOverrides)
 
   const abortAllAi = useCallback(() => {
     aiJobsRef.current.forEach((controller) => controller.abort())

@@ -281,6 +281,74 @@ describe('parseLyrics', () => {
       ['Goodbye', '再见']
     ])
   })
+
+  it('swaps reversed separate Japanese/Chinese lyrics for Japanese songs (Chinese main / Japanese tlyric)', () => {
+    const lrc = ['[00:01.00]如果只是一场梦', '[00:04.00]那该有多好'].join('\n')
+    const trans = ['[00:01.00]夢ならば', '[00:04.00]どれほどよかったでしょう'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: '夜に駆ける', artist: ['YOASOBI'], album: '夜に駆ける' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['夢ならば', '如果只是一场梦'],
+      ['どれほどよかったでしょう', '那该有多好']
+    ])
+  })
+
+  it('swaps reversed inline same-timestamp Japanese/Chinese lines when Chinese is listed first', () => {
+    const lrc = [
+      '[00:01.00]如果只是一场梦',
+      '[00:01.00]夢ならば',
+      '[00:04.00]那该有多好',
+      '[00:04.00]どれほどよかったでしょう'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: '夜に駆ける', artist: ['YOASOBI'], album: '夜に駆ける' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['夢ならば', '如果只是一场梦'],
+      ['どれほどよかったでしょう', '那该有多好']
+    ])
+  })
+
+  it('keeps Japanese original + Chinese translation for Japanese songs', () => {
+    const lrc = ['[00:01.00]夢ならば', '[00:04.00]どれほどよかったでしょう'].join('\n')
+    const trans = ['[00:01.00]如果只是一场梦', '[00:04.00]那该有多好'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: '夜に駆ける', artist: ['YOASOBI'], album: '夜に駆ける' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['夢ならば', '如果只是一场梦'],
+      ['どれほどよかったでしょう', '那该有多好']
+    ])
+  })
+
+  it('keeps Chinese original when an explicitly Chinese song carries a Japanese translation', () => {
+    const lrc = ['[00:01.00]雨下整夜', '[00:04.00]我的爱溢出就像雨水'].join('\n')
+    const trans = ['[00:01.00]雨が一晩中降り注ぐ', '[00:04.00]私の愛は雨水のように溢れる'].join('\n')
+    const parsed = parseLyrics(lrc, trans, { name: '七里香', artist: ['周杰伦'], album: '七里香' })
+    expect(parsed.lines[0]).toMatchObject({ text: '雨下整夜', translation: '雨が一晩中降り注ぐ' })
+  })
+
+  it('swaps reversed Japanese pairs for all-kanji Japanese title with Latin artist when paired translation has kana', () => {
+    const lrc = [
+      '[00:01.00]就像是将灰尘拂去一样',
+      '[00:01.00]まるで埃を払うように',
+      '[00:05.00]你已经不在了',
+      '[00:05.00]君はもういない'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: '群青', artist: ['YOASOBI'], album: '' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['まるで埃を払うように', '就像是将灰尘拂去一样'],
+      ['君はもういない', '你已经不在了']
+    ])
+  })
+
+  it('uses LRC header metadata with kana to recover Japanese direction when track fields are placeholders', () => {
+    const lrc = [
+      '[ti:夜に駆ける]',
+      '[ar:YOASOBI]',
+      '[00:01.00]如果只是一场梦',
+      '[00:01.00]夢ならば',
+      '[00:04.00]那该有多好',
+      '[00:04.00]どれほどよかったでしょう'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: '未知歌曲', artist: ['未知歌手'], album: '未知专辑' })
+    expect(parsed.lines[0]).toMatchObject({ text: '夢ならば', translation: '如果只是一场梦' })
+  })
 })
 
 describe('lyric timeline', () => {

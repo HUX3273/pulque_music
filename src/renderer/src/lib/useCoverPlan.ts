@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { effectiveCoverOverride, songIdentityKey } from '@shared/cover'
+import { effectiveCoverOverrideForTrack } from '@shared/songOverrides'
 import type { Track } from '@shared/types'
 import { useLibraryStore } from '@/store/library'
 import { ensureLocalCoverResource, hasLocalCoverResource, isLocalCoverProbeDone } from './localResources'
@@ -30,7 +30,7 @@ export function useCoverPlan(
 ): CoverPlan {
   const manualUrl = useLibraryStore((s) => {
     if (!track) return ''
-    return effectiveCoverOverride(track as any, s.coverOverrides, songIdentityKey(track as Track))?.url || ''
+    return effectiveCoverOverrideForTrack(track as any, s.coverOverrides, s.sourceOverrides)?.url || ''
   })
   const cacheKey = coverCacheKey(track as any)
   const subscribe = useCallback(

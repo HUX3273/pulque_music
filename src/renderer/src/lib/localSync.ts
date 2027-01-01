@@ -8,7 +8,8 @@ import {
   titlesCompatible
 } from '@shared/localCleanup'
 import { repairMojibakeText } from '@shared/mojibake'
-import { isLocalCoverUrl } from '@shared/cover'
+import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
+import { logicalSongKey } from '@shared/songOverrides'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -189,11 +190,19 @@ function mergeLocalMatch(track: Track, match: Track): Track {
   // 必须优先于收藏/歌单/历史里的旧缓存，只有本地没有封面时才回退到旧缓存与线上封面。
   const localPic = match.pic && isLocalCoverUrl(match.pic) ? match.pic : ''
   const cachedPic = track.pic && isLocalCoverUrl(track.pic) ? track.pic : ''
-  return {
+  const merged: Track = {
     ...match,
     pic: localPic || cachedPic || match.pic || track.pic || track.online?.pic || null,
     online: track.online || match.online
   }
+  // 云端条目与本地文件标签写法不完全一致（例如本地元数据被修正/未补全）时，
+  // 保留云端的逻辑身份 overrideKey，让手动封面/歌词/偏移仍能按原歌找到。
+  const cloudLogical = logicalSongKey(track) || songIdentityKey(track)
+  const localLogical = logicalSongKey(match) || songIdentityKey(match)
+  const inheritedKey = (track as Track & { overrideKey?: string }).overrideKey
+  if (inheritedKey && !merged.overrideKey) merged.overrideKey = inheritedKey
+  else if (cloudLogical && localLogical && cloudLogical !== localLogical && !merged.overrideKey) merged.overrideKey = cloudLogical
+  return merged
 }
 
 export function resolveLocalTracks(tracks: Track[], localTracks: Track[]): Track[] {

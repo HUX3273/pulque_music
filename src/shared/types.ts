@@ -45,6 +45,11 @@ export interface Track {
   mfId?: string;
   mfRaw?: any;
   popularity?: number;
+  /**
+   * 跨端手动音源覆盖后的逻辑歌曲身份键（由 applySourceOverride 自动写入）。
+   * 播放的是目标音源曲目，但封面/歌词/歌词偏移仍应使用原曲身份键查找。
+   */
+  overrideKey?: string;
   online?: {
     source: MusicSource;
     id: string;
@@ -106,6 +111,11 @@ export interface SearchVideo {
   playCount?: number;
 }
 
+export interface PlaylistTrackEvent {
+  addedAt?: number;
+  removedAt?: number;
+}
+
 export interface UserPlaylist {
   id: string;
   name: string;
@@ -114,6 +124,10 @@ export interface UserPlaylist {
   tracks: Track[];
   createdAt: number;
   updatedAt: number;
+  /** 名称/描述/封面的最近修改时间：与增删歌曲的 updatedAt 解耦，避免并发编辑互相覆盖 */
+  metaUpdatedAt?: number;
+  /** 歌单内每首歌最近一次添加/移除事件（键=逻辑歌曲身份），供跨端合并增删 */
+  trackMeta?: Record<string, PlaylistTrackEvent>;
   order?: number;
   orderUpdatedAt?: number;
 }
@@ -151,6 +165,8 @@ export interface LyricOverride {
   aiTranslation?: boolean;
   /** AI 翻译通道：configured=AI 实验室配置的模型；free=自动切换的公共免费模型；fallback=在线翻译备用 */
   aiChannel?: 'configured' | 'free' | 'fallback';
+  /** true=用户清空/恢复默认歌词的删除墓碑；跨端合并时按 updatedAt 最新者生效，避免旧端复活 */
+  removed?: boolean;
   updatedAt: number;
 }
 
@@ -371,11 +387,23 @@ export interface FavoriteMetaEntry {
   track?: Track;
 }
 
+/** 搜索历史跨端事件时间：同一关键词以最近一次添加/删除事件为准 */
+export interface SearchHistoryMetaEntry {
+  addedAt?: number;
+  removedAt?: number;
+}
+
 export interface SyncMeta {
   settingsUpdatedAt?: number;
   deletedPlaylists?: Record<string, number>;
   favoriteMeta?: Record<string, FavoriteMetaEntry>;
   historyClearedAt?: number;
+  /** 单条最近播放删除墓碑：键为逻辑歌曲身份，值为删除时间 */
+  historyRemoved?: Record<string, number>;
+  /** 搜索历史清空时间：早于等于该时间的关键词不再从旧端复活 */
+  searchHistoryClearedAt?: number;
+  /** 搜索历史逐条添加/删除事件 */
+  searchHistoryMeta?: Record<string, SearchHistoryMetaEntry>;
 }
 
 export interface LocalCleanupWhitelistEntry {
@@ -544,6 +572,9 @@ export interface SyncTombstones {
   deletedPlaylists: Record<string, number>;
   favoriteMeta: Record<string, FavoriteMetaEntry>;
   historyClearedAt?: number;
+  historyRemoved?: Record<string, number>;
+  searchHistoryClearedAt?: number;
+  searchHistoryMeta?: Record<string, SearchHistoryMetaEntry>;
 }
 
 export interface SyncData {

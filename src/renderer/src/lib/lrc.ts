@@ -13,7 +13,7 @@ export interface ParsedLyrics {
   parserVersion?: number
 }
 
-export const LYRICS_PARSER_VERSION = 4
+export const LYRICS_PARSER_VERSION = 5
 
 /** 仅用于判断双语歌词方向的曲目元信息（Track 可直接传入） */
 export interface LyricDirectionHint {
@@ -87,6 +87,28 @@ function isChineseDominantLine(text: string): boolean {
 function isLatinDominantLine(text: string): boolean {
   const s = countScriptChars(text)
   return s.latin > 0 && s.zh === 0 && s.ja === 0 && s.ko === 0
+}
+
+/** 日文行：包含假名即认定为日文（纯汉字日文行无法与中文区分，交由曲目元信息/未翻译行证据判断） */
+function isJapaneseDominantLine(text: string): boolean {
+  const s = countScriptChars(text)
+  return s.ja > 0 && s.ko === 0 && s.ja + s.zh >= s.latin * 1.5
+}
+
+function isKoreanDominantLine(text: string): boolean {
+  const s = countScriptChars(text)
+  return s.ko > 0
+}
+
+type ForeignScript = 'latin' | 'ja' | 'ko' | 'foreign'
+
+function foreignScriptOf(text: string): ForeignScript | null {
+  if (isJapaneseDominantLine(text)) return 'ja'
+  if (isKoreanDominantLine(text)) return 'ko'
+  if (isLatinDominantLine(text)) return 'latin'
+  const s = countScriptChars(text)
+  if (s.latin > 0 || s.ja > 0 || s.ko > 0) return 'foreign'
+  return null
 }
 
 /**
@@ -169,51 +191,166 @@ function resolveDirectionHint(hint: LyricDirectionHint | null | undefined, raw: 
   }
 }
 
+/**
+ * 曲目主要语言提示：
+ * - 歌名/歌手/专辑任意一处出现假名 → 日文；
+ * - 出现谚文 → 韩文；
+ * - 歌名是拉丁字母且歌手不是中日韩文字 → 拉丁语系（英文等）；
+ * - 歌名是汉字且歌手/专辑也偏中文 → 中文；
+ * - 歌名是汉字但歌手/专辑是纯拉丁（如日文汉字歌名 + 英文歌手）→ 不强行判定，交给行内证据决定。
+ */
 function primaryScriptOfHint(hint?: LyricDirectionHint | null): LyricScript | null {
   if (!hint) return null
   const title = String(hint.name || '').trim()
+  const artistNames = splitArtistHints(hint.artist).filter((name) => !UNKNOWN_ARTIST_RE.test(name))
+  const artist = artistNames.join(' ')
+  const albumRaw = String(hint.album || '').trim()
+  const album = albumRaw && !UNKNOWN_ALBUM_RE.test(albumRaw) ? albumRaw : ''
+  const titleStats = countScriptChars(title)
+  const artistStats = countScriptChars(artist)
+  const albumStats = countScriptChars(album)
+  if (titleStats.ja > 0 || artistStats.ja > 0 || albumStats.ja > 0) return 'ja'
+  if (titleStats.ko > 0 || artistStats.ko > 0 || albumStats.ko > 0) return 'ko'
   if (!title) return null
-  const stats = countScriptChars(title)
-  if (stats.ja > 0) return 'ja'
-  if (stats.ko > 0) return 'ko'
-  if (stats.zh > 0) return 'zh'
-  if (stats.latin > 0) return 'latin'
+  if (titleStats.zh > 0 && titleStats.latin === 0) {
+    const artistKnown = Boolean(artist)
+    const artistHasEast = artistStats.zh > 0 || artistStats.ja > 0 || artistStats.ko > 0
+    const artistHasLatin = artistStats.latin > 0
+    const albumHasEast = albumStats.zh > 0 || albumStats.ja > 0 || albumStats.ko > 0
+    const albumHasLatin = albumStats.latin > 0
+    if (artistKnown) {
+      if (artistHasEast) return 'zh'
+      // 汉字歌名 + 纯拉丁歌手：可能是华语歌手英文名（会与中文名并列而命中 artistHasEast），
+      // 也可能是日文汉字歌名（如 YOASOBI《群青》），返回 null 由未翻译行/配对行证据裁决。
+      if (artistHasLatin) return album && albumHasEast && !albumHasLatin ? 'zh' : null
+    }
+    if (!artistKnown) {
+      if (!album) return null
+      if (albumHasEast && !albumHasLatin) return 'zh'
+      return null
+    }
+    return null
+  }
+  if (titleStats.latin > 0) {
+    const artistHasEast = artistStats.zh > 0 || artistStats.ja > 0 || artistStats.ko > 0
+    if (artistHasEast) return null
+    if (artist && artistStats.latin === 0) return null
+    return 'latin'
+  }
   return null
 }
 
-function hasLatinUntranslatedEvidence(lines: Pick<LyricLine, 'text' | 'translation'>[]): boolean {
-  let latinOnly = 0
-  let chineseOnly = 0
+function hasUntranslatedForeignEvidence(
+  lines: Pick<LyricLine, 'text' | 'translation'>[],
+  script: 'latin' | 'ja' | 'ko'
+): boolean {
+  let foreign = 0
+  let chinese = 0
   for (const line of lines || []) {
     if (!line?.text || line.translation) continue
-    if (isLatinDominantLine(line.text)) latinOnly += 1
-    else if (isChineseDominantLine(line.text)) chineseOnly += 1
+    const stats = countScriptChars(line.text)
+    if (script === 'ja' && isJapaneseDominantLine(line.text)) foreign += 1
+    else if (script === 'ko' && stats.ko > 0) foreign += 1
+    else if (script === 'latin' && isLatinDominantLine(line.text)) foreign += 1
+    else if (isChineseDominantLine(line.text)) chinese += 1
   }
-  return latinOnly > 0 && latinOnly >= chineseOnly
+  return foreign > 0 && foreign >= chinese
 }
 
-/** 判断双语歌词是否为「中文在原文位、英文在翻译位」的反向排布（仅用于方向判定/旧缓存失效） */
-export function hasReversedChineseEnglishBilingual(lines: Pick<LyricLine, 'text' | 'translation'>[] | null | undefined): boolean {
+function hasLatinUntranslatedEvidence(lines: Pick<LyricLine, 'text' | 'translation'>[]): boolean {
+  return hasUntranslatedForeignEvidence(lines, 'latin')
+}
+
+/**
+ * 双语歌词是否整体呈「中文在原文位、外文在翻译位」的反向排布。
+ * 覆盖英文/拉丁、日文（假名）、韩文等外文译文，避免日文歌本地 LRC 把中文当大字、日文当小字。
+ */
+export function hasReversedBilingual(lines: Pick<LyricLine, 'text' | 'translation'>[] | null | undefined): boolean {
   const translated = (lines || []).filter((line) => line && line.text && line.translation)
   if (!translated.length) return false
   let reversed = 0
   let normal = 0
   for (const line of translated) {
-    if (isChineseDominantLine(line.text) && isLatinDominantLine(line.translation || '')) reversed++
-    else if (isLatinDominantLine(line.text) && isChineseDominantLine(line.translation || '')) normal++
+    const text = line.text || ''
+    const trans = line.translation || ''
+    if (isChineseDominantLine(text) && !isChineseDominantLine(trans) && foreignScriptOf(trans)) reversed++
+    else if (!isChineseDominantLine(text) && isChineseDominantLine(trans)) normal++
   }
   return reversed > 0 && reversed / translated.length >= 0.6 && reversed > normal
 }
 
+/** 兼容旧调用名：实际已支持任意外文译文反向排布检测 */
+export function hasReversedChineseEnglishBilingual(lines: Pick<LyricLine, 'text' | 'translation'>[] | null | undefined): boolean {
+  return hasReversedBilingual(lines)
+}
+
 function applyBilingualDirection(parsed: ParsedLyrics, hint?: LyricDirectionHint | null): ParsedLyrics {
-  if (!parsed.hasTranslation || !hasReversedChineseEnglishBilingual(parsed.lines)) return parsed
-  // 曲目元信息明确是英文歌时只换角色即可；本地 LRC 缺少专辑/歌手信息时，
-  // 若未翻译行绝大多数仍是英文原文，也可判定原词应是英文，避免方向继续颠倒。
-  if (!isLatinTrackHint(hint) && !hasLatinUntranslatedEvidence(parsed.lines)) return parsed
+  if (!parsed.hasTranslation) return parsed
+  const translated = parsed.lines.filter((line) => line && line.text && line.translation)
+  if (!translated.length) return parsed
+  const hintScript = primaryScriptOfHint(hint)
+  let revLatin = 0
+  let revJa = 0
+  let revKo = 0
+  let revOther = 0
+  let normal = 0
+  for (const line of translated) {
+    const text = line.text || ''
+    const trans = line.translation || ''
+    if (isChineseDominantLine(text) && !isChineseDominantLine(trans)) {
+      const script = foreignScriptOf(trans)
+      if (script === 'ja') revJa++
+      else if (script === 'ko') revKo++
+      else if (script === 'latin') revLatin++
+      else if (script) revOther++
+    } else if (!isChineseDominantLine(text) && isChineseDominantLine(trans)) {
+      normal++
+    }
+  }
+  const total = translated.length
+  const foreignTotal = revLatin + revJa + revKo + revOther
+  const foreignHint = hintScript === 'ja' || hintScript === 'ko' || hintScript === 'latin'
+  const swapAllReversed =
+    foreignHint && foreignTotal > 0 && foreignTotal / total >= 0.6 && foreignTotal > normal
+
+  // 中文歌（元信息明确为中文）保持中文原文；只有未翻译行几乎全是外文时才按外文证据翻转。
+  // 元信息不明确（如日文汉字歌名 + 英文歌手）时：日文/韩文配对本身带假名/谚文即可作为强证据。
+  const swapJapanese =
+    revJa > 0 &&
+    revJa / total >= 0.6 &&
+    revJa > normal &&
+    (hintScript !== 'zh' || hasUntranslatedForeignEvidence(parsed.lines, 'ja'))
+  const swapKorean =
+    revKo > 0 &&
+    revKo / total >= 0.6 &&
+    revKo > normal &&
+    (hintScript !== 'zh' || hasUntranslatedForeignEvidence(parsed.lines, 'ko'))
+  const swapLatin =
+    revLatin > 0 &&
+    revLatin / total >= 0.6 &&
+    revLatin > normal &&
+    (hintScript === 'latin' || isLatinTrackHint(hint) || hasLatinUntranslatedEvidence(parsed.lines))
+  if (!swapAllReversed && !swapJapanese && !swapKorean && !swapLatin) return parsed
+
+  let changed = false
   const lines = parsed.lines.map((line) => {
-    if (!line.translation) return line
-    return { ...line, text: line.translation, translation: line.text }
+    if (!line.text || !line.translation) return line
+    const text = line.text
+    const trans = line.translation
+    if (!isChineseDominantLine(text) || isChineseDominantLine(trans)) return line
+    const script = foreignScriptOf(trans)
+    if (!script) return line
+    let shouldSwap = false
+    if (swapAllReversed) {
+      shouldSwap = true
+    } else if (script === 'ja') shouldSwap = swapJapanese
+    else if (script === 'ko') shouldSwap = swapKorean
+    else if (script === 'latin') shouldSwap = swapLatin
+    if (!shouldSwap) return line
+    changed = true
+    return { ...line, text: trans, translation: text }
   })
+  if (!changed) return parsed
   return {
     ...parsed,
     lines,

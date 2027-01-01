@@ -5,9 +5,11 @@ import { clamp, safeError } from '@/lib/utils'
 import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smartShuffle'
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
+import { ensureCloudFreshBeforePlayback } from './sync'
 import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
-import { isLocalCoverUrl } from '@shared/cover'
+import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
+import { applySourceOverride, logicalSongKey } from '@shared/songOverrides'
 import { TRACKS_REMOVED_EVENT } from '@/lib/trackRemoval'
 import { toast } from './toast'
 
@@ -468,8 +470,21 @@ export async function ensureLocalTrackCover(track: Track | null | undefined): Pr
 async function startTrack(index: number, startAt = 0, forceRefresh = false, skipLocal = false): Promise<void> {
   if (appExiting) return
   const s = usePlayerStore.getState()
-  let track = s.queue[index]
-  if (!track) return
+  const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
+  const requestedTrack = s.queue[index]
+  if (!requestedTrack) return
+  // 每次起播都从云同步后的最新音源覆盖解析一次：历史列表/持久化队列/搜索缓存里的曲目快照可能早于云端数据。
+  let track = applySourceOverride(requestedTrack, sourceOverrides)
+  const sourceOverridden = track !== requestedTrack && (track.source !== requestedTrack.source || track.id !== requestedTrack.id)
+  if (!track.overrideKey) {
+    const logical = logicalSongKey(track, sourceOverrides)
+    if (logical && logical !== songIdentityKey(track)) track = { ...track, overrideKey: logical }
+  }
+  if (track !== requestedTrack) {
+    const queue = [...s.queue]
+    queue[index] = track
+    usePlayerStore.setState({ queue })
+  }
   clearAutoNext()
   // 用户切歌视为一次新的播放意图：清除上一次音频焦点/seek 保护状态
   focusInterrupted = false
@@ -497,11 +512,18 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   persistPlayer()
 
   if (track.source === 'local' && !track.filePath) {
-    const matched = await matchOnlineTrack(track)
+    let matched = await matchOnlineTrack(track)
     if (requestId !== playRequestId) return
     if (!matched) {
       failPlayback('该本地歌曲仅原设备可用，未找到匹配的在线音源')
       return
+    }
+    // 云端为这首歌指定过播放音源时，优先采用云端选定音源而不是自动匹配到的默认来源
+    const latestLib = useLibraryStore.getState()
+    const logical = logicalSongKey(track, latestLib.sourceOverrides) || songIdentityKey(track)
+    const cloudTarget = logical ? latestLib.sourceOverrides?.[logical]?.track : undefined
+    if (cloudTarget && cloudTarget.source !== 'local') {
+      matched = { ...cloudTarget, overrideKey: logical }
     }
     useLibraryStore.getState().replaceLocalTrack(track, matched)
     const queue = [...usePlayerStore.getState().queue]
@@ -513,7 +535,8 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
 
   // 播放前先完成本地匹配：在线歌曲若曲库里有同一首歌的本地文件，直接切换到本地曲目播放，
   // 这是后续歌词/封面优先使用本地资源的唯一可靠路径；找不到本地文件才继续走线上资源。
-  if (track.source !== 'local') {
+  // 但用户在其它端手动选定了音源（云端 sourceOverride）时必须以用户选择优先，不能再自动切回本地。
+  if (track.source !== 'local' && !sourceOverridden && !track.overrideKey) {
     const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
     const localMatch =
       preferLocal && !forceRefresh && !skipLocal
@@ -601,7 +624,8 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   }
   if (requestId !== playRequestId) return
   if (res.resolvedTrack && (res.resolvedTrack.source !== track.source || res.resolvedTrack.id !== track.id)) {
-    const resolvedTrack = res.resolvedTrack
+    const logicalKey = logicalSongKey(track, useLibraryStore.getState().sourceOverrides) || songIdentityKey(track)
+    const resolvedTrack: Track = logicalKey ? { ...res.resolvedTrack, overrideKey: logicalKey } : res.resolvedTrack
     useLibraryStore.getState().replaceTrack(track, resolvedTrack)
     const prev = usePlayerStore.getState()
     const queue = prev.queue.map((t, i) =>
@@ -766,19 +790,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   playTrack: async (track, list, options) => {
+    try {
+      await ensureCloudFreshBeforePlayback()
+    } catch {
+      // 云端校准失败不阻塞播放
+    }
     const state = get()
+    const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
+    const canonicalTrack = applySourceOverride(track, sourceOverrides)
     if (list && list.length) {
-      let idx = list.findIndex((t) => t.id === track.id && t.source === track.source)
-      let queue = list
+      const canonicalList = list.map((t) => applySourceOverride(t, sourceOverrides))
+      let idx = canonicalList.findIndex((t) => t.id === canonicalTrack.id && t.source === canonicalTrack.source)
+      let queue = canonicalList
       if (idx < 0) {
-        idx = list.findIndex((t) => t.id === track.id)
+        idx = canonicalList.findIndex((t) => t.id === track.id)
       }
       if (idx < 0) {
-        queue = [...list, track]
+        queue = [...canonicalList, canonicalTrack]
         idx = queue.length - 1
+      } else {
+        queue = canonicalList.map((t, i) => (i === idx ? { ...canonicalTrack } : t))
       }
       if (state.mode === 'shuffle' && queue.length > 1) {
-        queue = shuffleQueueKeepingCurrent(track, queue)
+        queue = shuffleQueueKeepingCurrent(canonicalTrack, queue)
         idx = 0
         shuffleHistory = []
       }
@@ -786,12 +820,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       await startTrack(idx, options?.startAt || 0)
       return
     }
-    const existing = state.queue.findIndex((t) => t.id === track.id && t.source === track.source)
+    const canonicalQueue = state.queue.map((t) => applySourceOverride(t, sourceOverrides))
+    const existing = canonicalQueue.findIndex((t) => t.id === canonicalTrack.id && t.source === canonicalTrack.source)
     if (existing >= 0) {
+      canonicalQueue[existing] = { ...canonicalTrack }
+      set({ queue: canonicalQueue })
       await startTrack(existing, options?.startAt || 0)
       return
     }
-    const queue = [...state.queue, track]
+    const queue = [...canonicalQueue, canonicalTrack]
     const idx = queue.length - 1
     set({ queue, currentIndex: idx })
     await startTrack(idx, options?.startAt || 0)
@@ -799,8 +836,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   playAll: async (list, startIndex = 0, mode) => {
     if (!list.length) return
-    const idx = clamp(startIndex, 0, list.length - 1)
-    set({ queue: [...list], currentIndex: idx, ...(mode ? { mode } : {}) })
+    try {
+      await ensureCloudFreshBeforePlayback()
+    } catch {
+      // 云端校准失败不阻塞播放
+    }
+    const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
+    const canonicalList = list.map((t) => applySourceOverride(t, sourceOverrides))
+    const idx = clamp(startIndex, 0, canonicalList.length - 1)
+    set({ queue: canonicalList, currentIndex: idx, ...(mode ? { mode } : {}) })
     await startTrack(idx)
   },
 
@@ -1637,6 +1681,73 @@ export function getSmoothPlaybackTimeMs(): number {
 export function getPlaybackSeekRevision(): number {
   return playbackSeekRevision
 }
+
+/**
+ * 云端同步落库后刷新播放器已有队列/当前曲目的音源覆盖：
+ * - 队列内所有曲目立即对齐到最新 sourceOverrides；
+ * - 未在播放/加载的当前曲目直接切换到云端选定音源；
+ * - 正在播放的曲目不打断当前音频流，只补上逻辑身份 overrideKey 让封面/歌词/偏移立即对齐。
+ */
+export function applyCloudOverridesToPlayer(): void {
+  const lib = useLibraryStore.getState()
+  const overrides = lib.sourceOverrides || {}
+  const s = usePlayerStore.getState()
+  let changed = false
+  const queue = s.queue.map((t) => {
+    const next = applySourceOverride(t, overrides)
+    if (next !== t) changed = true
+    return next
+  })
+  let currentTrack = s.currentTrack
+  let currentIndex = s.currentIndex
+  let clearedPausedSource = false
+  if (currentTrack && currentIndex >= 0 && currentIndex < queue.length) {
+    const resolved = applySourceOverride(currentTrack, overrides)
+    const sameSourceRef = resolved.source === currentTrack.source && resolved.id === currentTrack.id
+    if (sameSourceRef) {
+      if (resolved !== currentTrack) {
+        currentTrack = resolved
+        queue[currentIndex] = resolved
+        changed = true
+      }
+    } else if (!s.isPlaying && !s.isLoading) {
+      // 暂停状态切换到云端新音源：旧音源的 audio 元素已无意义，停止并保留当前进度，恢复播放时按新音源重新装载
+      pendingPosition = Math.max(0, s.currentTime / 1000)
+      audioEngine.stop()
+      currentTrack = resolved
+      queue[currentIndex] = resolved
+      clearedPausedSource = true
+      changed = true
+    } else {
+      const logical = logicalSongKey(currentTrack, overrides)
+      if (logical && currentTrack.overrideKey !== logical) {
+        currentTrack = { ...currentTrack, overrideKey: logical }
+        queue[currentIndex] = currentTrack
+        changed = true
+      }
+    }
+  }
+  if (changed) {
+    usePlayerStore.setState({
+      queue,
+      currentTrack,
+      currentIndex,
+      ...(clearedPausedSource ? { playSource: null, isBuffering: false, buffered: 0 } : {})
+    })
+    persistPlayer()
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pulque:sync-data-applied', () => {
+    try {
+      applyCloudOverridesToPlayer()
+    } catch {
+      // ignore listener errors during early boot
+    }
+  })
+}
+
 audioEngine.onProgress = (buffered, duration) => {
   if (appExiting) return
   usePlayerStore.setState({ buffered: duration > 0 ? clamp(buffered / duration, 0, 1) : 0 })

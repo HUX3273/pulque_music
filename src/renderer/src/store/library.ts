@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
+import { applySourceOverride, effectiveCoverOverrideForTrack, logicalSongKey } from '@shared/songOverrides'
+import { buildRemovedLyricOverride, canonicalizeLyricOverrides, findLyricOverride, withoutLyricOverrideAliases } from '@/lib/lyricOverrides'
 import { buildDuplicateCleanupPlan, localCleanupTrackKey } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
 import { requestCloudAutoSync } from '@/lib/autoSync'
@@ -171,6 +173,64 @@ function mergeIncrementalLocalTrack(old: Track, incoming: Track): Track {
   }
 }
 
+function playlistTrackEventKey(track: Track, sourceOverrides?: Record<string, SourceOverride>): string {
+  try {
+    return logicalSongKey(track, sourceOverrides) || songIdentityKey(track) || favoriteKey(track)
+  } catch {
+    return track?.id || ''
+  }
+}
+
+function pickNewerOverrideEntry<T extends { updatedAt?: number }>(a: T | undefined, b: T | undefined): T | undefined {
+  if (!a) return b
+  if (!b) return a
+  return (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a
+}
+
+function moveKeyInOverrideMap<T extends { updatedAt?: number }>(
+  map: Record<string, T> | undefined,
+  oldKey: string,
+  newKey: string
+): Record<string, T> | undefined {
+  if (!map || !oldKey || !newKey || oldKey === newKey || !map[oldKey]) return undefined
+  const out = { ...map }
+  out[newKey] = pickNewerOverrideEntry(out[newKey], out[oldKey]) as T
+  delete out[oldKey]
+  return out
+}
+
+/**
+ * 本地歌曲元数据被补全/纠正（歌名、歌手、专辑变化）时，songIdentityKey 可能随之改变。
+ * 把以旧身份保存的封面/歌词/歌词偏移/音源覆盖迁移到新身份，避免修好标签后云数据反而“失踪”。
+ */
+function moveIdentityKeyedOverrides(
+  state: Pick<LibraryState, 'coverOverrides' | 'lyricOverrides' | 'sourceOverrides' | 'lyricOffsets'>,
+  oldTrack: Track,
+  newTrack: Track
+): Partial<Pick<LibraryState, 'coverOverrides' | 'lyricOverrides' | 'sourceOverrides' | 'lyricOffsets'>> {
+  const oldKey = songIdentityKey(oldTrack)
+  const newKey = songIdentityKey(newTrack)
+  if (!oldKey || !newKey || oldKey === newKey) return {}
+  const out: Partial<Pick<LibraryState, 'coverOverrides' | 'lyricOverrides' | 'sourceOverrides' | 'lyricOffsets'>> = {}
+  const cover = moveKeyInOverrideMap(state.coverOverrides, oldKey, newKey)
+  if (cover) out.coverOverrides = cover
+  const lyric = moveKeyInOverrideMap(state.lyricOverrides, oldKey, newKey)
+  if (lyric) out.lyricOverrides = lyric
+  const offsets = moveKeyInOverrideMap(state.lyricOffsets, oldKey, newKey)
+  if (offsets) out.lyricOffsets = offsets
+  if (state.sourceOverrides?.[oldKey]) {
+    const moved = moveKeyInOverrideMap(state.sourceOverrides, oldKey, newKey)
+    if (moved) {
+      const entry = moved[newKey]
+      if (entry?.track && (entry.track.overrideKey === oldKey || entry.track.overrideKey === undefined)) {
+        moved[newKey] = { ...entry, track: { ...entry.track, overrideKey: newKey } }
+      }
+      out.sourceOverrides = moved
+    }
+  }
+  return out
+}
+
 function snapshot(state: LibraryState): LibraryData {
   return {
     favorites: state.favorites,
@@ -191,14 +251,7 @@ function snapshot(state: LibraryState): LibraryData {
   }
 }
 
-/** 把跨端同步来的手动音源覆盖应用到曲目上（本地文件不覆盖） */
-export function applySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
-  if (!track || track.source === 'local' || !overrides) return track
-  const ov = overrides[songIdentityKey(track)]
-  if (!ov?.track) return track
-  if (ov.track.source === track.source && ov.track.id === track.id) return track
-  return { ...ov.track }
-}
+export { applySourceOverride }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let persistChain: Promise<unknown> = Promise.resolve()
@@ -250,17 +303,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         localTracks
       )
     )
+    const playlists = resolvePlaylistsLocal(rawPlaylists, localTracks).map((p) => ({
+      ...p,
+      tracks: p.tracks.map((t) => applySourceOverride(t, sourceOverrides))
+    }))
+    const history = resolveHistoryLocal(rawHistory, localTracks).map((e) => ({
+      ...e,
+      track: applySourceOverride(e.track, sourceOverrides)
+    }))
+    const allTracks = [...favorites, ...playlists.flatMap((p) => p.tracks), ...history.map((e) => e.track), ...localTracks]
     const syncMeta = d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {}
     set({
       favorites,
-      playlists: resolvePlaylistsLocal(rawPlaylists, localTracks).map((p) => ({
-        ...p,
-        tracks: p.tracks.map((t) => applySourceOverride(t, sourceOverrides))
-      })),
-      history: resolveHistoryLocal(rawHistory, localTracks).map((e) => ({
-        ...e,
-        track: applySourceOverride(e.track, sourceOverrides)
-      })),
+      playlists,
+      history,
       searchHistory: Array.isArray(d.searchHistory) ? d.searchHistory : [],
       localTracks,
       localFolders: Array.isArray(d.localFolders) ? d.localFolders : [],
@@ -268,7 +324,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       localCleanupWhitelist: pruneLocalCleanupWhitelist(sanitizeLocalCleanupWhitelist(d.localCleanupWhitelist), localTracks),
       lastScanAt: d.lastScanAt,
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
-      lyricOverrides: d.lyricOverrides && typeof d.lyricOverrides === 'object' ? d.lyricOverrides : {},
+      lyricOverrides: canonicalizeLyricOverrides(d.lyricOverrides, allTracks, sourceOverrides),
       coverOverrides,
       sourceOverrides,
       lyricOffsets: d.lyricOffsets && typeof d.lyricOffsets === 'object' ? d.lyricOffsets : {},
@@ -395,15 +451,25 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return targets.size
   },
   setLyricOverride: (track, override) => {
-    const key = favoriteKey(track)
-    const current = { ...(get().lyricOverrides || {}) }
-    if (override) current[key] = override
-    else delete current[key]
+    const state = get()
+    const key = logicalSongKey(track, state.sourceOverrides) || songIdentityKey(track) || favoriteKey(track)
+    if (!key) return
+    const current = withoutLyricOverrideAliases(state.lyricOverrides, track, key, state.sourceOverrides)
+    if (override) {
+      current[key] = {
+        ...override,
+        updatedAt: Date.now(),
+        removed: false
+      }
+    } else {
+      // 清空/恢复默认歌词同样写入删除墓碑，跨端合并时旧设备上的旧歌词不会复活
+      current[key] = buildRemovedLyricOverride(track)
+    }
     set({ lyricOverrides: current })
     persistNow()
   },
   setCoverOverride: (track, override) => {
-    const key = songIdentityKey(track)
+    const key = logicalSongKey(track, get().sourceOverrides) || songIdentityKey(track)
     if (!key) return
     const current = { ...(get().coverOverrides || {}) }
     // 空 url 作为删除墓碑保留，跨端合并时以 updatedAt 新者为准，避免旧设备把封面改回来
@@ -419,15 +485,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     setManualCover(track, override?.url || null).catch(() => undefined)
   },
   setSourceOverride: (oldTrack, newTrack) => {
-    const key = songIdentityKey(oldTrack)
+    const state = get()
+    const key = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
     if (!key || !newTrack) return
-    const current = { ...(get().sourceOverrides || {}) }
-    current[key] = { track: newTrack, updatedAt: Date.now() }
+    const current = { ...(state.sourceOverrides || {}) }
+    current[key] = {
+      track: { ...newTrack, overrideKey: key },
+      updatedAt: Date.now()
+    }
     set({ sourceOverrides: current })
     persistNow()
   },
   setLyricOffset: (track, offsetMs) => {
-    const key = songIdentityKey(track)
+    const key = logicalSongKey(track, get().sourceOverrides) || songIdentityKey(track)
     if (!key) return
     const clamped = Math.max(-5000, Math.min(5000, Math.round(Number(offsetMs) || 0)))
     const current = { ...(get().lyricOffsets || {}) }
@@ -448,6 +518,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       tracks: [],
       createdAt: now,
       updatedAt: now,
+      metaUpdatedAt: now,
+      trackMeta: {},
       order: minOrder - 1,
       orderUpdatedAt: now
     }
@@ -459,6 +531,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const meta = get().syncMeta || {}
     const deletedPlaylists = { ...(meta.deletedPlaylists || {}) }
     delete deletedPlaylists[id]
+    const now = Date.now()
     set({
       playlists: get().playlists.map((p) =>
         p.id === id
@@ -467,7 +540,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
               name: name.trim() || p.name,
               description: description !== undefined ? description : p.description,
               cover: cover !== undefined ? cover : p.cover,
-              updatedAt: Date.now()
+              updatedAt: now,
+              metaUpdatedAt: now
             }
           : p
       ),
@@ -504,6 +578,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   addToPlaylist: (playlistId, tracks) => {
     let added = 0
+    const now = Date.now()
+    const sourceOverrides = get().sourceOverrides
     set({
       playlists: get().playlists.map((p) => {
         if (p.id !== playlistId) return p
@@ -516,11 +592,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         }
         added = fresh.length
         if (!fresh.length) return p
+        const trackMeta = { ...(p.trackMeta || {}) }
+        for (const t of fresh) {
+          const key = playlistTrackEventKey(t, sourceOverrides)
+          if (key) trackMeta[key] = { addedAt: now }
+        }
         return {
           ...p,
           tracks: [...p.tracks, ...fresh],
           cover: p.cover || fresh.find((t) => t.pic)?.pic || null,
-          updatedAt: Date.now()
+          updatedAt: now,
+          trackMeta
         }
       })
     })
@@ -528,24 +610,38 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return added
   },
   removeFromPlaylist: (playlistId, trackId) => {
+    const now = Date.now()
+    const sourceOverrides = get().sourceOverrides
     set({
-      playlists: get().playlists.map((p) =>
-        p.id === playlistId
-          ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId), updatedAt: Date.now() }
-          : p
-      )
+      playlists: get().playlists.map((p) => {
+        if (p.id !== playlistId) return p
+        const removed = p.tracks.filter((t) => t.id === trackId)
+        const trackMeta = { ...(p.trackMeta || {}) }
+        for (const t of removed) {
+          const key = playlistTrackEventKey(t, sourceOverrides)
+          if (key) trackMeta[key] = { ...(trackMeta[key] || {}), removedAt: now }
+        }
+        return { ...p, tracks: p.tracks.filter((t) => t.id !== trackId), updatedAt: now, trackMeta }
+      })
     })
     schedulePersist()
   },
   removeFromPlaylistMany: (playlistId, trackIds) => {
     if (!trackIds.length) return
     const ids = new Set(trackIds)
+    const now = Date.now()
+    const sourceOverrides = get().sourceOverrides
     set({
-      playlists: get().playlists.map((p) =>
-        p.id === playlistId
-          ? { ...p, tracks: p.tracks.filter((t) => !ids.has(t.id)), updatedAt: Date.now() }
-          : p
-      )
+      playlists: get().playlists.map((p) => {
+        if (p.id !== playlistId) return p
+        const removed = p.tracks.filter((t) => ids.has(t.id))
+        const trackMeta = { ...(p.trackMeta || {}) }
+        for (const t of removed) {
+          const key = playlistTrackEventKey(t, sourceOverrides)
+          if (key) trackMeta[key] = { ...(trackMeta[key] || {}), removedAt: now }
+        }
+        return { ...p, tracks: p.tracks.filter((t) => !ids.has(t.id)), updatedAt: now, trackMeta }
+      })
     })
     schedulePersist()
   },
@@ -562,10 +658,18 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       (Array.isArray(indices) ? indices : plan.duplicateIndices).filter((index) => allowed.has(index))
     )
     if (!targets.size) return 0
+    const removed = playlist.tracks.filter((_, index) => targets.has(index))
     const tracks = playlist.tracks.filter((_, index) => !targets.has(index))
+    const now = Date.now()
+    const sourceOverrides = get().sourceOverrides
+    const trackMeta = { ...(playlist.trackMeta || {}) }
+    for (const t of removed) {
+      const key = playlistTrackEventKey(t, sourceOverrides)
+      if (key) trackMeta[key] = { ...(trackMeta[key] || {}), removedAt: now }
+    }
     set({
       playlists: playlists.map((p) =>
-        p.id === playlistId ? { ...p, tracks, updatedAt: Date.now() } : p
+        p.id === playlistId ? { ...p, tracks, updatedAt: now, trackMeta } : p
       )
     })
     schedulePersist()
@@ -574,14 +678,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   importPlaylist: (online) => {
     const now = Date.now()
     const minOrder = Math.min(0, ...get().playlists.map((p) => p.order ?? 0))
+    const sourceOverrides = get().sourceOverrides
+    const importedTracks = [...(online.tracks || [])]
+    const trackMeta = {}
+    for (const t of importedTracks) {
+      const key = playlistTrackEventKey(t, sourceOverrides)
+      if (key) (trackMeta as Record<string, { addedAt: number }>)[key] = { addedAt: now }
+    }
     const playlist: UserPlaylist = {
       id: uid('pl'),
       name: online.name || '导入歌单',
       description: online.description || `导入自网易云歌单 ${online.id}`,
       cover: online.cover || online.tracks?.find((t) => t.pic)?.pic || null,
-      tracks: [...(online.tracks || [])],
+      tracks: importedTracks,
       createdAt: now,
       updatedAt: now,
+      metaUpdatedAt: now,
+      trackMeta,
       order: minOrder - 1,
       orderUpdatedAt: now
     }
@@ -591,19 +704,31 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   addHistory: (track) => {
     const now = Date.now()
-    const list = get().history
-    const existing = list.find((h) => h.track.id === track.id && h.track.source === track.source)
+    const state = get()
+    const list = state.history
+    const sourceOverrides = state.sourceOverrides
+    const canonical = applySourceOverride(track, sourceOverrides)
+    const logical = logicalSongKey(canonical, sourceOverrides) || songIdentityKey(canonical)
+    // 同一首歌换音源后逻辑身份不变：更新原历史条目而不是另起一条，避免跨端合并出现重复历史
+    const existing = list.find(
+      (h) =>
+        (h.track.id === canonical.id && h.track.source === canonical.source) ||
+        Boolean(logical && (logicalSongKey(h.track, sourceOverrides) || songIdentityKey(h.track)) === logical)
+    )
     let next: HistoryEntry[]
     if (existing) {
-      next = [
-        { ...existing, track, playedAt: now, playCount: existing.playCount + 1 },
-        ...list.filter((h) => h !== existing)
-      ]
+      const updated: HistoryEntry = {
+        ...existing,
+        track: canonical,
+        playedAt: now,
+        playCount: Math.max(1, existing.playCount || 1) + 1
+      }
+      next = [updated, ...list.filter((h) => h !== existing)]
     } else {
-      next = [{ id: uid('hist'), track, playedAt: now, playCount: 1 }, ...list]
+      next = [{ id: uid('hist'), track: canonical, playedAt: now, playCount: 1 }, ...list]
     }
     const todayKey = localDateKey(now)
-    const daily = sanitizeDailyPlays(get().dailyPlays)
+    const daily = sanitizeDailyPlays(state.dailyPlays)
     daily[todayKey] = Math.min(100000, (daily[todayKey] || 0) + 1)
     const recentKeys = Object.keys(daily).sort()
     if (recentKeys.length > 31) {
@@ -613,7 +738,18 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     schedulePersist()
   },
   removeHistory: (id) => {
-    set({ history: get().history.filter((h) => h.id !== id) })
+    const state = get()
+    const entry = state.history.find((h) => h.id === id)
+    const meta = state.syncMeta || {}
+    const historyRemoved = { ...(meta.historyRemoved || {}) }
+    if (entry) {
+      const key = logicalSongKey(entry.track, state.sourceOverrides) || songIdentityKey(entry.track)
+      if (key) historyRemoved[key] = Math.max(historyRemoved[key] || 0, Date.now())
+    }
+    set({
+      history: state.history.filter((h) => h.id !== id),
+      syncMeta: { ...meta, historyRemoved }
+    })
     schedulePersist()
   },
   clearHistory: () => {
@@ -624,16 +760,36 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   addSearchHistory: (keyword) => {
     const q = keyword.trim()
     if (!q) return
-    const next = [q, ...get().searchHistory.filter((k) => k !== q)].slice(0, 12)
-    set({ searchHistory: next })
+    const state = get()
+    const meta = state.syncMeta || {}
+    const next = [q, ...state.searchHistory.filter((k) => k !== q)].slice(0, 12)
+    const searchHistoryMeta = { ...(meta.searchHistoryMeta || {}) }
+    searchHistoryMeta[q] = { addedAt: Date.now(), removedAt: 0 }
+    const trimmedMeta = Object.fromEntries(
+      Object.entries(searchHistoryMeta)
+        .sort(([, a], [, b]) => Math.max(b.addedAt || 0, b.removedAt || 0) - Math.max(a.addedAt || 0, a.removedAt || 0))
+        .slice(0, 200)
+    )
+    set({ searchHistory: next, syncMeta: { ...meta, searchHistoryMeta: trimmedMeta } })
     schedulePersist()
   },
   removeSearchHistory: (keyword) => {
-    set({ searchHistory: get().searchHistory.filter((k) => k !== keyword) })
+    const state = get()
+    const meta = state.syncMeta || {}
+    const searchHistoryMeta = { ...(meta.searchHistoryMeta || {}) }
+    searchHistoryMeta[keyword] = { ...(searchHistoryMeta[keyword] || {}), removedAt: Date.now() }
+    set({
+      searchHistory: state.searchHistory.filter((k) => k !== keyword),
+      syncMeta: { ...meta, searchHistoryMeta }
+    })
     schedulePersist()
   },
   clearSearchHistory: () => {
-    set({ searchHistory: [] })
+    const meta = get().syncMeta || {}
+    set({
+      searchHistory: [],
+      syncMeta: { ...meta, searchHistoryClearedAt: Date.now(), searchHistoryMeta: {} }
+    })
     schedulePersist()
   },
   setLocalTracks: (tracks, lastScanAt) => {
@@ -906,8 +1062,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const apply = (t: Track) => (same(t) ? { ...t, ...patch } : t)
     const state = get()
     const now = Date.now()
-    const overrides = { ...(state.lyricOverrides || {}) }
     const updatedTrack = { ...oldTrack, ...patch }
+    const identityMoved = moveIdentityKeyedOverrides(state, oldTrack, updatedTrack)
+    const overrides = { ...(identityMoved.lyricOverrides || state.lyricOverrides || {}) }
     const newKey = favoriteKey(updatedTrack)
     const nextFavorites = state.favorites.map(apply)
     let syncMeta = state.syncMeta
@@ -951,6 +1108,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }),
       history: state.history.map((entry) => ({ ...entry, track: apply(entry.track) })),
       lyricOverrides: overrides,
+      ...(identityMoved.coverOverrides ? { coverOverrides: identityMoved.coverOverrides } : {}),
+      ...(identityMoved.sourceOverrides ? { sourceOverrides: identityMoved.sourceOverrides } : {}),
+      ...(identityMoved.lyricOffsets ? { lyricOffsets: identityMoved.lyricOffsets } : {}),
       ...(syncMeta ? { syncMeta } : {})
     })
     schedulePersist()
@@ -962,11 +1122,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       t.source === 'local' && !t.filePath && localSyncId(t) === oldKey
     const state = get()
     const now = Date.now()
+    // 云端占位曲目可能带逻辑身份 overrideKey（本地标签写法与云端元数据不同），替换成本地文件后继续保留
+    const replacement: Track =
+      oldTrack.overrideKey && !localTrack.overrideKey ? { ...localTrack, overrideKey: oldTrack.overrideKey } : localTrack
     let changed = false
     const favorites = state.favorites.map((t) => {
       if (!same(t)) return t
       changed = true
-      return localTrack
+      return replacement
     })
     const playlists = state.playlists.map((p) => {
       let pChanged = false
@@ -974,20 +1137,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         if (!same(t)) return t
         pChanged = true
         changed = true
-        return localTrack
+        return replacement
       })
       return pChanged ? { ...p, tracks, updatedAt: now } : p
     })
     const history = state.history.map((entry) => {
       if (!same(entry.track)) return entry
       changed = true
-      return { ...entry, track: localTrack }
+      return { ...entry, track: replacement }
     })
     if (!changed) return false
     const meta = state.syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     const oldFavKey = favoriteKey(oldTrack)
-    const newFavKey = favoriteKey(localTrack)
+    const newFavKey = favoriteKey(replacement)
     if (oldFavKey !== newFavKey && favoriteMeta[oldFavKey]) {
       favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
       delete favoriteMeta[oldFavKey]
@@ -1013,21 +1176,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const sameLocal = (t: Track) => t.source === 'local' && localSyncId(t) === oldKey
     const state = get()
     const now = Date.now()
-    const favorites = state.favorites.map((t) => (sameLocal(t) ? newTrack : t))
+    const logicalKey = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
+    const replacement: Track = logicalKey ? { ...newTrack, overrideKey: logicalKey } : newTrack
+    const favorites = state.favorites.map((t) => (sameLocal(t) ? replacement : t))
     const playlists = state.playlists.map((p) => {
       let changed = false
       const tracks = p.tracks.map((t) => {
         if (!sameLocal(t)) return t
         changed = true
-        return newTrack
+        return replacement
       })
       return changed ? { ...p, tracks, updatedAt: now } : p
     })
-    const history = state.history.map((entry) => (sameLocal(entry.track) ? { ...entry, track: newTrack } : entry))
+    const history = state.history.map((entry) => (sameLocal(entry.track) ? { ...entry, track: replacement } : entry))
     const meta = state.syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     const oldFavKey = favoriteKey(oldTrack)
-    const newFavKey = favoriteKey(newTrack)
+    const newFavKey = favoriteKey(replacement)
     if (favoriteMeta[oldFavKey]) {
       favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
       delete favoriteMeta[oldFavKey]
@@ -1047,11 +1212,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       t.source === oldTrack.source && (t.id === oldTrack.id || Boolean(oldTrack.url_id && t.url_id === oldTrack.url_id))
     const state = get()
     const now = Date.now()
+    // 保留原曲逻辑身份：换源后标题/首位歌手写法可能略有变化，但封面、歌词、歌词偏移仍按原歌查找
+    const logicalKey = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
+    const replacement: Track = logicalKey ? { ...newTrack, overrideKey: logicalKey } : newTrack
     let changed = false
     const favorites = state.favorites.map((t) => {
       if (!same(t)) return t
       changed = true
-      return newTrack
+      return replacement
     })
     const playlists = state.playlists.map((p) => {
       let pChanged = false
@@ -1065,23 +1233,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         pChanged = true
         changed = true
         if (t.pic) oldPics.add(t.pic)
-        if (newTrack.pic) newPics.add(newTrack.pic)
-        return newTrack
+        if (replacement.pic) newPics.add(replacement.pic)
+        return replacement
       })
       if (!pChanged) return p
-      const cover = p.cover && oldPics.has(p.cover) && !newPics.has(p.cover) ? newTrack.pic || null : p.cover
+      const cover = p.cover && oldPics.has(p.cover) && !newPics.has(p.cover) ? replacement.pic || null : p.cover
       return { ...p, tracks, cover, updatedAt: now }
     })
     const history = state.history.map((entry) => {
       if (!same(entry.track)) return entry
       changed = true
-      return { ...entry, track: newTrack }
+      return { ...entry, track: replacement }
     })
     if (!changed) return false
     const meta = state.syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
     const oldFavKey = favoriteKey(oldTrack)
-    const newFavKey = favoriteKey(newTrack)
+    const newFavKey = favoriteKey(replacement)
     if (favoriteMeta[oldFavKey]) {
       favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
       delete favoriteMeta[oldFavKey]
@@ -1160,19 +1328,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         localTracks
       )
     )
+    const playlists = resolvePlaylistsLocal(data.playlists, localTracks).map((p) => ({
+      ...p,
+      tracks: p.tracks.map(mapTrack)
+    }))
+    const history = resolveHistoryLocal(data.history, localTracks).map((e) => ({ ...e, track: mapTrack(e.track) }))
+    const allTracks = [...favorites, ...playlists.flatMap((p) => p.tracks), ...history.map((e) => e.track), ...localTracks]
     const syncMeta = data.syncMeta || {}
     set({
       favorites,
-      playlists: resolvePlaylistsLocal(data.playlists, localTracks).map((p) => ({
-        ...p,
-        tracks: p.tracks.map(mapTrack)
-      })),
-      history: resolveHistoryLocal(data.history, localTracks).map((e) => ({ ...e, track: mapTrack(e.track) })),
+      playlists,
+      history,
       searchHistory: data.searchHistory,
       // resolveLocalFavorites 会把本机歌曲解析成真实本地曲目（id/元数据变化会换同步键），
       // 这里把 favoriteMeta 对齐到解析后的收藏键，保证添加时间与墓碑判定始终一致。
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) },
-      lyricOverrides: data.lyricOverrides || get().lyricOverrides || {},
+      lyricOverrides: canonicalizeLyricOverrides(data.lyricOverrides, allTracks, sourceOverrides),
       coverOverrides: data.coverOverrides || get().coverOverrides || {},
       sourceOverrides,
       lyricOffsets: data.lyricOffsets || get().lyricOffsets || {},
@@ -1180,6 +1351,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       dailyPlays: get().dailyPlays || {}
     })
     persistNow()
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('pulque:sync-data-applied'))
+      } catch {
+        // ignore event dispatch errors
+      }
+    }
   }
 }))
 

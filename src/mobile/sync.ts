@@ -357,8 +357,9 @@ export const mobileSync = {
     const hasPassphrase = Boolean(secrets.passphrase)
     const account = config.accountId ? findCloudAccountById(config.accountId) : null
     const accountOk =
-      config.provider === 'qiyin' &&
-      Boolean(account && account.phone === normalizeCloudPhone(config.username))
+      config.provider === 'qiyin'
+        ? Boolean(account && account.phone === normalizeCloudPhone(config.username))
+        : true
     return {
       configured: Boolean(config.url && config.username && hasPassword && hasPassphrase && accountOk),
       hasPassword,

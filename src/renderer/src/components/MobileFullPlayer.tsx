@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CoverCandidate, SearchArtist, Track } from '@shared/types'
-import { describeCoverResolution, effectiveCoverOverride, songIdentityKey } from '@shared/cover'
+import { describeCoverResolution } from '@shared/cover'
+import { effectiveCoverOverrideForTrack, lyricOffsetForTrack } from '@shared/songOverrides'
 import {
   Check,
   ChevronLeft,
@@ -647,6 +648,7 @@ export function MobileFullPlayer() {
   const openAddToPlaylist = useAppStore((s) => s.openAddToPlaylist)
   const navigate = useAppStore((s) => s.navigate)
   const coverOverrides = useLibraryStore((s) => s.coverOverrides)
+  const sourceOverrides = useLibraryStore((s) => s.sourceOverrides)
 
   const [view, setView] = useState<FullPlayerPage>('cover')
   const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed' | 'bgEffect'>('main')
@@ -669,9 +671,11 @@ export function MobileFullPlayer() {
   const moreCloseTimer = useRef(0)
   const coverQueryRef = useRef(0)
   const coverOverride = currentTrack
-    ? effectiveCoverOverride(currentTrack, coverOverrides, songIdentityKey(currentTrack))
+    ? effectiveCoverOverrideForTrack(currentTrack, coverOverrides, sourceOverrides)
     : undefined
-  const lyricOffsetMs = currentTrack ? Math.max(-5000, Math.min(5000, Number(lyricOffsets?.[songIdentityKey(currentTrack)]?.offsetMs) || 0)) : 0
+  const lyricOffsetMs = currentTrack
+    ? Math.max(-5000, Math.min(5000, Number(lyricOffsetForTrack(currentTrack, lyricOffsets, sourceOverrides)?.offsetMs) || 0))
+    : 0
   const resolvedCoverUrl = useResolvedCoverUrl(currentTrack, currentTrack?.pic || '')
   const bgTint = useCoverTint(resolvedCoverUrl, currentTrack?.name || 'pulque')
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -1330,10 +1334,10 @@ export function MobileFullPlayer() {
 
   const saveCover = async () => {
     if (!currentTrack) return
-    const overrideUrl = effectiveCoverOverride(
+    const overrideUrl = effectiveCoverOverrideForTrack(
       currentTrack,
       useLibraryStore.getState().coverOverrides,
-      songIdentityKey(currentTrack)
+      useLibraryStore.getState().sourceOverrides
     )?.url
     const pic = resolvedCoverUrl || overrideUrl || currentTrack.pic
     if (!pic) {

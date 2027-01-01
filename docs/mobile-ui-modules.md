@@ -271,3 +271,29 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - `ui/AI 实验室` 配置页改为「默认智能自动」说明，列出内置模型池并保留自定义配置与 `恢复智能自动`；`测试连接` / `对话点歌` 共用 `pooledChat`。
 - `cleanTranslationItem` 清理中文词间多余空格；首次召回通道 `channel` 仍区分 `configured`（自定义成功）/`free`（智能多模型），`LyricMatchSheet` 文案更新为「AI 实验室自定义模型 / 智能多模型」。
 - 测试：`tests/unit/ai-pool.test.ts`（4 例）+ `tests/unit/lyric-ai-translate.test.ts`（17 例，含 402 自动切换、自定义失败降级）更新，全量 37 文件 / 213 用例通过。
+
+## 18. 1.8.10：跨端云同步逻辑身份对齐、并发墓碑与日文歌词方向
+
+### 统一歌曲逻辑身份与覆盖查找（`shared/songOverrides.ts`、`lib/lyricOverrides.ts`）
+- 新增 `logicalSongKey` / `songOverrideKeys` / `applySourceOverride` / `effectiveCoverOverrideForTrack` / `effectiveCoverOverrideUrl` / `lyricOffsetForTrack`：封面、歌词、歌词偏移、音源覆盖统一按逻辑歌曲身份（规范歌名 + 首位歌手）查找，兼容旧 `favoriteKey`（在线 `source:id`）与 `localSyncId` 别名键。
+- `Track` 增加 `overrideKey?: string`：在覆盖生效/音源替换/本地匹配占位曲目时携带稳定逻辑键，保证换源后歌名变化也能继续命中同一份云端覆盖。
+- `lyricOverrides` 新增 `removed?: boolean` 墓碑与 `canonicalizeLyricOverrides` / `findLyricOverride` / `buildRemovedLyricOverride` / `withoutLyricOverrideAliases`：清空歌词覆盖不再只是删键，云端能传播删除且不被旧端复活；旧键自动迁移到稳定键，云端删除覆盖时清除旧覆盖缓存并重新加载普通歌词。
+- 本地曲目 `enrichLocalTrack` 在歌名/歌手/专辑变化导致逻辑身份改变时自动迁移封面/歌词/音源/偏移覆盖键；`mergeLocalMatch` / `resolveLocalPlaceholder` 保留云端逻辑 `overrideKey`。
+
+### 播放器实时应用云端覆盖（`store/player.ts`、`store/sync.ts`、`App.tsx`、各播放/封面/歌词组件）
+- `startTrack` / `playTrack` / `playAll` 每次起播从最新 `sourceOverrides` 解析并写入 `overrideKey`；存在云端手动音源时跳过 `preferLocal` 自动切回本地；本地占位曲目匹配在线资源时优先采用云端指定音源；暂停态切源会停掉旧 audio 并保留进度，播放中不打断当前流，仅补逻辑键对齐封面/歌词。
+- 云同步落库后通过 `window` 事件 `pulque:sync-data-applied` 触发 `applyCloudOverridesToPlayer` 刷新播放队列/当前曲目；`App.tsx` 自动同步订阅补齐 `lyricOverrides`、`lyricOffsets`，改歌词或歌词偏移自动上传。
+- 新增 `refreshCloudFromRemote`（前台恢复、进入最近播放页触发）与 `ensureCloudFreshBeforePlayback`（`playTrack`/`playAll` 起播前轻量校准，8 秒节流、最多等待 1.2 秒，超时后台继续）；`AUTO_PULL_COOLDOWN_MS` 5 分钟 → 30 秒；`syncNow({ interactive: true })` 绕过冷却；移除 `scheduleAutoSync` 45 秒冷启动跳过限制。
+- 修复 `main/sync.ts` 与 `mobile/sync.ts` 的 `getStatus().accountOk`：自定义 WebDAV provider 不再依赖 qiyin 账号判断，`configured` 可正确为 true。
+
+### 跨端并发合并（`store/sync.ts`）
+- 历史记录按逻辑身份合并（不再按 `source:id` 重复），时间取最新、`playCount` 取最大；新增 `historyRemoved` 单曲删除墓碑、`searchHistoryMeta` 逐关键词添加/删除事件与 `searchHistoryClearedAt` 清空墓碑，删除/清空不被旧端复活且重新搜索可恢复。
+- 歌单新增 `metaUpdatedAt` 与逐曲 `trackMeta`（`addedAt`/`removedAt`）：跨端并发改名/加歌/删歌按逐曲事件合并，不再整条覆盖；旧数据无 `trackMeta` 时保留旧版整条最新覆盖兼容。
+- 收藏墓碑按来源键 + 快照记录并在合并时通过宽松同曲匹配（含 `isSameFavoriteLoose`）跨来源生效；删除后旧端重传旧收藏或旧添加事件不能自愈复活。
+
+### 日文/韩文双语方向判定（`lib/lrc.ts`）
+- `LYRICS_PARSER_VERSION` 升至 5，旧缓存迁移改用 `hasReversedBilingual`，命中反向缓存会失效重拉。
+- 新增日文/韩文 dominant 识别、`foreignScriptOf`、稳健 `primaryScriptOfHint`：假名→日文、Hangul→韩文、全汉字歌名/歌手交由双语证据判断，不因拉丁歌名或全汉字日文歌名误判。
+- `hasReversedBilingual` / `hasUntranslatedForeignEvidence` 识别中→日/韩/英反向双语；`applyBilingualDirection` 支持整体翻转且保留显式中文歌原文（`hintScript==='zh'`）；混合日文/英文副歌使用 `swapAllReversed` 一次性处理。
+- 新增测试：`tests/unit/sync-cross-device.test.ts`（13 例）覆盖跨源逻辑身份、封面/歌词查找、歌词墓碑压过旧端、换源不嵌套键、旧歌词键迁移、本地元数据修正迁移、历史跨源合并/墓碑/删除恢复、搜索历史事件、歌单并发改名+加歌与删歌墓碑、store 逐曲事件；`tests/unit/lrc.test.ts` 增补 6 个日文反向/正常/中文歌保护/全汉字日文歌名/LRC 头元信息用例。
+- 验收：全部 38 文件 / 232 用例通过；模拟器 1.8.10 实测云端历史点击对齐封面/歌词/音源/偏移、本地 LRC 日文方向、收藏删除跨端防复活均通过（详见 `docs/mobile-qa-acceptance.md` 第 10 节）。
