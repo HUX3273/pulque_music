@@ -17,7 +17,7 @@ const FEATURES = [
   { key: 'playlist', title: '文字生成歌单', desc: '生成标题、简介与标签，一键播放或保存为我的歌单' },
   { key: 'heart', title: '心动模式', desc: '以当前歌曲为种子生成相似队列（规划中）' },
   { key: 'daily', title: '每日推荐理由', desc: '为每日 30 首生成个性化推荐解释（规划中）' },
-  { key: 'lyrics', title: '歌词翻译 / 解释', desc: '双语翻译、逐句含义与创作背景（规划中）' },
+  { key: 'lyrics', title: '歌词翻译 / 解释', desc: '重新搜词页 AI 中文翻译（已上线）；逐句含义与创作背景持续完善' },
   { key: 'report', title: 'AI 听歌报告', desc: '根据本地历史生成周报、月报与偏好总结（规划中）' },
   { key: 'clean', title: '本地曲库整理', desc: '识别版本、重复、缺失封面歌词并一键修复（规划中）' },
   { key: 'dj', title: 'AI DJ 电台', desc: '生成串场词与主题电台，配合系统 TTS（规划中）' }

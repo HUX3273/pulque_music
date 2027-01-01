@@ -8,6 +8,8 @@ interface HorizontalSwipeOptions {
   onNext: () => void
   onPrev: () => void
   ignoreSelector?: string
+  /** 忽略距离屏幕左边缘小于该像素数的起手：把系统返回手势区域留给 pulque:back，避免与系统预测返回重复关闭两层 */
+  minStartX?: number
   /** 手势监听热区（默认是元素自身）；可指向全屏层，让面板外沿/屏幕边缘滑动也能拖动面板 */
   surfaceRef?: RefObject<HTMLElement | null>
 }
@@ -64,6 +66,7 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       const ignore = optsRef.current.ignoreSelector
       if (ignore && target && target.closest(ignore)) return
       const t = e.touches[0]
+      if (optsRef.current.minStartX && t.clientX < optsRef.current.minStartX) return
       if (resetTimer) {
         window.clearTimeout(resetTimer)
         resetTimer = 0

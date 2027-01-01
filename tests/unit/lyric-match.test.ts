@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LyricCandidate, Track } from '@shared/types'
-import { hasSyncedLyrics, scoreLyricCandidate } from '@/lib/lyricMatch'
+import { candidateHasTranslation, hasSyncedLyrics, scoreLyricCandidate } from '@/lib/lyricMatch'
 
 const track: Track = {
   source: 'netease',
@@ -34,5 +34,11 @@ describe('多源歌词候选排序', () => {
   it('识别逐行歌词与纯文本', () => {
     expect(hasSyncedLyrics('[00:12.34]第一句\n[00:15.00]第二句')).toBe(true)
     expect(hasSyncedLyrics('只有纯文本歌词\n没有时间轴')).toBe(false)
+  })
+
+  it('歌词源翻译标注：独立 tlyric 与内嵌双语均判定为含翻译，仅原文为 false', () => {
+    expect(candidateHasTranslation('[00:01.00]Hello', '[00:01.00]你好', track)).toBe(true)
+    expect(candidateHasTranslation('[00:01.00]Hello\n[00:01.00]你好', '', track)).toBe(true)
+    expect(candidateHasTranslation('[00:01.00]故事的小黄花', '', track)).toBe(false)
   })
 })

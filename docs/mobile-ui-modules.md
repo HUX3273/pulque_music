@@ -186,5 +186,32 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - **性能分级** `lib/usePerfTier.ts`：播放器打开 1.5s 后采样约 1.8s rAF 帧间隔，平均帧间隔 >38ms 或 >45% 帧 >34ms 才标记 low（避免把正常设备误降档）；low 档仅隐藏一层 pqq-orb-3 与扫光并略降背景画布透明度，保留其余动效与过渡；结果写入 sessionStorage。
 - **验收流程**：见 `docs/mobile-qa-acceptance.md` 与 `scripts/qa-screenshot.ps1`；视觉验收以 ADB screencap 为准。
 
+## 15. 1.8.7：重新搜词子页面、歌词源翻译标注与 AI 中文补译
+
+### 重新搜词子页（`components/LyricMatchSheet.tsx`）
+
+- 移动端为 91dvh 暗色玻璃底部子页（`#202229 → #14151a → #0b0c0f`，顶部 28px 圆角 + 抓条，最大高度 780px）：标题「重新搜词」21px/700 + 副标题 12.5px + 36px 圆形关闭；曲目信息卡（46px `Cover` + 歌名 15.5px + 歌手/专辑 11.5px + 右侧状态胶囊「已固定歌词 / 多源匹配」）；结果工具条显示「找到 N 条候选 / X 条含翻译 · Y 条仅原文」，下方三枚筛选胶囊「全部 / 含翻译 / 仅原文」（含数量，`role=tab`）。
+- 候选卡片 `.lm-card`：暗色玻璃圆角 20px；来源徽标 `.lm-source` 按渠道着色且 `max-width:165px` 省略超长平台名；格式徽标「逐行歌词 / 纯文本」；翻译徽标按状态显示「含翻译 / 仅原文 / AI 翻译 / 中文翻译」；已应用显示「当前使用」；右上角 22px 单选圈。标题 15px，meta 11.5px；预览区最多 3 行原文（12.5px）+ 译文（11.5px，AI 译文偏紫、源译文偏绿），首行形如 `Title - Artist` 的元数据自动过滤。选中态为绿边 + 浅绿玻璃渐变。
+- 加载/空态：初始搜索居中显示 `QqLoading compact` + 渠道胶囊（本地 LRC / LRCLIB / 网易云音乐 / MusicFree）+ 说明，无黑框；多源增量返回时底部显示 `QqLoading compact`「仍在搜索更多歌词源…」；无结果有图标、说明与「重新搜索」；筛选为空有单独空态与「查看全部候选」。
+- 底部动作区：48px 高「重新搜索」次按钮 + 自适应主按钮；主按钮按选中候选状态显示「使用这首歌词 / 应用含翻译歌词 / 应用歌词 + AI 翻译 / 应用歌词 + 中文翻译 / AI 翻译中…」。
+- **返回层与横滑**：`useBackLayer(Boolean(track), closeSheet)` 接入系统返回；`useHorizontalSwipe(sheetRef, { canNext:false, canPrev:true, minStartX:28, surfaceRef:backdropRef })` 只退当前子页。`useHorizontalSwipe` 新增可选 `minStartX`（默认不生效；本页 28px）：左边缘系统返回手势区内的起手交给 `pulque:back`，避免既触发面板横滑又触发系统预测返回，导致把全屏播放器一起关掉。系统返回键与右滑均只关闭「重新搜词」，保留全屏播放器。
+
+### 歌词源翻译标注
+
+- `shared/types.ts`：`LyricCandidate.hasTranslation?: boolean`；`LyricOverride` 增加 `aiTranslation?: boolean` 与 `aiChannel?: 'configured' | 'free' | 'fallback'`（随 override 云同步）。
+- `lib/lyricMatch.ts` 的 `candidateHasTranslation(lyric, tlyric, track)`：独立 `tlyric` 非空，或 `parseLyrics(lyric, '', track).hasTranslation`（内嵌双语 LRC）即为含翻译；`collectLyricCandidates` 入列时统一写入 `hasTranslation`。筛选与统计按「来源是否自带译文」计算，AI 补译不会把「仅原文」源改判成「含翻译」。
+
+### AI 中文补译（`lib/lyricAiTranslate.ts`）
+
+- 入口触发条件：仅当选中候选「来源无翻译」且 `isLikelyForeignLyric` 为真（英文/日文/韩文等非汉字字符占比足够，或歌名/原文含假名/谚文线索）时，在列表与底部操作区之间显示 AI 补译面板。纯中文歌词、纯音乐文案不显示；不会未经用户点击自动调用模型。
+- 三通道容错（每 24 行一段，按原行序逐段请求，面板实时显示 `done / total`）：
+  1. `configured`：`window.pulque.ai.chat` 使用 AI 实验室配置（`settings.aiBaseUrl/aiApiKey/aiModel`），适合用户自有额度/模型。
+  2. `free`：主通道失败（如默认 OpenCode 免费额度 429）自动切 Pollinations 免费 OpenAI 兼容通道 `https://text.pollinations.ai/openai`；对 429/5xx 带 1.2s/2.8s 退避重试。
+  3. `fallback`：免费大模型仍繁忙/超时后使用 MyMemory（`Autodetect|zh-CN`）按 450 字符分批兜底；UI 与 toast 诚实标注为「中文翻译 / 在线翻译备用」，不冒充 AI 大模型。
+- 提示词要求严格 JSON 字符串数组、长度与输入行数一致、逐行对应、已是中文原样返回、不加解释/Markdown；`parseTranslationArray` 兼容代码块、对象包裹、尾逗号与纯文本编号行；`hasUsefulTranslation` 校验外文段至少产出中文且非全部照抄原文，否则重试/切兜底。错误经 `describeAiTranslateError` 映射为额度、繁忙、超时、鉴权、行数不一致等中文提示，面板显示「重试」。
+- 断点续译：以「曲名 + 原词全文」FNV 哈希为键缓存逐行译文与通道（最多 10 条）。失败/中断后点「重试」从已完成分段继续，不会从 0/117 重新开始；「重新生成」显式 `force: true` 清缓存全量重来；命中完整缓存直接返回。
+- 对齐与保存：`buildTranslatedTlyric` 对逐行歌词按原时间戳写回 `[mm:ss.xx]译文`，对纯文本按行序写回；漏译行用原文占位保持索引，`parseLyrics` 可逐行配对。应用后 `override.tlyric` 为译文、`aiTranslation:true`、`aiChannel` 记录实际通道；toast 按「含翻译 / 仅原文 / AI 中文翻译 / 中文翻译」提示并随云同步；歌词页开启翻译即可看到中文小字。
+- 测试：`tests/unit/lyric-ai-translate.test.ts` 覆盖外文判定、JSON 解析容错、tlyric 对齐与错误映射；`tests/unit/lyric-match.test.ts` 覆盖独立 tlyric / 内嵌双语 / 仅原文的源翻译标注。
+
 
 

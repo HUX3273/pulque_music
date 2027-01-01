@@ -134,6 +134,8 @@ export interface LyricCandidate {
   lyric: string;
   tlyric?: string;
   synced?: boolean;
+  /** 该歌词源自身是否带有译文（独立 tlyric 或内嵌双语歌词）；不含 AI 补译 */
+  hasTranslation?: boolean;
 }
 
 export interface LyricOverride {
@@ -145,6 +147,10 @@ export interface LyricOverride {
   album?: string;
   lyric: string;
   tlyric?: string;
+  /** 译文由重新搜词页的 AI 中文翻译生成（来源自身仅原文） */
+  aiTranslation?: boolean;
+  /** AI 翻译通道：configured=AI 实验室配置的模型；free=自动切换的公共免费模型；fallback=在线翻译备用 */
+  aiChannel?: 'configured' | 'free' | 'fallback';
   updatedAt: number;
 }
 

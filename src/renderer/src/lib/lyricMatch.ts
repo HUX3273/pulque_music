@@ -1,5 +1,6 @@
 import type { LyricCandidate, LyricResult, Track } from '@shared/types'
 import { normalizeText, sourceLabel } from './utils'
+import { parseLyrics } from './lrc'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
@@ -27,6 +28,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 
 export function hasSyncedLyrics(lyric: string): boolean {
   return /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/.test(lyric || '')
+}
+
+/** 判断歌词源是否自带译文：独立 tlyric 非空，或主歌词为内嵌双语 LRC。 */
+export function candidateHasTranslation(lyric: string, tlyric: string | undefined, track: Track): boolean {
+  if ((tlyric || '').trim()) return true
+  try {
+    return parseLyrics(lyric || '', '', track).hasTranslation
+  } catch {
+    return false
+  }
 }
 
 function lyricFingerprint(lyric: string): string {
@@ -90,11 +101,14 @@ export async function collectLyricCandidates(
     if (!fp || seen.has(fp) || seenIds.has(candidate.id)) return
     seen.add(fp)
     seenIds.add(candidate.id)
+    const cleanLyric = lyric
+    const cleanTlyric = candidate.tlyric?.trim() || ''
     candidates.push({
       ...candidate,
-      lyric,
-      tlyric: candidate.tlyric?.trim() || '',
-      synced: candidate.synced ?? hasSyncedLyrics(lyric)
+      lyric: cleanLyric,
+      tlyric: cleanTlyric,
+      synced: candidate.synced ?? hasSyncedLyrics(cleanLyric),
+      hasTranslation: candidateHasTranslation(cleanLyric, cleanTlyric, track)
     })
     emit()
   }
