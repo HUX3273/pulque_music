@@ -93,8 +93,8 @@ function buildPreview(lyric: string, tlyric: string, track: Track, aiTranslated:
 
 function channelText(channel?: AiTranslateChannel): string {
   if (channel === 'configured') return 'AI 实验室模型'
-  if (channel === 'free') return '免费备用模型'
-  if (channel === 'fallback') return '在线翻译备用'
+  if (channel === 'free') return '公共免费大模型'
+  if (channel === 'fallback') return '旧版在线翻译'
   return '已保存译文'
 }
 
@@ -635,7 +635,7 @@ export function LyricMatchSheet() {
                 />
               </div>
               <span className="lm-ai-note">
-                逐行译文保留时间轴；AI 模型繁忙时自动切换备用翻译通道。
+                逐行译文保留时间轴；AI 模型繁忙时自动切换备用大模型，质量不达标不会写入歌词。
               </span>
             </div>
           ) : selectedAiState?.phase === 'error' ? (

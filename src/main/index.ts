@@ -27,6 +27,7 @@ import type {
 } from '@shared/types'
 import { JsonStore } from './store'
 import { MusicApi } from './api'
+import { DEFAULT_AI_MODEL } from '@shared/aiModels'
 import { DownloadManager } from './downloader'
 import { LocalLibrary } from './local'
 import { registerPulqueProtocol } from './media'
@@ -826,6 +827,12 @@ function registerIpc(): void {
     try {
       const base = String(options?.baseUrl || 'https://opencode.ai/zen/v1').replace(/\/+$/, '')
       const url = `${base}/chat/completions`
+      const temperatureRaw = Number(options?.temperature)
+      const temperature = Number.isFinite(temperatureRaw) ? Math.max(0, Math.min(2, temperatureRaw)) : 0.7
+      const maxTokensRaw = Number(options?.maxTokens)
+      const maxTokens = Number.isFinite(maxTokensRaw) ? Math.max(64, Math.min(8192, Math.round(maxTokensRaw))) : 1400
+      const timeoutRaw = Number(options?.timeoutMs)
+      const timeoutMs = Number.isFinite(timeoutRaw) ? Math.max(5000, Math.min(120000, Math.round(timeoutRaw))) : 30000
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -835,12 +842,12 @@ function registerIpc(): void {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
         },
         body: JSON.stringify({
-          model: String(options?.model || 'nemotron-3.5-lightning-free'),
+          model: String(options?.model || DEFAULT_AI_MODEL),
           messages: Array.isArray(options?.messages) ? options.messages : [],
-          temperature: 0.7,
-          max_tokens: 1400
+          temperature,
+          max_tokens: maxTokens
         }),
-        signal: AbortSignal.timeout(30_000)
+        signal: AbortSignal.timeout(timeoutMs)
       })
       const text = await res.text()
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}：${text.slice(0, 200)}` }

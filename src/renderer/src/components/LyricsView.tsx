@@ -4,7 +4,6 @@ import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
 import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
-import { longLyricScrollOffset, measureLongLyricLayout } from '@/lib/lyricsLongLine'
 import { useDelayedFlag } from '@/lib/useDelayedLoading'
 import { QqLoading } from './QqLoading'
 import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
@@ -69,16 +68,8 @@ const LyricLineButton = memo(function LyricLineButton({
         }
       }}
     >
-      <span className="lyric-text-clip">
-        <span className="lyric-text-scroll">
-          <span className="lyric-text">
-            {tokens ? (
-              <KaraokeTokens tokens={tokens} />
-            ) : (
-              line.text
-            )}
-          </span>
-        </span>
+      <span className="lyric-text">
+        {tokens ? <KaraokeTokens tokens={tokens} /> : line.text}
       </span>
       {showTranslation && line.translation && <span className="lyric-translation">{line.translation}</span>}
     </button>
@@ -141,6 +132,21 @@ export function LyricsView({
     return usePlayerStore.subscribe((state, prev) => {
       if (state.currentTime !== prev.currentTime || state.isPlaying !== prev.isPlaying) update()
     })
+  }, [followStoreTime, parsed, timeOffsetMs])
+
+  // 切歌后歌词对象会立即变化，但旧歌的行号可能还留在 storeActiveIndex：
+  // 在浏览器绘制前先按新歌词与当前真实播放位置校正一次，避免新歌词短暂高亮旧进度，
+  // 更避免 tick 拿到过期行号/不存在的 active 行后停摆。
+  useLayoutEffect(() => {
+    if (!followStoreTime) return
+    if (!parsed || !parsed.synced) {
+      setStoreActiveIndex(-1)
+      return
+    }
+    const state = usePlayerStore.getState()
+    const time = state.isPlaying ? getSmoothPlaybackTimeMs() : state.currentTime
+    const next = findActiveLine(parsed.lines, time + timeOffsetMs)
+    setStoreActiveIndex((prev) => (prev === next ? prev : next))
   }, [followStoreTime, parsed, timeOffsetMs])
 
   const activeIndex = followStoreTime ? storeActiveIndex : propActiveIndex
@@ -243,15 +249,16 @@ export function LyricsView({
   }, [activeIndex, parsed, scrollRatio, autoScroll, active, cancelAutoScroll, fontSize])
 
   useEffect(() => {
-    if (!active || !parsed?.synced || activeIndex < 0) return
+    if (!active || !parsed?.synced) return
     const container = containerRef.current
     if (!container) return
     const lines = parsed.lines
-    const start = lines[activeIndex]?.time ?? 0
-    const end = activeIndex + 1 < lines.length ? lines[activeIndex + 1].time : start + 6000
+    const start = activeIndex >= 0 ? lines[activeIndex]?.time ?? 0 : 0
+    const end = activeIndex >= 0 && activeIndex + 1 < lines.length ? lines[activeIndex + 1].time : start + 6000
     const span = Math.max(300, end - start)
-    // 当前行节点在整个生效周期内不变：不要每帧 querySelector 遍历上百行歌词节点
-    const activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
+    // 当前行节点在整个生效周期内不变：不要每帧 querySelector 遍历上百行歌词节点；
+    // 若切歌瞬间尚未渲染 active 行（activeIndex 滞后/为 -1），tick 仍持续运行并在下一帧校正。
+    let activeLineEl = activeIndex >= 0 ? (container.querySelector('.lyric-line.active') as HTMLElement | null) : null
     const fullPlayerEl = container.closest('.mobile-full-player') as HTMLElement | null
     let raf = 0
     let lastLine: HTMLElement | null = null
@@ -263,12 +270,6 @@ export function LyricsView({
     let lastBoundary = -2
     let lastBoundaryPct = -1
     let lastLegacyPct = -1
-    // 长歌词横向滚动：只在当前高亮行内做单行滚动，读完整句的同时保持逐字扫色连贯
-    let scrollEl: HTMLElement | null = null
-    let clipWidth = 0
-    let maxScrollX = 0
-    let lastScrollX = -1
-    let scrollLineEl: HTMLElement | null = null
     // 当前句的扫色比例单调递增：只有真实 seek（修订号变化）才允许重置回 0，
     // 避免 timeupdate 校准或 seek 边界抖动导致左侧几个字反复回闪
     let lastSeekRev = getPlaybackSeekRevision()
@@ -282,58 +283,16 @@ export function LyricsView({
       sweepingToken = null
     }
 
-    const resetScroll = () => {
-      if (scrollEl) scrollEl.style.transform = ''
-      scrollEl = null
-      clipWidth = 0
-      maxScrollX = 0
-      lastScrollX = -1
-      if (scrollLineEl) scrollLineEl.classList.remove('is-long')
-      scrollLineEl = null
-    }
-
     const measure = (lineEl: HTMLElement) => {
-      if (scrollEl && scrollLineEl !== lineEl) resetScroll()
       tokens = Array.from(lineEl.querySelectorAll('.lyric-token')) as HTMLElement[]
-      // 用布局宽度而不是 getBoundingClientRect，避免当前行放大/滚动变换影响扫色进度计算
+      // 用布局宽度而不是 getBoundingClientRect，避免当前行放大变换影响扫色进度计算；
+      // 长句按自然多行换行显示，扫色按各 token 的阅读顺序累加推进。
       widths = tokens.map((token) => token.offsetWidth)
       totalWidth = widths.reduce((sum, width) => sum + width, 0)
       measuredFor = lineEl
       lastBoundary = -2
       lastBoundaryPct = -1
       lastLegacyPct = -1
-      const scroller = lineEl.querySelector('.lyric-text-scroll') as HTMLElement | null
-      const clip = lineEl.querySelector('.lyric-text-clip') as HTMLElement | null
-      const textEl = lineEl.querySelector('.lyric-text') as HTMLElement | null
-      if (scroller && clip && textEl) {
-        const contentWidth = textEl.offsetWidth
-        const viewWidth = clip.clientWidth
-        // 当前行会用 scale(1.14) 放大；必须按放大后的视觉宽度判断是否需要横向滚动并计算滚动距离，
-        // 长句也保持与其他当前行一致的放大字号，不能为了单行滚动而取消放大。
-        const layout = measureLongLyricLayout(contentWidth, viewWidth)
-        const needsSingleLine = layout.needsSingleLine
-        lineEl.classList.toggle('is-long', needsSingleLine)
-        scrollEl = scroller
-        scrollLineEl = lineEl
-        clipWidth = viewWidth
-        maxScrollX = layout.maxScrollX
-        lastScrollX = -1
-        scroller.style.transform = ''
-      } else {
-        scrollEl = null
-        clipWidth = 0
-        maxScrollX = 0
-        scrollLineEl = null
-      }
-    }
-
-    const applyScroll = (playhead: number) => {
-      if (!scrollEl || maxScrollX <= 1) return
-      // playhead 是未放大的布局坐标，需要按当前行 1.14 倍视觉缩放映射后再算滚动位置
-      const next = longLyricScrollOffset(playhead, clipWidth, maxScrollX)
-      if (lastScrollX >= 0 && Math.abs(next - lastScrollX) < 0.4) return
-      lastScrollX = next
-      scrollEl.style.transform = `translate3d(${(-next).toFixed(2)}px, 0, 0)`
     }
 
     /** 只在跨过 token 边界时增量更新相邻 token 状态，避免整行几十个节点同时触发样式重算 */
@@ -391,8 +350,6 @@ export function LyricsView({
         acc += width
       }
       applyBoundary(boundary)
-      // 读取进度时同步横向滚动当前行，让正在唱的字始终留在可视区域
-      applyScroll(target)
       const current = boundary < tokens.length ? tokens[boundary] : null
       if (sweepingToken && sweepingToken !== current) {
         sweepingToken.classList.remove('is-sweeping')
@@ -413,7 +370,6 @@ export function LyricsView({
     }
 
     const tick = () => {
-      if (!activeLineEl) return
       // 切到后台时暂停扫色写入；回前台后由单调时钟平滑追平，避免后台空转抢占恢复首帧
       if (document.documentElement.classList.contains('app-background')) {
         raf = window.requestAnimationFrame(tick)
@@ -424,12 +380,30 @@ export function LyricsView({
         raf = window.requestAnimationFrame(tick)
         return
       }
+      const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
+      // 跟随 store 模式：每一帧都用真实播放位置重新判定当前行。
+      // 切歌/歌词加载完成/从封面页进入歌词页时，即使 storeActiveIndex 还停留在旧歌行号，
+      // 这里也会立即校正并让 effect 重新绑定新的 active 行，绝不卡在旧进度。
+      if (followStoreTime) {
+        const nextIndex = findActiveLine(lines, nowMs)
+        if (nextIndex !== activeIndex) {
+          setStoreActiveIndex((prev) => (prev === nextIndex ? prev : nextIndex))
+          raf = window.requestAnimationFrame(tick)
+          return
+        }
+      }
+      if (!activeLineEl || !activeLineEl.isConnected) {
+        activeLineEl = container.querySelector('.lyric-line.active') as HTMLElement | null
+      }
+      if (!activeLineEl) {
+        raf = window.requestAnimationFrame(tick)
+        return
+      }
       if (lastLine && lastLine !== activeLineEl) {
         lastLine.style.removeProperty('--lyric-progress')
         lastLine.style.removeProperty('--lyric-progress-px')
       }
       lastLine = activeLineEl
-      const nowMs = getSmoothPlaybackTimeMs() + timeOffsetMs
       const seekRev = getPlaybackSeekRevision()
       if (seekRev !== lastSeekRev) {
         lastSeekRev = seekRev
@@ -439,13 +413,6 @@ export function LyricsView({
       if (lastRatio >= 0 && ratio < lastRatio) ratio = lastRatio
       lastRatio = ratio
       paint(activeLineEl, ratio)
-      // 跟随 store 模式下用同一平滑时钟判定换行：不再等 4Hz timeupdate，换行瞬间也不会因为晚到而“跳一截”
-      if (followStoreTime) {
-        const nextIndex = findActiveLine(lines, nowMs)
-        if (nextIndex !== activeIndex) {
-          setStoreActiveIndex((prev) => (prev === nextIndex ? prev : nextIndex))
-        }
-      }
       raf = window.requestAnimationFrame(tick)
     }
 
@@ -463,11 +430,9 @@ export function LyricsView({
       window.cancelAnimationFrame(raf)
       resizeObserver?.disconnect()
       resetTokens()
-      resetScroll()
       if (lastLine) {
         lastLine.style.removeProperty('--lyric-progress')
         lastLine.style.removeProperty('--lyric-progress-px')
-        lastLine.classList.remove('is-long')
       }
     }
   }, [active, parsed, activeIndex, timeOffsetMs, fontSize, followStoreTime, showTranslation])

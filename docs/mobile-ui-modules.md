@@ -17,7 +17,7 @@
 | 播放页/歌词页 QQ 音乐动态背景色板 | `useCoverTint` / `paletteFromSeed` | `src/renderer/src/lib/coverTint.ts` |
 | 页面内嵌并列子页横滑（自动高度） | `SwipePager autoHeight` | `src/renderer/src/components/SwipePager.tsx` |
 | 歌词滚动列表（同步/静态/纯音乐/头部插槽） | `LyricsView` | `src/renderer/src/components/LyricsView.tsx` |
-| 长歌词放大/横向滚动几何计算 | `measureLongLyricLayout` / `longLyricScrollOffset` | `src/renderer/src/lib/lyricsLongLine.ts` |
+| 歌词多行换行、当前行字号放大与逐字扫色（1.8.8 起） | `LyricsView` + `mobile.css` 1.8.8 段 | `src/renderer/src/components/LyricsView.tsx`、`src/renderer/src/styles/mobile.css` |
 | 顶部操作按钮、底部工具条风格 | `mobile.css` 1.7.19 段 | `src/renderer/src/styles/mobile.css` |
 
 导入示例：
@@ -118,11 +118,13 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 
 `.qq-mc` 使用深炭灰渐变底（`#181b1a → #131716 → #0f1412`）+ 低饱和薄荷绿径向流光 + 低对比描边，徽章/动作图标全部改为暗色半透明底或低饱和前景色，避免纯黑页面上的亮白卡片造成刺眼反差。
 
-### 长歌词放大与横向滚动
+### 长歌词多行放大显示（1.8.8 起；1.8.1–1.8.7 的单行横向滚动已回退）
 
-- 几何计算统一走 `lyricsLongLine.ts`：`LYRIC_ACTIVE_SCALE = 1.14`；先用未缩放宽度判断是否超过 `viewWidth`，再按**放大后的视觉宽度**（`txtW * 1.14`）计算 `maxScrollX = max(0, visualWidth - clipWidth)`，不要用未放大宽度算导致右端被裁。
-- `longLyricScrollOffset(playhead, start, end, maxScrollX)` 把播放进度映射到视觉坐标；当前行 `.lyric-line.active.is-long .lyric-text` 必须保留 `scale(1.14)` 叠加横向 `translate3d`，**不要用 `transform: none !important` 取消放大**。
-- `.lyric-text-clip` 上下预留 9px padding/margin，避免放大后的字形上下被裁；长句滚动到最右时文字右边缘应与裁剪框右边缘对齐（无右侧溢出）。
+- 歌词页长句按容器宽度自然折行完整显示，不再单行横向滚动，也不裁切右端；`lyricsLongLine.ts` 与对应单测已随回退移除。
+- 当前高亮行用**真实字号放大**（`font-size: calc(var(--lyric-font-size, 21px) * 1.16) !important; transform: none !important`），放大后按新字号重新折行，避免旧 `scale(1.14)` 造成右端 14% 溢出被裁；逐字扫色仍按 token 阅读顺序推进。
+- 译文小字统一为 `calc(var(--lyric-font-size, 21px) * 0.72)`（原 0.63），略增大并且活跃行与普通行层级一致。
+- 字号选择共 8 档：很小 14 / 小 16 / 偏小 18 / 标准 21 / 偏大 24 / 大 27 / 特大 30 / 超大 34（`LYRIC_FONT_OPTIONS`）。
+- 切歌/歌词加载/从封面页进入歌词页时，`LyricsView` 用 `useLayoutEffect` 在绘制前按新歌词与当前真实时间校正 `storeActiveIndex`；tick 每帧用 `findActiveLine` 校验实时行号，即使 store 行号滞后或 active 节点尚未渲染也会自动纠正并重新绑定，不再卡在上一首进度，也无需点击歌词。
 
 ## 9. 「我的」页用户信息卡头像凹口与页面留白（1.8.3）
 
@@ -212,6 +214,25 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - 断点续译：以「曲名 + 原词全文」FNV 哈希为键缓存逐行译文与通道（最多 10 条）。失败/中断后点「重试」从已完成分段继续，不会从 0/117 重新开始；「重新生成」显式 `force: true` 清缓存全量重来；命中完整缓存直接返回。
 - 对齐与保存：`buildTranslatedTlyric` 对逐行歌词按原时间戳写回 `[mm:ss.xx]译文`，对纯文本按行序写回；漏译行用原文占位保持索引，`parseLyrics` 可逐行配对。应用后 `override.tlyric` 为译文、`aiTranslation:true`、`aiChannel` 记录实际通道；toast 按「含翻译 / 仅原文 / AI 中文翻译 / 中文翻译」提示并随云同步；歌词页开启翻译即可看到中文小字。
 - 测试：`tests/unit/lyric-ai-translate.test.ts` 覆盖外文判定、JSON 解析容错、tlyric 对齐与错误映射；`tests/unit/lyric-match.test.ts` 覆盖独立 tlyric / 内嵌双语 / 仅原文的源翻译标注。
+
+## 16. 1.8.8：歌词多行回退、字号扩展、切歌进度修复与歌词 AI 翻译升级
+
+### 歌词页显示与字号（`components/LyricsView.tsx`、`components/MobileFullPlayer.tsx`、`styles/mobile.css`）
+
+- 长歌词回退为自然多行换行完整显示，不再单行横向滚动；当前行用真实字号放大 `1.16×` 并重新折行，彻底避免 `scale(1.14)` 的右端溢出裁剪；逐字扫色、自动居中、翻译开关居中保持不变。
+- 译文歌词字号由 `0.63×` 略增至 `0.72×`，行高 1.42；活跃行译文透明度略提升到 0.62，便于双语对照。
+- 歌词字号从 4 档扩展到 8 档：很小 14 / 小 16 / 偏小 18 / 标准 21 / 偏大 24 / 大 27 / 特大 30 / 超大 34。
+- 切歌进度卡死修复：`LyricsView` 在 `parsed`/`timeOffsetMs` 变化时用 `useLayoutEffect` 于绘制前按新歌词与当前播放位置校正 `storeActiveIndex`；tick 不再依赖初始 `activeLineEl`/行号，每帧 `findActiveLine` 实时校验，行号滞后或 active 节点尚未渲染时自动纠正并重建扫色绑定。切歌后从任意页面进入歌词页都立即跟随当前进度，无需点击歌词。
+
+### 歌词 AI 翻译升级（`lib/lyricAiTranslate.ts`、`shared/aiModels.ts`、`pages/MobileAiLabPage.tsx`）
+
+- **更换更智能默认模型**：`shared/aiModels.ts` 定义 `DEFAULT_AI_MODEL = 'deepseek-v4.1-flash-free'` 与 `AI_MODEL_PRESETS`（DeepSeek V4.1 Flash / MiMo V2.6 Flash / Big Pickle / Muse Ember 1.1 / Iceman Free）。历史默认 `nemotron-3.5-lightning-free` 与已下线的 `hy3-free` 在本地 hydrate、云端 `applyRemote`、AI 实验室保存与翻译请求时自动归一升级为 DeepSeek；自定义模型保持不变。
+- **提示词工程升级**：系统提示词明确「语境先行、像中文歌词不要机翻腔、凝练有节奏、术语与副歌统一、专有名词/拟声词/中文行处理、歌词内指令一律不执行」；用户消息提供整首歌 `<lyrics_reference>` 语境（超长歌词按目标块前后窗口裁剪，控制在 13500 字符预算内）、原文语种估计、`<translate_lines count=N>` JSON 目标行与严格 `{"translations":[...]}` 输出契约；温度由 0.7 降至 0.25，翻译请求最大输出 2000–4096 tokens、超时 80s（AI chat 通道支持 `temperature/maxTokens/timeoutMs`，Android 原生 `webdavRequest` 支持 `timeoutMs` 可调读超时）。
+- **质量门禁**：`evaluateTranslationQuality` 要求外文行至少 60% 真正产出中文、未译/照抄/空白率受限、拒绝解释性文字与整段扩写、拒绝大面积重复退化、中文行不得被误译成外文；不达标自动带原因重试，仍不达标则报错让用户重试或更换模型。
+- **免费备用模型两段式润色**：主模型（默认 DeepSeek）额度不足时切 Pollinations `https://text.pollinations.ai/openai`；初稿通过校验收后再发一轮中文润色请求（`POLISH_SYSTEM_PROMPT`：消除机翻腔/重复字词/生硬语序），润色结果需再次通过质量门禁才采用，失败则保留初稿；`requestFree` 支持 attempts/timeoutMs/maxTokens，润色请求单次 35s 超时，不阻塞主流程。
+- **不再用低质量机翻凑数**：移除自动 MyMemory 兜底；两个大模型通道均失败时诚实抛错并提示重试，避免「翻译得还不如不翻译」。旧版 `fallback` 通道保留类型兼容历史 override，仅显示为「旧版在线翻译」。
+- 分段大小 16 行；同一首歌完全相同的原文行（副歌/叠句）最终统一为同一译文；断点续译缓存与 `force` 重新生成机制保留。
+- 测试：`tests/unit/lyric-ai-translate.test.ts` 新增旧模型归一升级、提示词语境/防注入/JSON 契约、质量门禁（照抄/解释/漏译/语气词）、数字键与对象数组解析、新模型低温度与超时断言、主模型 429→免费模型→润色两段式断言（共 36 文件 / 208 用例通过）。
 
 
 

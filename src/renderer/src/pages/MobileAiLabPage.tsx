@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { Track } from '@shared/types'
+import { AI_MODEL_PRESETS, DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
 import { Loader2 } from 'lucide-react'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
@@ -100,7 +101,7 @@ export function MobileAiLabPage() {
   const [configOpen, setConfigOpen] = useState(false)
   const [baseUrl, setBaseUrl] = useState(settings.aiBaseUrl || 'https://opencode.ai/zen/v1')
   const [apiKey, setApiKey] = useState(settings.aiApiKey || 'public')
-  const [model, setModel] = useState(settings.aiModel || 'nemotron-3.5-lightning-free')
+  const [model, setModel] = useState(normalizeAiModelSelection(settings.aiModel))
   const [testing, setTesting] = useState(false)
   const [testText, setTestText] = useState('')
   const [features, setFeatures] = useState<Record<string, boolean>>(() => readFeatureState())
@@ -128,7 +129,7 @@ export function MobileAiLabPage() {
     updateSettings({
       aiBaseUrl: baseUrl.trim() || 'https://opencode.ai/zen/v1',
       aiApiKey: apiKey.trim() || 'public',
-      aiModel: model.trim() || 'nemotron-3.5-lightning-free'
+      aiModel: normalizeAiModelSelection(model)
     })
     toast.success('AI 配置已保存')
   }
@@ -140,8 +141,11 @@ export function MobileAiLabPage() {
       const res = await window.pulque.ai.chat({
         baseUrl: baseUrl.trim() || 'https://opencode.ai/zen/v1',
         apiKey: apiKey.trim() || 'public',
-        model: model.trim() || 'nemotron-3.5-lightning-free',
-        messages: [{ role: 'user', content: '请只回复：OK' }]
+        model: normalizeAiModelSelection(model),
+        messages: [{ role: 'user', content: '请只回复：OK' }],
+        temperature: 0.2,
+        maxTokens: 100,
+        timeoutMs: 30000
       })
       setTestText(res.ok ? `连接成功：${String(res.text || '').slice(0, 80)}` : `连接失败：${res.error || '未知错误'}`)
     } catch (err) {
@@ -167,7 +171,7 @@ export function MobileAiLabPage() {
       const res = await window.pulque.ai.chat({
         baseUrl: settings.aiBaseUrl || 'https://opencode.ai/zen/v1',
         apiKey: settings.aiApiKey || 'public',
-        model: settings.aiModel || 'nemotron-3.5-lightning-free',
+        model: normalizeAiModelSelection(settings.aiModel),
         messages: [
           {
             role: 'system',
@@ -265,15 +269,24 @@ export function MobileAiLabPage() {
           </label>
           <label>
             <span>模型</span>
-            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="nemotron-3.5-lightning-free" />
+            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={DEFAULT_AI_MODEL} />
           </label>
           <div className="qq-ailab-model-chips">
-            {['nemotron-3.5-lightning-free', 'big-pickle', 'mimo-v2.6-flash-free', 'hy3-free'].map((m) => (
-              <button key={m} type="button" onClick={() => setModel(m)} className={cn(model === m && 'active')}>
-                {m}
+            {AI_MODEL_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.hint}
+                onClick={() => setModel(preset.id)}
+                className={cn(model === preset.id && 'active')}
+              >
+                {preset.label}
               </button>
             ))}
           </div>
+          <p className="qq-ailab-model-note">
+            当前：{normalizeAiModelSelection(model)} · 歌词翻译优先使用这里的模型；免费额度不可用时会自动切换备用模型。
+          </p>
           <div className="qq-ailab-config-actions">
             <button type="button" className="primary" onClick={saveConfig}>保存配置</button>
             <button type="button" onClick={() => testConfig().catch(() => undefined)} disabled={testing}>

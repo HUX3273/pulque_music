@@ -97,10 +97,14 @@ import {
 
 const RATES = [0.75, 1, 1.25, 1.5]
 const LYRIC_FONT_OPTIONS = [
+  { value: 14, label: '很小', desc: '一屏容纳更多歌词' },
   { value: 16, label: '小', desc: '显示更多歌词行' },
+  { value: 18, label: '偏小', desc: '紧凑但不局促' },
   { value: 21, label: '标准', desc: '默认字号，清晰易读' },
-  { value: 25, label: '大', desc: '更醒目的歌词显示' },
-  { value: 30, label: '特大', desc: '适合大屏或视力辅助' }
+  { value: 24, label: '偏大', desc: '舒展耐看，层次更清晰' },
+  { value: 27, label: '大', desc: '更醒目的歌词显示' },
+  { value: 30, label: '特大', desc: '适合大屏或视力辅助' },
+  { value: 34, label: '超大', desc: '远看也能轻松读清歌词' }
 ] as const
 const LYRIC_COLOR_PRESETS = [
   { value: '#ffffff', label: '月白', desc: '经典纯白' },

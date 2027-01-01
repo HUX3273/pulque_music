@@ -17455,7 +17455,7 @@
 .mobile-full-player .mobile-full-lyrics-body .lyric-translation {
   display: block;
   margin-top: 2px;
-  font-size: calc(var(--lyric-font-size, 21px) * 0.63);
+  font-size: calc(var(--lyric-font-size, 21px) * 0.72);
   font-weight: 500;
   line-height: 1.36;
   letter-spacing: 0;
@@ -17469,7 +17469,7 @@
   color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.36);
 }
 .mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-translation {
-  font-size: calc(var(--lyric-font-size, 21px) * 0.63);
+  font-size: calc(var(--lyric-font-size, 21px) * 0.72);
   font-weight: 500;
   color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.54);
   transform: none;
@@ -24302,38 +24302,10 @@ html.app-background .mobile-full-player *::after {
 }
 
 /* ==========================================================================
-   1.8.0 播放页 / 歌词页长歌词单行横向滚动
+   1.8.0 播放页 / 歌词页长歌词显示
+   1.8.8 起歌词页回退为自然多行换行显示（不再单行横向滚动），
+   当前高亮行仍按 1.14 倍视觉缩放放大字号，完整歌词自动换行全部可见。
    ========================================================================== */
-.mobile-full-player .mobile-full-lyrics-body .lyric-text-clip {
-  display: block;
-  width: 100%;
-  overflow: hidden;
-  padding: 9px 0;
-  margin: -9px 0;
-  box-sizing: border-box;
-}
-.mobile-full-player .mobile-full-lyrics-body .lyric-text-scroll {
-  display: block;
-  max-width: 100%;
-}
-.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text {
-  white-space: nowrap;
-}
-.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text-scroll {
-  display: inline-block;
-  max-width: none;
-  white-space: nowrap;
-  will-change: transform;
-  backface-visibility: hidden;
-}
-/* 长句保持与其他当前行一致的 1.14 倍放大字号；滚动距离按放大后的视觉宽度计算，
-   clip 的上下留白覆盖放大后的字形高度，不再通过取消放大来规避裁切 */
-.mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text {
-  transform: scale(1.14) translate3d(0, 0, 0) !important;
-}
-.mobile-full-player .mobile-full-lyrics-body .lyric-line.active.is-long .lyric-text-scroll {
-  transform: translate3d(0, 0, 0);
-}
 
 /* 封面页单行歌词预览：长句跟着演唱进度横向滚动 */
 .mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-clip {
@@ -27606,6 +27578,47 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   .lm-ai-copy span {
     -webkit-line-clamp: 3;
   }
+}
+
+/* ==========================================================================
+   1.8.8 歌词页多行显示 / 译文稍大 / 字号选择扩展 / AI 模型说明
+   ========================================================================== */
+.qq-ailab-model-note {
+  margin: calc(var(--u) * -6) 0 calc(var(--u) * 16);
+  font-size: calc(var(--u) * 22);
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.5);
+  word-break: break-all;
+}
+.qq-ailab-model-chips button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 1.8.8 长歌词回退为自然多行换行：当前行直接以真实字号放大（不使用会溢出右边缘的 transform scale），
+   放大后的文本按新字号自然折行，完整显示不裁切，同时保留逐字扫色与自动居中。 */
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text {
+  font-size: calc(var(--lyric-font-size, 21px) * 1.16) !important;
+  transform: none !important;
+  transition: color 0.24s ease, opacity 0.36s ease;
+  will-change: auto;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-text-scroll {
+  transform: none !important;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-text {
+  white-space: normal;
+  word-break: break-word;
+}
+/* 歌词页译文在 0.63 倍基础上略增大到 0.72 倍，并保持活跃行与普通行一致的字号层级 */
+.mobile-full-player .mobile-full-lyrics-body .lyric-translation,
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-translation {
+  font-size: calc(var(--lyric-font-size, 21px) * 0.72);
+  line-height: 1.42;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyric-line.active .lyric-translation {
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.62);
 }
 
 

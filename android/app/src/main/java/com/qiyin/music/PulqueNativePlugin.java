@@ -2813,10 +2813,14 @@ public class PulqueNativePlugin extends Plugin {
                 call.reject("WebDAV 地址为空");
                 return;
             }
+            Integer timeoutMsRaw = call.getInt("timeoutMs", 20000);
+            int timeoutMs = timeoutMsRaw == null ? 20000 : Math.max(3000, Math.min(120000, timeoutMsRaw));
+            int connectTimeoutMs = Math.min(15000, timeoutMs);
+            int writeTimeoutMs = Math.min(30000, timeoutMs);
             OkHttpClient client = new OkHttpClient.Builder()
-                    .connectTimeout(20, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
                     .followRedirects(true)
                     .followSslRedirects(true)
                     .build();

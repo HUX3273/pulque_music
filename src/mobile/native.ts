@@ -80,6 +80,7 @@ export interface PulqueNativePlugin {
     method: string
     headers?: Record<string, string>
     body?: string
+    timeoutMs?: number
   }): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: string }>
 }
 

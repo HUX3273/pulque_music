@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Settings } from '@shared/types'
+import { DEFAULT_AI_MODEL, normalizeAiModelSelection } from '@shared/aiModels'
 import { useLibraryStore } from './library'
 import { DEFAULT_PLAYER_BG_EFFECT, normalizePlayerBgEffect } from '@/lib/playerBgEffects'
 
@@ -39,7 +40,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiLabEnabled: true,
   aiBaseUrl: 'https://opencode.ai/zen/v1',
   aiApiKey: 'public',
-  aiModel: 'nemotron-3.5-lightning-free'
+  aiModel: DEFAULT_AI_MODEL
 }
 
 interface SettingsState {
@@ -81,13 +82,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   hydrate: (s) => {
     const merged = { ...DEFAULT_SETTINGS, ...(s || {}) }
     set({
-      settings: { ...merged, playerBgEffect: migrateStoredBgEffect(merged.playerBgEffect) },
+      settings: {
+        ...merged,
+        aiModel: normalizeAiModelSelection(merged.aiModel),
+        playerBgEffect: migrateStoredBgEffect(merged.playerBgEffect)
+      },
       hydrated: true
     })
   },
   update: (patch) => {
     const next = { ...get().settings, ...patch }
     if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
+    if (patch.aiModel !== undefined) next.aiModel = normalizeAiModelSelection(patch.aiModel)
     set({ settings: next })
     persist(next)
     try {
@@ -99,6 +105,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   applyRemote: (patch) => {
     const next = { ...get().settings, ...patch }
     if (patch.playerBgEffect !== undefined) next.playerBgEffect = normalizePlayerBgEffect(patch.playerBgEffect)
+    if (patch.aiModel !== undefined) next.aiModel = normalizeAiModelSelection(patch.aiModel)
     set({ settings: next })
     persist(next)
   },

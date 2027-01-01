@@ -5,6 +5,7 @@ import { App } from '@capacitor/app'
 import { Share } from '@capacitor/share'
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem'
 import type { BackupData } from '@shared/types'
+import { DEFAULT_AI_MODEL } from '@shared/aiModels'
 import { mobileSync } from './sync'
 import { mobileLocal } from './local'
 import { PulqueNative } from './native'
@@ -310,9 +311,23 @@ export function installMobileShim(): void {
       set: writeStore
     },
     ai: {
-      chat: async (options: { baseUrl: string; apiKey: string; model: string; messages: { role: string; content: string }[] }) => {
+      chat: async (options: {
+        baseUrl: string
+        apiKey: string
+        model: string
+        messages: { role: string; content: string }[]
+        temperature?: number
+        maxTokens?: number
+        timeoutMs?: number
+      }) => {
         try {
           const base = String(options?.baseUrl || 'https://opencode.ai/zen/v1').replace(/\/+$/, '')
+          const temperatureRaw = Number(options?.temperature)
+          const temperature = Number.isFinite(temperatureRaw) ? Math.max(0, Math.min(2, temperatureRaw)) : 0.7
+          const maxTokensRaw = Number(options?.maxTokens)
+          const maxTokens = Number.isFinite(maxTokensRaw) ? Math.max(64, Math.min(8192, Math.round(maxTokensRaw))) : 1400
+          const timeoutRaw = Number(options?.timeoutMs)
+          const timeoutMs = Number.isFinite(timeoutRaw) ? Math.max(5000, Math.min(120000, Math.round(timeoutRaw))) : 30000
           const res = await PulqueNative.webdavRequest({
             url: `${base}/chat/completions`,
             method: 'POST',
@@ -321,11 +336,12 @@ export function installMobileShim(): void {
               Authorization: `Bearer ${String(options?.apiKey || 'public')}`
             },
             body: JSON.stringify({
-              model: String(options?.model || 'nemotron-3.5-lightning-free'),
+              model: String(options?.model || DEFAULT_AI_MODEL),
               messages: Array.isArray(options?.messages) ? options.messages : [],
-              temperature: 0.7,
-              max_tokens: 1400
-            })
+              temperature,
+              max_tokens: maxTokens
+            }),
+            timeoutMs
           })
           if (res.status < 200 || res.status >= 300) return { ok: false, error: `HTTP ${res.status}：${String(res.text || '').slice(0, 200)}` }
           let data: any = null
