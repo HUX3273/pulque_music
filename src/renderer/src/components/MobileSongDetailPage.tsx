@@ -7,6 +7,7 @@ import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { fetchArtistCached } from '@/lib/artistCache'
+import { useLongPressCopy } from '@/lib/longPressCopy'
 import { LruCache } from '@/lib/lruCache'
 import { isFavoriteTrack } from '@/lib/localSync'
 import { cn, formatCount } from '@/lib/utils'
@@ -195,6 +196,7 @@ function MobileSongDetailPageInner({
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite)
   const playTrack = usePlayerStore((s) => s.playTrack)
   const closeFullPlayer = usePlayerStore((s) => s.closeFullPlayer)
+  const longPressCopy = useLongPressCopy()
 
   const key = trackKey(track)
   const [data, setData] = useState<SongDetailData | null>(() => detailCache.get(key) || null)
@@ -287,7 +289,7 @@ function MobileSongDetailPageInner({
   return (
     <div className="mobile-detail-scroll">
       <div className="mobile-detail-head">
-        <h1 className="mobile-detail-title">{track.name}</h1>
+        <h1 className="mobile-detail-title mobile-full-copyable" {...longPressCopy.bind(track.name, '歌名')} title="长按复制歌名">{track.name}</h1>
         <div className="mobile-detail-subrow">
           <span>{publishText ? `${publishText}发行` : track.album ? `收录于《${track.album}》` : '暂无发行日期'}</span>
           <button
@@ -312,7 +314,15 @@ function MobileSongDetailPageInner({
       )}
 
       <div className="mobile-detail-entity">
-        <button type="button" className="mobile-detail-entity-row" onClick={openMoreArtist}>
+        <button
+          type="button"
+          className="mobile-detail-entity-row mobile-full-copyable"
+          {...longPressCopy.bind(artistLabel, '歌手名')}
+          onClick={() => {
+            if (longPressCopy.consumeLongPress()) return
+            openMoreArtist()
+          }}
+        >
           <span className="mobile-detail-entity-pic round">
             {artistPic ? <img src={artistPic} alt={artistLabel} /> : <span>{artistLabel.slice(0, 1)}</span>}
           </span>

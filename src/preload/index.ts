@@ -121,6 +121,7 @@ const api = {
       ipcRenderer.invoke('local:scan', folders, files),
     watch: (folders: string[], files: string[]) =>
       ipcRenderer.invoke('local:watch', folders, files) as Promise<{ ok: boolean }>,
+    checkChanges: () => Promise.resolve({ ok: true }),
     onChanged: (cb: (event: LocalChangeEvent) => void) => on<LocalChangeEvent>('local:changed', cb),
     onProgress: (cb: (p: LocalScanProgress) => void) => on('local:progress', cb),
     addFolderDialog: () => ipcRenderer.invoke('local:addFolderDialog') as Promise<string[]>,

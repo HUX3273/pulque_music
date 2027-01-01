@@ -17,6 +17,7 @@ import { clearAllCoverCache, getCoverCacheStats, getCoverCacheStatsAsync, useCov
 import { getLastAutoCleanResult, runAutoCleanup, type AutoCleanResult } from '@/lib/autoClean'
 import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
+import { getLyricDebugMode, LYRIC_DEBUG_MODES, setLyricDebugMode, type LyricDebugMode } from '@/lib/lyricDebug'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { CloudSyncSettingsSubpage, ProfileSettingsSubpage } from '@/components/MobileSettingsSubpage'
 import { QqChevronRight, QqClose } from '@/components/QqIcons'
@@ -198,6 +199,9 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
   const loadSyncStatus = useSyncStore((s) => s.loadStatus)
 
   const [version, setVersion] = useState(() => (typeof __APP_VERSION__ !== 'undefined' ? String(__APP_VERSION__) : ''))
+  const [qaDebugOpen, setQaDebugOpen] = useState(false)
+  const [qaMode, setQaMode] = useState<LyricDebugMode>(() => getLyricDebugMode())
+  const qaUnlockTapsRef = useRef(0)
   const [profileOpen, setProfileOpen] = useState(initialSub === 'profile')
   const [cloudOpen, setCloudOpen] = useState(false)
   const [picker, setPicker] = useState<PickSheetState | null>(null)
@@ -803,8 +807,51 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
           title="PQ音乐 Pulque Music"
           sub="Android 移动端 · 为音乐而生的播放器与下载器"
           right={<span className="qq-set-value">v{version}</span>}
+          onClick={() => {
+            qaUnlockTapsRef.current += 1
+            if (qaUnlockTapsRef.current >= 7 && !qaDebugOpen) {
+              setQaDebugOpen(true)
+              setQaMode(getLyricDebugMode())
+              toast.success('已开启 QA 调试工具', '仅用于加载动效与异常态验收')
+            }
+          }}
         />
       </div>
+
+      {qaDebugOpen && (
+        <>
+          <div className="qq-set-group-label">QA 调试工具</div>
+          <div className="qq-set-group qq-qa-debug-group">
+            <div className="qq-qa-debug-head">
+              <strong>模拟歌词加载状态</strong>
+              <em>切换后立即对当前歌曲重新加载，用于验收加载动效、无歌词与失败重试</em>
+            </div>
+            {LYRIC_DEBUG_MODES.map((mode) => {
+              const active = qaMode === mode.value
+              return (
+                <button
+                  key={mode.value}
+                  type="button"
+                  className={cn('qq-qa-mode-row', active && 'active')}
+                  onClick={() => {
+                    setLyricDebugMode(mode.value)
+                    setQaMode(mode.value)
+                    const track = usePlayerStore.getState().currentTrack
+                    if (track) useLyricsStore.getState().reload(track).catch(() => undefined)
+                    toast.info(`歌词调试：${mode.label}`, mode.desc)
+                  }}
+                >
+                  <span>
+                    <strong>{mode.label}</strong>
+                    <em>{mode.desc}</em>
+                  </span>
+                  {active && <Check size={16} />}
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
 
       <div className="qq-set-footer">PQ音乐 Pulque Music · v{version}</div>
 

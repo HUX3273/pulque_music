@@ -37,6 +37,7 @@ import {
 } from '@shared/flac'
 import { toSimplified } from '@shared/tradSimp'
 import { coverQualityScore, describeCoverResolution, isSameSongForCover, pickCoverFromCandidates, upgradeMusicSourceCover, upgradeNeteaseCover } from '@shared/cover'
+import { coverMatchScore, fetchExtraCoverSources } from '@shared/coverSources'
 import { parseExternalPlaylistInput, resolveExternalPlaylistFromResponse } from '@shared/externalPlaylist'
 import { resolveFirstAvailable } from '@shared/sourceFallback'
 import { artistsCompatible, getTitleInfo, titlesCompatible, titlesFuzzyCompatible } from '@shared/localCleanup'
@@ -2045,11 +2046,12 @@ export class MobileMusicApi {
       result.sort((a, b) => b.score - a.score)
       return result
     }
-    const key = `covercands:v3:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${normalizeText(track.album || '')}:${Math.round((track.duration || 0) / 5000)}:${size}`
+    const key = `covercands:v4:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${normalizeText(track.album || '')}:${Math.round((track.duration || 0) / 5000)}:${size}`
     const others = await this.cached(key, 12 * 60 * 60_000, async () => {
       const list: CoverCandidate[] = []
       const add = (u: string, source: string, sourceLabel: string, score: number) => {
         if (list.some((c) => c.url === u)) return
+        if (list.length >= 18) return
         const resolution = describeCoverResolution(u)
         list.push({ url: u, source, sourceLabel, score, ...(resolution ? { resolution } : {}) })
       }
@@ -2063,11 +2065,12 @@ export class MobileMusicApi {
       ) => {
         const scored: { url: string; score: number }[] = []
         for (const c of items) {
-          if (!c.pic || !isSameSongForCover(track, c)) continue
+          if (!c.pic) continue
           let u = toHttps(c.pic)
           if (!u || (!/^https?:\/\//i.test(u) && !u.startsWith('data:'))) continue
           if (upgrade) u = upgradeMusicSourceCover(u, size)
-          const score = coverQualityScore(u, base)
+          // 同曲置信度 + 画质综合打分；翻唱/伴奏/合集专辑/占位图返回 -1 直接剔除
+          const score = coverMatchScore(track, { name: c.name, artist: c.artist, album: c.album, duration: c.duration }, base, u)
           if (score < 0) continue
           if (!scored.some((x) => x.url === u)) scored.push({ url: u, score })
         }
@@ -2077,13 +2080,14 @@ export class MobileMusicApi {
       const collectMusicFree = (items: Track[], max: number) => {
         const scored: { url: string; score: number; label: string }[] = []
         for (const c of items) {
-          if (!c.pic || !isSameSongForCover(track, c)) continue
+          if (!c.pic) continue
           const u = upgradeMusicSourceCover(toHttps(c.pic), size)
           if (!u || !/^https?:\/\//i.test(u)) continue
-          const score = coverQualityScore(u, 56)
+          const score = coverMatchScore(track, { name: c.name, artist: c.artist, album: c.album, duration: c.duration }, 56, u)
           if (score < 0) continue
           if (!scored.some((x) => x.url === u)) {
-            scored.push({ url: u, score, label: c.mfPlatform || 'MusicFree' })
+            const label = String(c.mfPlatform || 'MusicFree').replace(/^拾光·/, '').replace(/（[^）]*）/g, '') || 'MusicFree'
+            scored.push({ url: u, score, label })
           }
         }
         scored.sort((a, b) => b.score - a.score)
@@ -2100,11 +2104,20 @@ export class MobileMusicApi {
       const mfP = this.isSourceEnabled('musicfree')
         ? withTimeout(this.musicFree.search(query, 24).catch(() => [] as Track[]), 9000, [] as Track[])
         : Promise.resolve([] as Track[])
-      const [ne, fl, jx, mf] = await Promise.all([neP, flP, jxP, mfP])
+      const extraP = fetchExtraCoverSources(
+        track,
+        (url, init, timeoutMs) => this.fetchJson(url, init, timeoutMs),
+        size
+      ).catch(() => [] as CoverCandidate[])
+      const [ne, fl, jx, mf, extra] = await Promise.all([neP, flP, jxP, mfP, extraP])
       collect(ne.items, 'netease', '网易云音乐', 100, true, 2)
       collect(fl.items, 'flac', '无损音乐', 62, true, 2)
       collect(jx.items, 'joox', 'JOOX', 74, true, 2)
-      collectMusicFree(mf, 6)
+      collectMusicFree(mf, 4)
+      for (const c of extra) {
+        if (!c?.url || list.some((x) => x.url === c.url)) continue
+        add(c.url, c.source, c.sourceLabel, c.score)
+      }
       list.sort((a, b) => b.score - a.score)
       return list
     })

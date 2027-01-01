@@ -2,6 +2,8 @@ package com.qiyin.music;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.ContentUris;
@@ -1386,6 +1388,45 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("设置本地音乐监听失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void copyText(PluginCall call) {
+        try {
+            final String text = call.getString("text", "");
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Context ctx = getContext();
+                        ClipboardManager manager = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (manager != null) {
+                            manager.setPrimaryClip(ClipData.newPlainText("PQ音乐", text == null ? "" : text));
+                        }
+                            JSObject ret = new JSObject();
+                            ret.put("ok", manager != null);
+                            call.resolve(ret);
+                    } catch (Exception e) {
+                        call.reject("复制失败：" + e.getMessage());
+                    }
+                }
+            });
+        } catch (Exception e) {
+            call.reject("复制失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void checkAudioChanges(PluginCall call) {
+        try {
+            registerAudioObserver();
+            triggerAudioDiffAsync();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("检查本地音乐变化失败：" + e.getMessage());
         }
     }
 

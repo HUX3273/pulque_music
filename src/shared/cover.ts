@@ -132,8 +132,10 @@ export function describeCoverResolution(url: string | null | undefined): string 
     const n = Math.min(Number(m[1]), Number(m[2]))
     if (n > 0) return `${n}×${n}`
   }
-  const size = String(url).match(/(?:^|[\/_\-=R])(\d{3,4})x\1(?:[\/_\-.?&]|M|$)/i)
+  const size = String(url).match(/(?:^|[\/_\-=R])(\d{3,4})x\1(?:bb)?(?:[\/_\-.?&]|M|$)/i)
   if (size) return `${size[1]}×${size[1]}`
+  const pathSize = String(url).match(/\/(?:stdmusic|albumcover)\/(\d{3,4})\//i)
+  if (pathSize) return `${pathSize[1]}×${pathSize[1]}`
   if (/(1000|1200|1400|2000|3000)/.test(String(url))) return '高清原图'
   if (/\.(png|webp)(\?|$)/i.test(String(url))) return '高清原图'
   return ''

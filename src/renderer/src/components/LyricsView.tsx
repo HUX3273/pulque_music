@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { MicVocal, Music2 } from 'lucide-react'
 import type { LyricLine, ParsedLyrics } from '@/lib/lrc'
 import { findActiveLine } from '@/lib/lrc'
 import { getPlaybackSeekRevision, getSmoothPlaybackTimeMs, usePlayerStore } from '@/store/player'
 import { cn } from '@/lib/utils'
 import { longLyricScrollOffset, measureLongLyricLayout } from '@/lib/lyricsLongLine'
+import { useDelayedFlag } from '@/lib/useDelayedLoading'
 import { QqLoading } from './QqLoading'
 import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
 
@@ -16,7 +17,11 @@ interface LyricsViewProps {
   onSeek?: (seconds: number) => void
   variant?: 'panel' | 'full'
   loading?: boolean
+  /** 加载动效延迟显示阈值（毫秒）：本地歌词快速加载完成时不闪烁加载态 */
+  loadingDelayMs?: number
   emptyText?: string
+  /** 加载失败时的具体原因（与「暂无歌词」空态彻底区分） */
+  errorDetail?: string
   emptyAction?: ReactNode
   /** 歌词头部（如播放页的歌曲标题/专辑信息），随歌词一起滚动 */
   header?: ReactNode
@@ -87,7 +92,9 @@ export function LyricsView({
   onSeek,
   variant = 'panel',
   loading = false,
+  loadingDelayMs = 150,
   emptyText = '暂无歌词',
+  errorDetail,
   emptyAction,
   header,
   className,
@@ -103,6 +110,8 @@ export function LyricsView({
   const [storeActiveIndex, setStoreActiveIndex] = useState(-1)
   const scrollAnimRef = useRef(0)
   const lastParsedRef = useRef<ParsedLyrics | null>(null)
+  const lastShowTranslationRef = useRef(showTranslation)
+  const showLoading = useDelayedFlag(loading, loadingDelayMs)
 
   const cancelAutoScroll = useCallback(() => {
     if (scrollAnimRef.current) {
@@ -151,6 +160,25 @@ export function LyricsView({
       />
     ))
   }, [parsed, activeIndex, showTranslation, onSeek, timeOffsetMs])
+
+  // 翻译开关会增删每行译文，导致整列歌词高度瞬间变化；必须在浏览器绘制前同步重算滚动位置，
+  // 让当前高亮行始终保持在页面中心（不能等下一句换行才重新定位，也不能执行滚动动画造成漂移）。
+  useLayoutEffect(() => {
+    const prev = lastShowTranslationRef.current
+    lastShowTranslationRef.current = showTranslation
+    if (prev === showTranslation) return
+    if (!autoScroll || !active || !parsed?.synced) return
+    const container = containerRef.current
+    if (!container) return
+    cancelAutoScroll()
+    const lineEl = container.querySelector(activeIndex >= 0 ? '.lyric-line.active' : '.lyric-line') as HTMLElement | null
+    if (!lineEl) return
+    const top = lineEl.offsetTop - container.clientHeight * scrollRatio + lineEl.clientHeight / 2
+    const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, top))
+    container.scrollTop = target
+    // 记录为当前已定位的解析结果，避免后续其它依赖变化误判为切歌并重复滚动
+    lastParsedRef.current = parsed
+  }, [showTranslation, activeIndex, parsed, autoScroll, active, scrollRatio, cancelAutoScroll])
 
   useEffect(() => {
     if (!autoScroll || !active) {
@@ -442,15 +470,19 @@ export function LyricsView({
         lastLine.classList.remove('is-long')
       }
     }
-  }, [active, parsed, activeIndex, timeOffsetMs, fontSize, followStoreTime])
+  }, [active, parsed, activeIndex, timeOffsetMs, fontSize, followStoreTime, showTranslation])
 
   useEffect(() => cancelAutoScroll, [cancelAutoScroll])
 
   if (loading) {
     return (
-      <div className={cn('lyrics-view', 'lyrics-loading', `lyrics-${variant}`, className)} style={rootStyle}>
+      <div className={cn('lyrics-view', 'lyrics-loading', `lyrics-${variant}`, !showLoading && 'is-pending', className)} style={rootStyle}>
         <div className="lyrics-loading-wrap">
-          <QqLoading compact label="歌词加载中…" />
+          {showLoading ? (
+            <QqLoading compact label="歌词加载中…" />
+          ) : (
+            <span className="lyrics-loading-hold" aria-hidden="true" />
+          )}
         </div>
       </div>
     )
@@ -465,7 +497,7 @@ export function LyricsView({
             {variant === 'full' ? <MicVocal size={30} /> : <Music2 size={24} />}
           </div>
           <p>{emptyText}</p>
-          <span>静下心来，享受旋律</span>
+          {errorDetail ? <span className="lyrics-empty-error-detail">{errorDetail}</span> : <span>静下心来，享受旋律</span>}
           {emptyAction}
         </div>
       </div>

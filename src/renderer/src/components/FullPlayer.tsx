@@ -276,6 +276,14 @@ export function FullPlayer() {
                 variant="full"
                 loading={lyricLoading}
                 emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
+                errorDetail={lyricError || undefined}
+                emptyAction={
+                  lyricError && currentTrack ? (
+                    <button type="button" className="text-btn" onClick={() => useLyricsStore.getState().reload(currentTrack).catch(() => undefined)}>
+                      重试加载
+                    </button>
+                  ) : undefined
+                }
                 showTranslation={showLyricTranslation}
               />
             </div>

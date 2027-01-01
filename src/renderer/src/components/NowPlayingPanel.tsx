@@ -267,8 +267,11 @@ export function NowPlayingPanel() {
                 {lyricError && (
                   <div className="lyrics-error-bar">
                     <span>歌词加载失败</span>
-                    <button type="button" onClick={() => openLyricMatch(currentTrack)}>
-                      重新匹配
+                    <button
+                      type="button"
+                      onClick={() => currentTrack && useLyricsStore.getState().reload(currentTrack).catch(() => undefined)}
+                    >
+                      重试加载
                     </button>
                   </div>
                 )}
@@ -278,6 +281,7 @@ export function NowPlayingPanel() {
                   onSeek={seek}
                   loading={lyricLoading}
                   emptyText={lyricError ? '歌词加载失败' : '暂无歌词'}
+                  errorDetail={lyricError || undefined}
                 />
               </div>
             )}

@@ -47,6 +47,7 @@ export interface PulqueNativePlugin {
   requestAllFilesAccess(): Promise<void>
   scanAudio(options?: { folders?: string[] }): Promise<{ items: NativeAudioItem[] }>
   setAudioWatchFolders(options: { folders: string[] }): Promise<{ ok: boolean }>
+  checkAudioChanges(): Promise<{ ok: boolean }>
   pickFolder(): Promise<{ uri?: string; name?: string; cancelled?: boolean }>
   scanMediaFiles(options: { paths: string[] }): Promise<{ ok: boolean }>
   readTextFile(options: { path: string }): Promise<{ text: string }>
@@ -68,6 +69,7 @@ export interface PulqueNativePlugin {
   embedTags(options: { path: string; title: string; artist: string; album?: string; coverUrl?: string; lyric?: string }): Promise<{ cover?: boolean; lyric?: boolean; warning?: string }>
   publishDownloadedFile(options: { path: string; fileName?: string }): Promise<{ path: string; uri: string; fileName?: string }>
   saveImage(options: { url?: string; filePath?: string; base64?: string; mime?: string; fileName?: string }): Promise<{ ok: boolean; path?: string; size?: number }>
+  copyText(options: { text: string }): Promise<{ ok: boolean }>
   cacheCover(options: { key: string; url?: string; dataBase64?: string; mime?: string }): Promise<{ ok: boolean; path: string; bytes: number; mime: string }>
   deleteCachedCover(options: { key?: string; filePath?: string }): Promise<{ deleted: boolean }>
   coverCacheStats(): Promise<{ count: number; bytes: number }>

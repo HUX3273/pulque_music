@@ -24067,26 +24067,31 @@ html.app-background .mobile-full-player *::after {
   justify-content: center;
 }
 .qq-loading-core > * + * {
-  margin-top: calc(var(--qq-u) * 22);
+  margin-top: 12px;
 }
 .qq-loading-bars {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: calc(var(--qq-u) * 30);
+  height: 28px;
   color: rgba(255, 255, 255, 0.92);
 }
 .qq-loading-bars i {
   display: block;
   flex: none;
-  width: calc(var(--qq-u) * 8);
+  width: 6px;
   height: 100%;
   border-radius: 999px;
   background: currentColor;
   transform-origin: 50% 50%;
   animation: qqLoadingBar 1.05s ease-in-out infinite;
 }
-.qq-loading-bars i + i { margin-left: calc(var(--qq-u) * 7); }
+.qq-loading-bars i + i { margin-left: 5px; }
+.qq-loading.is-page .qq-loading-core > * + * { margin-top: 13px; }
+.qq-loading.is-page .qq-loading-bars { height: 30px; }
+.qq-loading.is-page .qq-loading-bars i { width: 7px; }
+.qq-loading.is-page .qq-loading-bars i + i { margin-left: 5.5px; }
+.qq-loading.is-page .qq-loading-label { font-size: 16px; font-weight: 600; }
 .qq-loading-bars i:nth-child(1) { animation-delay: -0.48s; }
 .qq-loading-bars i:nth-child(2) { animation-delay: -0.36s; }
 .qq-loading-bars i:nth-child(3) { animation-delay: -0.24s; }
@@ -24098,8 +24103,8 @@ html.app-background .mobile-full-player *::after {
   70% { transform: scaleY(0.62); opacity: 0.78; }
 }
 .qq-loading-label {
-  font-size: calc(var(--qq-u) * 38);
-  font-weight: 650;
+  font-size: 15.5px;
+  font-weight: 600;
   line-height: 1.25;
   letter-spacing: 0.02em;
   color: #fff;
@@ -24108,8 +24113,8 @@ html.app-background .mobile-full-player *::after {
 .qq-loading.is-compact {
   display: inline-flex;
   width: auto;
-  padding: calc(var(--qq-u) * 10) calc(var(--qq-u) * 8);
-  color: rgba(255, 255, 255, 0.66);
+  padding: 4px 6px;
+  color: rgba(255, 255, 255, 0.72);
   vertical-align: middle;
 }
 .qq-loading.is-compact .qq-loading-core {
@@ -24118,17 +24123,19 @@ html.app-background .mobile-full-player *::after {
 }
 .qq-loading.is-compact .qq-loading-core > * + * {
   margin-top: 0;
-  margin-left: calc(var(--qq-u) * 12);
+  margin-left: 9px;
 }
 .qq-loading.is-compact .qq-loading-bars {
-  height: calc(var(--qq-u) * 22);
+  height: 18px;
   color: currentColor;
 }
-.qq-loading.is-compact .qq-loading-bars i { width: calc(var(--qq-u) * 6); }
-.qq-loading.is-compact .qq-loading-bars i + i { margin-left: calc(var(--qq-u) * 5); }
+.qq-loading.is-compact .qq-loading-bars i { width: 4px; }
+.qq-loading.is-compact .qq-loading-bars i + i { margin-left: 3.5px; }
 .qq-loading.is-compact .qq-loading-label {
-  font-size: calc(var(--qq-u) * 26);
+  /* 以播放页「歌词加载中…」为全站紧凑加载基准：18px 律动柱 + 14px 文案 */
+  font-size: 14px;
   font-weight: 550;
+  line-height: 1.25;
   letter-spacing: 0.01em;
   color: inherit;
   text-shadow: none;
@@ -24261,10 +24268,10 @@ html.app-background .mobile-full-player *::after {
 }
 .lyric-match-empty .qq-loading { padding-bottom: calc(var(--qq-u) * 16); }
 .infinite-scroll-trigger.loading .qq-loading { padding: 0; }
-.infinite-scroll-trigger .qq-loading-label { font-size: 12px; }
-.mobile-source-state .qq-loading-label { font-size: 13px; }
-.px-cloud-loading .qq-loading-label { font-size: 13.5px; }
-.comments-loading .qq-loading-label { font-size: 13px; }
+.infinite-scroll-trigger .qq-loading-label { font-size: 14px; }
+.mobile-source-state .qq-loading-label { font-size: 14px; }
+.px-cloud-loading .qq-loading-label { font-size: 14px; }
+.comments-loading .qq-loading-label { font-size: 14px; }
 
 /* 路由懒加载占位不再画占位条，直接融入页面背景 */
 .mobile-shell .pq-route-loading {
@@ -25913,7 +25920,7 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
 .mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars {
   display: flex;
   align-items: center;
-  height: 15px;
+  height: 18px;
   color: currentColor;
   overflow: visible;
   white-space: normal;
@@ -25922,19 +25929,19 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
 .mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars i {
   display: block;
   flex: none;
-  width: 3.5px;
+  width: 4px;
   height: 100%;
   border-radius: 999px;
   background: currentColor;
 }
 .mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars i + i {
-  margin-left: 3px;
+  margin-left: 3.5px;
 }
 .mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-label {
-  margin-left: 8px;
-  font-size: 13.5px;
+  margin-left: 9px;
+  font-size: 14px;
   font-weight: 550;
-  line-height: 1.2;
+  line-height: 1.25;
   letter-spacing: 0.01em;
   color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.64) !important;
   -webkit-text-fill-color: currentColor !important;
@@ -26519,26 +26526,27 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   color: rgba(255, 255, 255, 0.86);
 }
 .cover-picker-state.is-loading {
-  justify-content: flex-start;
+  justify-content: center;
   gap: 10px;
-  padding-top: 4px;
+  min-height: 188px;
+  padding: 8px 0;
 }
 .cover-picker-state .qq-loading {
   padding: 6px 0 8px;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgba(255, 255, 255, 0.78);
 }
 .cover-picker-state .qq-loading-label {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.72);
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.78);
 }
 .cover-picker-state .qq-loading.is-compact .qq-loading-bars {
-  height: 14px;
+  height: 18px;
 }
 .cover-picker-state .qq-loading.is-compact .qq-loading-bars i {
-  width: 3.5px;
+  width: 4px;
 }
 .cover-picker-state .qq-loading.is-compact .qq-loading-bars i + i {
-  margin-left: 3px;
+  margin-left: 3.5px;
 }
 .cover-picker-state-icon {
   width: 52px;
@@ -26655,4 +26663,158 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   font: inherit;
   letter-spacing: inherit;
 }
+
+/* ==========================================================================
+   1.8.6 本地重新扫描入口 / QA 调试 / 歌词加载失败与延迟加载 / 全站加载动效统一收尾
+   ========================================================================== */
+.qq-local-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: calc(var(--u) * 46);
+}
+.qq-local-status-row .qq-local-status {
+  flex: 1;
+  min-width: 0;
+  padding-right: 0;
+}
+.qq-local-status-row .qq-local-status > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qq-local-rescan-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.qq-local-rescan-btn svg { color: #1ed760; }
+.qq-local-rescan-btn:active { transform: scale(0.95); background: rgba(255, 255, 255, 0.13); }
+.qq-local-rescan-btn:disabled { opacity: 0.62; }
+
+.qq-qa-debug-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+}
+.qq-qa-debug-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 16px 8px;
+}
+.qq-qa-debug-head strong { font-size: 14px; font-weight: 650; color: #f5f5f7; }
+.qq-qa-debug-head em { font-style: normal; font-size: 11.5px; line-height: 1.45; color: rgba(255, 255, 255, 0.45); }
+.qq-qa-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  background: transparent;
+  color: #f4f4f5;
+  text-align: left;
+}
+.qq-qa-mode-row:active { background: rgba(255, 255, 255, 0.05); }
+.qq-qa-mode-row > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.qq-qa-mode-row strong { font-size: 14px; font-weight: 600; }
+.qq-qa-mode-row em { font-style: normal; font-size: 11.5px; line-height: 1.4; color: rgba(255, 255, 255, 0.45); }
+.qq-qa-mode-row > svg { color: #1ed760; flex: none; }
+.qq-qa-mode-row.active strong { color: #1ed760; }
+
+.lyrics-loading-hold {
+  display: block;
+  width: 1px;
+  height: 18px;
+  opacity: 0;
+}
+.lyrics-empty-error-detail {
+  max-width: 270px;
+  color: rgba(255, 255, 255, 0.46) !important;
+  font-size: 12.5px !important;
+  line-height: 1.5 !important;
+  white-space: normal !important;
+  word-break: break-word;
+}
+.mobile-full-lyric-preview-hold {
+  display: inline-block;
+  width: 1px;
+  height: 15px;
+  opacity: 0;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-line.is-error {
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.46);
+}
+.mobile-shell .shuage-feed .shuage-lyrics button.shuage-lyric-state {
+  display: inline-flex;
+  align-items: center;
+  padding: calc(var(--u) * 18) 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mobile-shell .shuage-feed .shuage-lyrics p.shuage-lyric-loading-hold {
+  min-height: 44px;
+  opacity: 0;
+}
+
+/* 全站加载动效统一收尾：任何页面/子窗口/底部弹层都采用播放页歌词加载同一套尺寸与对比度 */
+.mobile-shell .qq-loading.is-compact .qq-loading-bars,
+.cover-picker-state .qq-loading.is-compact .qq-loading-bars,
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars {
+  height: 18px;
+}
+.mobile-shell .qq-loading.is-compact .qq-loading-bars i,
+.mobile-shell .qq-loading.is-compact .qq-loading-label,
+.mobile-shell .qq-loading.is-compact .qq-loading-core > * + * {
+  box-sizing: border-box;
+}
+.mobile-shell .qq-loading.is-compact .qq-loading-label,
+.cover-picker-state .qq-loading-label,
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-label {
+  font-size: 14px;
+  font-weight: 550;
+}
+
+/* 1.8.6 播放界面长按复制：禁用 WebView 原生长按选字菜单与文本选中，保留滑动切页 */
+.mobile-full-copyable,
+.mobile-full-artist-link-btn,
+.mobile-full-artist-links {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.mobile-full-copyable:active {
+  opacity: 0.82;
+}
+
+/* 实测低性能档：仅收敛一层装饰光斑与扫光，保留轨道律动/主色氛围与全部页面过渡动效 */
+.mobile-full-player.perf-low .pqq-bgfx .pqq-orb-3,
+.mobile-full-player.perf-low .pqq-bgfx .pqq-sheen {
+  display: none;
+}
+.mobile-full-player.perf-low .pqq-bgfx .pqq-orb-1 { animation-duration: 58s; }
+.mobile-full-player.perf-low .pqq-bgfx .pqq-orb-2 { animation-duration: 78s; }
+.mobile-full-player.perf-low .mobile-full-bg > .mobile-full-bg-cover canvas.mobile-full-bg-canvas {
+  opacity: 0.86;
+}
+
+
 

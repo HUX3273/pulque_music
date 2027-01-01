@@ -236,6 +236,14 @@ export function installMobileShim(): void {
       saveImage: async (options: { url?: string; filePath?: string; base64?: string; mime?: string; fileName?: string }) => {
         return PulqueNative.saveImage(options)
       },
+      copyText: async (text: string) => {
+        try {
+          const res = await PulqueNative.copyText({ text: String(text || '') })
+          return res?.ok !== false
+        } catch {
+          return false
+        }
+      },
       share: async (options: { title?: string; text?: string; dialogTitle?: string }) => {
         try {
           await Share.share({
@@ -416,6 +424,7 @@ export function installMobileShim(): void {
     local: {
       scan: (folders: string[], files: string[]) => mobileLocal.scan(folders, files),
       watch: (folders: string[], _files: string[]) => mobileLocal.watch(folders),
+      checkChanges: () => mobileLocal.checkChanges(),
       onChanged: (cb: any) => mobileLocal.onChanged(cb),
       onProgress: (cb: any) => mobileLocal.onProgress(cb),
       addFolderDialog: () => mobileLocal.addFolderDialog(),

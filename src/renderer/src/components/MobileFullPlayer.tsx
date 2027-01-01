@@ -55,6 +55,9 @@ import {
   playerBgEffectLabel,
   type PlayerBgEffectId
 } from '@/lib/playerBgEffects'
+import { useLongPressCopy } from '@/lib/longPressCopy'
+import { useDelayedFlag } from '@/lib/useDelayedLoading'
+import { usePerfTier } from '@/lib/usePerfTier'
 import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
 import { AUDIO_EFFECT_PRESETS, applyAudioEffect, getAudioEffectPreset } from '@/lib/audioEffects'
 import { saveImageToDevice } from '@/lib/saveImage'
@@ -63,7 +66,7 @@ import { Cover } from './Cover'
 import { CoverPickerSheet } from './CoverPickerSheet'
 import { ImageViewerModal } from './ImageViewerModal'
 import { QqLoading } from './QqLoading'
-import { VirtualList } from './VirtualList'
+import { VirtualList, type VirtualListHandle } from './VirtualList'
 import { MobileSongDetailPage, useSongDetailPrefetch } from './MobileSongDetailPage'
 import { LyricsView } from './LyricsView'
 import { MarqueeText } from './MarqueeText'
@@ -214,6 +217,33 @@ const MobileQueueList = memo(function MobileQueueList({
   const clearQueue = usePlayerStore((s) => s.clearQueue)
   const setSheet = usePlayerStore((s) => s.setFullPlayerSheet)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<VirtualListHandle | null>(null)
+  // 播放队列打开时自动定位到当前播放歌曲：等弹层入场布局稳定后定位，并在动画结束再校准一次。
+  useEffect(() => {
+    if (!queue.length) return
+    const targetIndex = currentIndex >= 0 ? currentIndex : currentTrackId
+      ? queue.findIndex((t) => t.id === currentTrackId && t.source === currentTrackSource)
+      : -1
+    if (targetIndex < 0) return
+    let cancelled = false
+    let raf = 0
+    const timers: number[] = []
+    const locate = () => {
+      if (cancelled) return
+      listRef.current?.scrollToIndex(targetIndex, { align: 'center', behavior: 'auto' })
+    }
+    raf = window.requestAnimationFrame(() => {
+      locate()
+      timers.push(window.setTimeout(locate, 70))
+      timers.push(window.setTimeout(locate, 220))
+      timers.push(window.setTimeout(locate, 480))
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+      timers.forEach((t) => window.clearTimeout(t))
+    }
+  }, [queue, currentIndex, currentTrackId, currentTrackSource])
   return (
     <div className="mobile-queue-list" ref={scrollRef}>
       {queue.length > 0 && (
@@ -224,6 +254,7 @@ const MobileQueueList = memo(function MobileQueueList({
         </div>
       )}
       <VirtualList
+        ref={listRef}
         items={queue}
         estimateRowHeight={58}
         keyOf={(t, i) => `${t.source}:${t.id}:${i}`}
@@ -299,6 +330,7 @@ function MobileProgressBar() {
 function MobileLyricPreview({
   parsed,
   loading,
+  error,
   showTranslation,
   offsetMs = 0,
   active = true,
@@ -306,11 +338,13 @@ function MobileLyricPreview({
 }: {
   parsed: ParsedLyrics | null
   loading: boolean
+  error?: string
   showTranslation: boolean
   offsetMs?: number
   active?: boolean
   onClick: () => void
 }) {
+  const showLoading = useDelayedFlag(loading, 140)
   const [lyricWindow, setLyricWindow] = useState(() => getLyricWindow(parsed, usePlayerStore.getState().currentTime + offsetMs))
   const textRef = useRef<HTMLSpanElement | null>(null)
   const transRef = useRef<HTMLElement | null>(null)
@@ -426,12 +460,16 @@ function MobileLyricPreview({
           </span>
         </span>
       ) : loading ? (
-        <span className="mobile-full-lyric-preview-loading" role="status" aria-live="polite">
-          <QqLoading compact label="歌词加载中…" />
-        </span>
+        showLoading ? (
+          <span className="mobile-full-lyric-preview-loading" role="status" aria-live="polite">
+            <QqLoading compact label="歌词加载中…" />
+          </span>
+        ) : (
+          <span className="mobile-full-lyric-preview-hold" aria-hidden="true">&nbsp;</span>
+        )
       ) : (
         <span className="mobile-full-lyric-preview-clip">
-          <span className="mobile-full-lyric-preview-line is-empty">暂无歌词</span>
+          <span className={`mobile-full-lyric-preview-line ${error ? 'is-error' : 'is-empty'}`}>{error ? '歌词加载失败' : '暂无歌词'}</span>
         </span>
       )}
       {showTranslation && lyricWindow.translation && (
@@ -479,15 +517,19 @@ const MobileLyricsLive = memo(function MobileLyricsLive({
         variant="full"
         loading={loading}
         emptyText={error ? '歌词加载失败' : '暂无歌词'}
+        errorDetail={error || undefined}
         emptyAction={
           !loading ? (
             <button
               type="button"
               className="mobile-full-lyric-rematch"
-              onClick={() => onRematch(track)}
+              onClick={() => {
+                if (error) useLyricsStore.getState().reload(track).catch(() => undefined)
+                else onRematch(track)
+              }}
             >
               <RefreshCw size={14} />
-              重新匹配歌词
+              {error ? '重试加载' : '重新匹配歌词'}
             </button>
           ) : undefined
         }
@@ -1179,10 +1221,11 @@ export function MobileFullPlayer() {
   }
 
   const artistNames = (currentTrack?.artist || []).map((name) => String(name || '').trim()).filter(Boolean)
+  const longPressCopy = useLongPressCopy()
 
   const renderArtistLinks = (extraClass = '') => {
     if (!artistNames.length) {
-      return <span className={extraClass}>未知歌手</span>
+      return <span className={cn(extraClass, 'mobile-full-copyable')}>未知歌手</span>
     }
     return (
       <div className={cn('mobile-full-artist-links', extraClass)}>
@@ -1191,13 +1234,16 @@ export function MobileFullPlayer() {
             {index > 0 && <span className="mobile-artist-sep" aria-hidden="true">/</span>}
             <button
               type="button"
-              className="mobile-artist-link-btn"
+              className="mobile-artist-link-btn mobile-full-copyable"
+              {...longPressCopy.bind(name, '歌手名')}
               onClick={(e) => {
+                if (longPressCopy.consumeLongPress()) return
                 e.stopPropagation()
                 openArtistHome(index).catch(() => undefined)
               }}
               disabled={artistNavigating}
-              aria-label={`查看歌手 ${name} 的主页`}
+              aria-label={`查看歌手 ${name} 的主页，长按复制`}
+              title="点击查看歌手主页，长按复制歌手名"
             >
               {name}
             </button>
@@ -1367,7 +1413,8 @@ export function MobileFullPlayer() {
     setCoverPickerOpen(false)
     setCoverLoading(false)
     setCoverError('')
-    setCoverViewerOpen(Boolean(usePlayerStore.getState().currentTrack))
+    // 更换/恢复封面后直接回到播放主界面，不再停留在全屏封面查看器
+    setCoverViewerOpen(false)
   }
 
   const sourceTagOf = (t: Track) => (t.source === 'musicfree' ? t.mfPlatform || 'MusicFree' : sourceLabel(t.source))
@@ -1570,6 +1617,7 @@ export function MobileFullPlayer() {
     : ''
   const genreTag = typeof rawGenre === 'string' && rawGenre ? rawGenre.replace(/^#/, '').trim().slice(0, 12) : ''
   const coverBadgeCount = Math.max(1, listenCount || 1)
+  const perfTier = usePerfTier(true)
 
   return (
     <>
@@ -1579,11 +1627,13 @@ export function MobileFullPlayer() {
       className={cn(
         'mobile-full-player',
         fullPlayerClosing && 'closing',
+        perfTier === 'low' && 'perf-low',
         `view-${view}`,
         view === 'lyrics' && 'lyrics-active',
         view === 'detail' && 'detail-active',
         `bg-fx-${bgEffect}`
       )}
+      data-perf-tier={perfTier}
       style={{ '--lyric-accent': lyricColor, '--lyric-accent-dim': lyricAccentDim } as CSSProperties}
       onClickCapture={(e) => {
         if (!suppressClickRef.current) return
@@ -1688,7 +1738,7 @@ export function MobileFullPlayer() {
               </div>
               <div className="mobile-full-title-row">
                 <div className="mobile-full-title-text">
-                  <h1><MarqueeText text={currentTrack.name} /></h1>
+                  <h1 className="mobile-full-copyable" {...longPressCopy.bind(currentTrack.name, '歌名')} title="长按复制歌名"><MarqueeText text={currentTrack.name} /></h1>
                 </div>
                 <div className="mobile-full-heart-group">
                   <FavoriteActionButton
@@ -1716,6 +1766,7 @@ export function MobileFullPlayer() {
               <MobileLyricPreview
                 parsed={parsed}
                 loading={lyricLoading}
+                error={lyricError}
                 showTranslation={showLyricTranslation}
                 offsetMs={lyricOffsetMs}
                 active={view === 'cover'}
@@ -1813,7 +1864,7 @@ export function MobileFullPlayer() {
             <div className="mobile-full-main mobile-full-lyrics-mode">
               <div className="mobile-full-lyrics-head">
                 <div className="mobile-full-title-text">
-                  <h1><MarqueeText text={currentTrack.name} /></h1>
+                  <h1 className="mobile-full-copyable" {...longPressCopy.bind(currentTrack.name, '歌名')} title="长按复制歌名"><MarqueeText text={currentTrack.name} /></h1>
                   {renderArtistLinks('mobile-full-lyrics-artist')}
                 </div>
                 <div className="mobile-full-heart-group mobile-full-heart-group-lyrics">

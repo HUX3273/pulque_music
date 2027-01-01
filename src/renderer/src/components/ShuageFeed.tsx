@@ -21,6 +21,7 @@ import { useSettingsStore } from '@/store/settings'
 import { lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { getLyricWindow, type ParsedLyrics } from '@/lib/lrc'
+import { useDelayedFlag } from '@/lib/useDelayedLoading'
 import { KaraokeTokens, tokenizeLyricText } from './KaraokeText'
 import { QqLoading } from './QqLoading'
 import { isFavoriteTrack } from '@/lib/localSync'
@@ -80,7 +81,7 @@ function UserGlyph() {
 }
 
 interface ShuageLyricView {
-  status: 'content' | 'loading' | 'empty'
+  status: 'content' | 'loading' | 'empty' | 'error'
   prev: string
   current: string
   translation: string
@@ -96,13 +97,16 @@ interface ShuageLyricView {
 function ShuageLyrics({
   view,
   parsed,
-  live
+  live,
+  onRetry
 }: {
   view: ShuageLyricView
   parsed: ParsedLyrics | null
   live: boolean
+  onRetry?: () => void
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const showLoading = useDelayedFlag(view.status === 'loading', 140)
   const canSweep = live && view.status === 'content' && view.synced && view.index >= 0 && Boolean(parsed?.synced)
   const tokens = useMemo(
     () => (canSweep ? tokenizeLyricText(view.current) : null),
@@ -226,12 +230,20 @@ function ShuageLyrics({
 
   return (
     <div className={`shuage-lyrics${live ? ' is-live' : ' is-preview'}`} ref={rootRef}>
-      {view.status === 'loading' && (
+      {view.status === 'loading' && showLoading && (
         <div className="shuage-lyric-state shuage-lyric-loading">
           <QqLoading compact label="歌词加载中…" />
         </div>
       )}
+      {view.status === 'loading' && !showLoading && (
+        <p className="shuage-lyric-state shuage-lyric-loading-hold" aria-hidden="true">&nbsp;</p>
+      )}
       {view.status === 'empty' && <p className="shuage-lyric-state">暂无歌词</p>}
+      {view.status === 'error' && (
+        <button type="button" className="shuage-lyric-state shuage-lyric-error" onClick={onRetry} disabled={!live || !onRetry}>
+          歌词加载失败，点击重试
+        </button>
+      )}
       {view.status === 'content' && (
         <>
           {view.prev && <p className="shuage-lyric-prev">{view.prev}</p>}
@@ -269,6 +281,7 @@ interface FeedPageProps {
   onHeart?: () => void
   onSearch?: () => void
   onLyricMatch?: () => void
+  onRetryLyric?: () => void
   onDownload?: () => void
   onComments?: () => void
   onMore?: (e: React.MouseEvent) => void
@@ -295,6 +308,7 @@ function FeedPage({
   onHeart,
   onSearch,
   onLyricMatch,
+  onRetryLyric,
   onDownload,
   onComments,
   onMore,
@@ -359,7 +373,7 @@ function FeedPage({
             </svg>
           </button>
         </div>
-        <ShuageLyrics view={lyricView} parsed={lyricParsed} live={interactive} />
+        <ShuageLyrics view={lyricView} parsed={lyricParsed} live={interactive} onRetry={onRetryLyric} />
       </div>
 
       <div className="shuage-spacer" />
@@ -536,6 +550,7 @@ export function ShuageFeed({
           (!lyricCache[key] && !useLyricsStore.getState().errors[key])
       )
       if (loading) return emptyView('loading', '歌词加载中…')
+      if (useLyricsStore.getState().errors[key]) return emptyView('error', '歌词加载失败')
       return emptyView('empty')
     }
     if (!parsed.synced) {
@@ -598,7 +613,7 @@ export function ShuageFeed({
       if (!parsed || !parsed.lines.length) {
         const state = useLyricsStore.getState()
         const loading = Boolean(state.loading[k] || (!state.cache[k] && !state.errors[k]))
-        return `${k}|${loading ? 'loading' : 'empty'}`
+        return `${k}|${loading ? 'loading' : state.errors[k] ? 'error' : 'empty'}`
       }
       const win = getLyricWindow(parsed, usePlayerStore.getState().currentTime || 0)
       return `${k}|${win.index}|${win.current}|${win.translation || ''}`
@@ -1176,6 +1191,7 @@ export function ShuageFeed({
         durationLabel={feedTime(tDuration / 1000)}
         interactive={active}
         onArtClick={active ? () => togglePlay().catch(() => undefined) : undefined}
+        onRetryLyric={active ? () => useLyricsStore.getState().reload(t).catch(() => undefined) : undefined}
         onHeart={active ? () => toggleHeart(t) : undefined}
         onSearch={active ? () => navigate({ name: 'search', query: t.name }) : undefined}
         onLyricMatch={active ? () => openLyricMatch(t) : undefined}

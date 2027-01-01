@@ -13,7 +13,7 @@ import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { LocalCleanupSheet } from '@/components/LocalCleanupSheet'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
 import { VirtualList, type VirtualListHandle } from '@/components/VirtualList'
-import { FolderOpen, Image as ImageIcon, Loader2, Plus, X } from 'lucide-react'
+import { FolderOpen, Image as ImageIcon, Loader2, Plus, Sparkles, X } from 'lucide-react'
 import type { CoverCandidate } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
 import {
@@ -145,11 +145,15 @@ export function MobileLocalPage() {
       const sameSet =
         prevTracks.length === res.tracks.length &&
         res.tracks.every((t: Track) => prevIds.has(`${t.filePath || ''}|${t.id}`))
+      const nextKeys = new Set(res.tracks.map((t: Track) => `${t.filePath || ''}|${t.id}`))
+      const addedCount = res.tracks.filter((t: Track) => !prevIds.has(`${t.filePath || ''}|${t.id}`)).length
+      const removedCount = prevTracks.filter((t: Track) => !nextKeys.has(`${t.filePath || ''}|${t.id}`)).length
       // 静默刷新且曲目集合未变化：不更新 lastScanAt，避免已加载的分页/列表被重置或闪动
       setLocalTracks(res.tracks, silent && sameSet ? libState.lastScanAt || Date.now() : Date.now())
       if (!silent) {
         const scope = folders.length ? `所选 ${folders.length} 个文件夹中` : ''
-        toast.success('扫描完成', `${scope}共找到 ${res.tracks.length} 首歌曲${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
+        const delta = `${addedCount ? `，新增 ${addedCount} 首` : ''}${removedCount ? `，移除 ${removedCount} 首` : ''}`
+        toast.success('扫描完成', `${scope}共找到 ${res.tracks.length} 首歌曲${delta}${res.skipped ? `，跳过 ${res.skipped} 个无效文件` : ''}`)
       }
     } catch (err) {
       if (!silent) toast.error('扫描本地音乐失败', safeError(err))
@@ -216,6 +220,28 @@ export function MobileLocalPage() {
     return () => window.clearTimeout(timer)
     // 每次进入本地音乐页自动静默刷新新歌，无需用户手动点扫描
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const checkNow = () => {
+      if (scanningRef.current || document.visibilityState !== 'visible') return
+      // 触发原生层轻量签名对账：只比较 MediaStore 的 _ID/路径/大小/时长，不重扫整库标签。
+      try {
+        Promise.resolve((window.pulque.local as any).checkChanges?.()).catch(() => undefined)
+      } catch {
+        // ignore
+      }
+    }
+    // 本地页可见期间低频轮询，异步写入/外部拷贝落盘后即使广播有延迟也能在数秒内自动出现
+    const timer = window.setInterval(checkNow, 3500)
+    window.addEventListener('focus', checkNow)
+    document.addEventListener('visibilitychange', checkNow)
+    checkNow()
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', checkNow)
+      document.removeEventListener('visibilitychange', checkNow)
+    }
   }, [])
 
   useEffect(() => {
@@ -556,19 +582,34 @@ export function MobileLocalPage() {
         </div>
       )}
 
-      <div className="qq-local-status" onClick={() => (pausedCount > 0 ? navigate({ name: 'downloads' }) : undefined)}>
-        {pausedCount > 0 ? <QqPauseBars size={26} /> : <QqNote size={26} />}
-        <span>
-          {pausedCount > 0
-            ? `${pausedCount} 首歌曲暂停下载`
-            : scanning
-              ? progress?.total
-                ? `正在扫描 ${progress.current} / ${progress.total}`
-                : '正在准备扫描本地音乐…'
-              : stats.count
-                ? `共 ${stats.count} 首本地歌曲 · ${formatDuration(stats.duration)}`
-                : '尚未扫描本地音乐'}
-        </span>
+      <div className="qq-local-status-row">
+        <div className="qq-local-status" onClick={() => (pausedCount > 0 ? navigate({ name: 'downloads' }) : undefined)}>
+          {pausedCount > 0 ? <QqPauseBars size={26} /> : <QqNote size={26} />}
+          <span>
+            {pausedCount > 0
+              ? `${pausedCount} 首歌曲暂停下载`
+              : scanning
+                ? progress?.total
+                  ? `正在扫描 ${progress.current} / ${progress.total}`
+                  : '正在准备扫描本地音乐…'
+                : stats.count
+                  ? `共 ${stats.count} 首本地歌曲 · ${formatDuration(stats.duration)}`
+                  : '尚未扫描本地音乐'}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="qq-local-rescan-btn"
+          onClick={() => {
+            if (scanning) return
+            runScan().catch(() => undefined)
+          }}
+          disabled={scanning}
+          aria-label="重新扫描本地音乐"
+        >
+          {scanning ? <Loader2 size={17} className="spin" /> : <QqRefresh size={18} />}
+          <span>{scanning ? '扫描中…' : '重新扫描'}</span>
+        </button>
       </div>
 
       <div className="qq-local-tip">
@@ -627,7 +668,7 @@ export function MobileLocalPage() {
           >
             {matchingCovers ? <Loader2 size={26} className="spin" /> : <ImageIcon size={27} />}
           </button>
-          <button type="button" onClick={() => setCleanupOpen(true)} aria-label="体检清理"><QqRefresh size={30} /></button>
+          <button type="button" onClick={() => setCleanupOpen(true)} aria-label="体检清理" title="体检清理"><Sparkles size={26} /></button>
           <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqCheckList size={30} /></button>
         </div>
       </div>

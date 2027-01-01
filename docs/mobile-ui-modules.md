@@ -168,9 +168,23 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 ## 13. 全屏封面查看器与「更换歌曲封面」子窗口（1.8.5）
 
 - **交互链路**：播放页长按封面（480ms，移动 >10px 取消）→ `ImageViewerModal variant="cover"` 全屏大图预览；图片下方显示歌名/歌手，底部左右等宽双按钮：左「更换封面」（次按钮玻璃底）、右「保存封面」（主按钮白底）。点空白/关闭按钮/系统返回/横向滑动退出查看器。
-- **层次关系**：查看器打开时点「更换封面」先关闭查看器再进入 `CoverPickerSheet`（避免全屏查看器 z-index 压住底部弹层）；在选择封面、恢复默认、点关闭/返回后都会回到大图查看器，再返回才离开到播放页。
-- **更换封面子窗口** `components/CoverPickerSheet.tsx`：暗色玻璃渐变面板（`#22242a → #16171c → #0d0e12`，顶部 28px 圆角 + 顶部抓条），包含标题/副标题、当前封面卡片（92px 大图 + 当前封面胶囊 + 歌名/歌手/专辑 + 「自定义封面/音源默认封面」状态 + 恢复音源默认或正在使用提示）、「更多封面」计数与三列圆角封面网格。加载时用 QqLoading + 6 格 shimmer 骨架而不是黑框；失败/无候选有独立状态图标与重新检索按钮；点选候选立即写入 `setCoverOverride` 并同步、返回大图查看器，恢复默认清除覆盖。
+- **层次关系**：查看器打开时点「更换封面」先关闭查看器再进入 `CoverPickerSheet`；点选候选或恢复默认后直接关闭子窗口并回到播放主界面（1.8.6 起不再回到全屏查看器）；点关闭/返回/横滑取消则回到大图查看器。
+- **更换封面子窗口** `components/CoverPickerSheet.tsx`：暗色玻璃渐变面板（`#22242a → #16171c → #0d0e12`，顶部 28px 圆角 + 顶部抓条），包含标题/副标题、当前封面卡片（92px 大图 + 当前封面胶囊 + 歌名/歌手/专辑 + 「自定义封面/音源默认封面」状态 + 恢复音源默认或正在使用提示）、「更多封面」计数与三列圆角封面网格。加载时仅使用全站统一 `QqLoading`（以播放页歌词加载为基准的 18px 律动柱 + 14px 文案，不再叠加 skeleton shimmer）；失败/无候选有独立状态图标与重新检索按钮；候选先经质量治理再由用户点选，点选后立即写入 `setCoverOverride` 并同步。
 - **CSS 约定**：查看器样式集中在 `.qq-cover-viewer` 段、子窗口集中在 `.cover-picker-*` 段（mobile.css 末尾）；不要复用旧 `.mobile-cover-sheet` 的紧凑列表样式。
+
+## 14. 1.8.6：加载动效统一、本地增量、歌词失败态、封面治理、队列定位与长按复制
+
+- **加载动效统一**：`QqLoading` 默认尺寸改为真实 px（不再依赖可能不存在的 `--u` 缩成 8.5px）：紧凑型 18px 柱高 / 4px 宽 / 3.5px 间距 / 14px 字；页面级 30px 柱高 / 7px 宽 / 16px 字。各页面特殊覆盖（搜索内联、评论抽屉、封面检索、详情内联、刷歌、播放页预览、歌词页）统一收敛到该标准；`cover-picker` 骨架屏移除，加载只用 `QqLoading`。
+- **加载延迟**：`lib/useDelayedLoading.ts` 的 `useDelayedFlag(active, 150)` 用于本地歌词加载，150ms 内完成不显示加载动效；等待期间渲染占位 `.lyrics-loading-hold` / `preview-hold`，绝不先闪「暂无歌词」。
+- **歌词状态分离**：`lib/localResources.ts` 的 `readLocalLyricResourceDetailed` 返回 `{ raw, failed, error }`，读盘/内嵌异常不再被吞成空歌词；`store/lyrics.ts` 把本地读取失败、本地歌词格式无法解析、线上超时/异常写入 `errors[key]`，成功返回空结果才进入「暂无歌词」。`LyricsView` 新增 `errorDetail` 显示失败原因与「重试加载」；`MobileFullPlayer` 预览、`FullPlayer`、`NowPlayingPanel`、`ShuageFeed`、`LyricsView` 全部分离失败/空态并提供 `reload`。
+- **QA 调试开关**：`lib/lyricDebug.ts` 存 `pq_lyrics_qa_mode`（`slow/empty/error`）；设置页版本行连点 7 次解锁 QA 工具栏，切换立即重载当前歌词；`store/lyrics.fetch` 最先拦截，便于任意歌曲验收慢加载/空态/失败与重试。
+- **本地重新扫描与增量**：`MobileLocalPage` 状态行右侧新增明显「重新扫描」胶囊按钮（原工具栏刷新图标改为体检清理的 Sparkles，避免语义混淆）；扫描 toast 报告新增/移除数量。原生插件新增 `checkAudioChanges`（`triggerAudioDiffAsync` 轻量签名对账），本地页可见期间每 3.5s 调用 + focus/visibility 立即调用；`mobileLocal.checkChanges` / `shim.local.checkChanges` 提供桥接，旧版原生无该方法静默忽略。
+- **封面候选治理与来源** `shared/coverSources.ts`：`coverMatchScore` 在 `isSameSongForCover` 基础上叠加歌名精确/歌手吻合/专辑一致/时长一致置信度；剔除占位图、歌手头像、Karaoke/伴奏/Remix/Live、热歌合集/慢摇专辑；`fetchExtraCoverSources` 并行拉取 QQ/酷狗/咪咕/Apple Music(iTunes)/Deezer，单源超时/失败静默跳过。移动端 `src/mobile/api.ts` 与桌面 `src/main/api.ts` 的 `coverCandidates` 共用该模块并升级缓存 key；`describeCoverResolution` 增加 `1000x1000bb`、`/stdmusic/480/`、`/albumcover/500/` 识别。
+- **播放队列自动定位**：`MobileQueueList` 挂载/当前曲目变化时，在 rAF 与 70/220/480ms 后调用 `VirtualListHandle.scrollToIndex(index,{align:'center',behavior:'auto'})`，等底部弹层布局稳定后把当前歌曲居中。
+- **长按复制**：`lib/longPressCopy.ts` 提供 `useLongPressCopy`（460ms 触发，移动 >10px 取消，contextmenu 阻止，`consumeLongPress` 吞掉按钮 click）；播放页封面/歌词页标题、歌手名（单歌手）与歌曲详情页标题/歌手行绑定长按直接复制并 toast「已复制歌名/歌手名」，不弹菜单。Android 端新增 `PulqueNative.copyText`（ClipboardManager，主线程执行）经 `window.pulque.app.copyText` 调用，避免 WebView 在长按定时器后因用户手势失效拒绝剪贴板。
+- **歌词翻译开关居中修复**：`LyricsView` 增加 `useLayoutEffect([showTranslation, activeIndex, parsed, autoScroll, active, scrollRatio])`，翻译开关增删译文改变整列高度时，在浏览器绘制前同步重算当前行 offsetTop 并直接写入 `container.scrollTop`（取消进行中的平滑滚动动画），当前高亮行立即保持页面中心，不再等下一句换行才回正；长歌词横向测量 effect 依赖同步加入 `showTranslation`。
+- **性能分级** `lib/usePerfTier.ts`：播放器打开 1.5s 后采样约 1.8s rAF 帧间隔，平均帧间隔 >38ms 或 >45% 帧 >34ms 才标记 low（避免把正常设备误降档）；low 档仅隐藏一层 pqq-orb-3 与扫光并略降背景画布透明度，保留其余动效与过渡；结果写入 sessionStorage。
+- **验收流程**：见 `docs/mobile-qa-acceptance.md` 与 `scripts/qa-screenshot.ps1`；视觉验收以 ADB screencap 为准。
 
 
 

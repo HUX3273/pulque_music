@@ -5,7 +5,7 @@ import { isLocalCoverUrl } from '@shared/cover'
 
 const rawLyricCache = new Map<string, string>()
 const MAX_RAW_LYRIC_ENTRIES = 80
-const localLyricInflight = new Map<string, Promise<string>>()
+const localLyricInflight = new Map<string, Promise<{ raw: string; failed: boolean; error?: string }>>()
 const localCoverInflight = new Map<string, Promise<string>>()
 // 本地封面探测结果缓存：'' 表示已确认本地文件内嵌/同目录都没有封面，允许回退线上匹配；
 // 未命中该缓存表示尚未探测，播放页/列表必须先做本地判断，不能提前请求线上封面。
@@ -83,35 +83,49 @@ export async function ensureLocalCoverResource(track: Pick<Track, 'source' | 'id
   return pending
 }
 
-/** 读取本地歌曲自带歌词：优先同目录 .lrc，其次音频内嵌歌词；结果做短内存缓存，避免重复读盘。 */
-export async function readLocalLyricResource(
+export interface LocalLyricReadResult {
+  raw: string
+  /** 读取通道真实报错（区别于确认没有本地歌词资源）；用于「加载失败」与「暂无歌词」彻底分离 */
+  failed: boolean
+  error?: string
+}
+
+/** 读取本地歌曲自带歌词并保留失败信息：优先同目录 .lrc，其次音频内嵌歌词。 */
+export async function readLocalLyricResourceDetailed(
   track: Pick<Track, 'source' | 'filePath'> | null | undefined,
   fresh = false
-): Promise<string> {
-  if (!track || track.source !== 'local' || !track.filePath) return ''
+): Promise<LocalLyricReadResult> {
+  if (!track || track.source !== 'local' || !track.filePath) return { raw: '', failed: false }
   const key = track.filePath
   if (!fresh) {
     const hit = rawLyricCache.get(key)
-    if (hit !== undefined) return hit
+    if (hit !== undefined) return { raw: hit, failed: false }
     const pendingHit = localLyricInflight.get(key)
     if (pendingHit) return pendingHit
   }
-  if (typeof window === 'undefined') return ''
+  if (typeof window === 'undefined') return { raw: '', failed: false }
   const local = (window as any).pulque?.local
-  if (!local) return ''
-  const pending = (async () => {
+  if (!local) return { raw: '', failed: false }
+  const pending = (async (): Promise<LocalLyricReadResult> => {
     let raw = ''
+    let firstError = ''
+    let embeddedError = ''
     try {
       raw = String((await local.getLyric(track.filePath)) || '')
-    } catch {
-      raw = ''
+    } catch (err) {
+      firstError = String((err as any)?.message || err || '读取本地歌词失败')
     }
     if (!raw && typeof local.readEmbeddedLyric === 'function') {
       try {
         raw = String((await local.readEmbeddedLyric(track.filePath)) || '')
-      } catch {
-        raw = ''
+      } catch (err) {
+        embeddedError = String((err as any)?.message || err || '读取内嵌歌词失败')
       }
+    }
+    const failed = !raw && Boolean(firstError) && (Boolean(embeddedError) || typeof local.readEmbeddedLyric !== 'function')
+    if (failed) {
+      // 失败结果不写入负缓存，用户点击重试时会真实重新读盘/读内嵌歌词。
+      return { raw: '', failed: true, error: embeddedError || firstError || '读取本地歌词失败' }
     }
     // 正负结果都进短缓存：没有本地歌词的歌曲也记住“已检查”，避免每次 fetch 都重复读盘/解内嵌歌词。
     if (rawLyricCache.has(key)) rawLyricCache.delete(key)
@@ -121,7 +135,7 @@ export async function readLocalLyricResource(
       if (first === undefined) break
       rawLyricCache.delete(first)
     }
-    return raw
+    return { raw, failed: false }
   })()
   localLyricInflight.set(key, pending)
   try {
@@ -129,6 +143,14 @@ export async function readLocalLyricResource(
   } finally {
     if (localLyricInflight.get(key) === pending) localLyricInflight.delete(key)
   }
+}
+
+/** 读取本地歌曲自带歌词（兼容旧调用方，仅返回原始文本） */
+export async function readLocalLyricResource(
+  track: Pick<Track, 'source' | 'filePath'> | null | undefined,
+  fresh = false
+): Promise<string> {
+  return (await readLocalLyricResourceDetailed(track, fresh)).raw
 }
 
 export function clearLocalLyricResourceCache(): void {

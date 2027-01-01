@@ -110,13 +110,8 @@ export function CoverPickerSheet({
           </div>
 
           {loading ? (
-            <div className="cover-picker-state is-loading">
+            <div className="cover-picker-state is-loading" role="status" aria-live="polite">
               <QqLoading compact label="正在检索多源高清封面…" />
-              <div className="cover-picker-skeleton-grid" aria-hidden="true">
-                {Array.from({ length: 6 }).map((_, index) => (
-                  <span key={index} className="cover-picker-skeleton" style={{ animationDelay: `${index * 0.09}s` }} />
-                ))}
-              </div>
             </div>
           ) : error ? (
             <div className="cover-picker-state">

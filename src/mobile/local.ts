@@ -146,6 +146,16 @@ export const mobileLocal = {
     }
   },
 
+  /** 主动触发一次轻量 MediaStore 签名对账（本地页可见时低频轮询，发现外部增删改后增量推送）。 */
+  async checkChanges(): Promise<void> {
+    ensureAudioChangeSubscription()
+    try {
+      await (PulqueNative as any).checkAudioChanges?.()
+    } catch {
+      // 旧原生版本无该方法时静默忽略
+    }
+  },
+
   onChanged(cb: (event: LocalChangeEvent) => void): () => void {
     changeListeners.add(cb)
     ensureAudioChangeSubscription()

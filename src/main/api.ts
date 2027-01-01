@@ -39,6 +39,7 @@ import {
 import { toSimplified } from '@shared/tradSimp'
 import { resolveFirstAvailable } from '@shared/sourceFallback'
 import { coverQualityScore, describeCoverResolution, isSameSongForCover, pickCoverFromCandidates, upgradeMusicSourceCover, upgradeNeteaseCover } from '@shared/cover'
+import { coverMatchScore, fetchExtraCoverSources } from '@shared/coverSources'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -1681,11 +1682,12 @@ export class MusicApi {
       result.sort((a, b) => b.score - a.score)
       return result
     }
-    const key = `covercands:v2:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${size}`
+    const key = `covercands:v3:${normalizeText(track.name)}:${normalizeText((track.artist || [])[0] || '')}:${normalizeText(track.album || '')}:${Math.round((track.duration || 0) / 5000)}:${size}`
     const others = await this.cached(key, 12 * 60 * 60_000, async () => {
       const list: CoverCandidate[] = []
       const add = (u: string, source: string, sourceLabel: string, score: number) => {
         if (list.some((c) => c.url === u)) return
+        if (list.length >= 18) return
         const resolution = describeCoverResolution(u)
         list.push({ url: u, source, sourceLabel, score, ...(resolution ? { resolution } : {}) })
       }
@@ -1699,11 +1701,11 @@ export class MusicApi {
       ) => {
         const scored: { url: string; score: number }[] = []
         for (const c of items) {
-          if (!c.pic || !isSameSongForCover(track, c)) continue
+          if (!c.pic) continue
           let u = toHttps(c.pic)
           if (!u || (!/^https?:\/\//i.test(u) && !u.startsWith('data:'))) continue
           if (upgrade) u = upgradeMusicSourceCover(u, size)
-          const score = coverQualityScore(u, base)
+          const score = coverMatchScore(track, { name: c.name, artist: c.artist, album: c.album, duration: c.duration }, base, u)
           if (score < 0) continue
           if (!scored.some((x) => x.url === u)) scored.push({ url: u, score })
         }
@@ -1713,13 +1715,14 @@ export class MusicApi {
       const collectMusicFree = (items: Track[], max: number) => {
         const scored: { url: string; score: number; label: string }[] = []
         for (const c of items) {
-          if (!c.pic || !isSameSongForCover(track, c)) continue
+          if (!c.pic) continue
           const u = upgradeMusicSourceCover(toHttps(c.pic), size)
           if (!u || !/^https?:\/\//i.test(u)) continue
-          const score = coverQualityScore(u, 56)
+          const score = coverMatchScore(track, { name: c.name, artist: c.artist, album: c.album, duration: c.duration }, 56, u)
           if (score < 0) continue
           if (!scored.some((x) => x.url === u)) {
-            scored.push({ url: u, score, label: c.mfPlatform || 'MusicFree' })
+            const label = String(c.mfPlatform || 'MusicFree').replace(/^拾光·/, '').replace(/（[^）]*）/g, '') || 'MusicFree'
+            scored.push({ url: u, score, label })
           }
         }
         scored.sort((a, b) => b.score - a.score)
@@ -1736,11 +1739,20 @@ export class MusicApi {
       const mfP = this.isSourceEnabled('musicfree')
         ? withTimeout(this.musicFree.search(query, 24).catch(() => [] as Track[]), 9000, [] as Track[])
         : Promise.resolve([] as Track[])
-      const [ne, fl, jx, mf] = await Promise.all([neP, flP, jxP, mfP])
+      const extraP = fetchExtraCoverSources(
+        track,
+        (url, init, timeoutMs) => this.fetchJson(url, init as RequestInit, timeoutMs),
+        size
+      ).catch(() => [] as CoverCandidate[])
+      const [ne, fl, jx, mf, extra] = await Promise.all([neP, flP, jxP, mfP, extraP])
       collect(ne.items, 'netease', '网易云音乐', 100, true, 2)
       collect(fl.items, 'flac', '无损音乐', 62, true, 2)
       collect(jx.items, 'joox', 'JOOX', 74, true, 2)
-      collectMusicFree(mf, 6)
+      collectMusicFree(mf, 4)
+      for (const c of extra) {
+        if (!c?.url || list.some((x) => x.url === c.url)) continue
+        add(c.url, c.source, c.sourceLabel, c.score)
+      }
       list.sort((a, b) => b.score - a.score)
       return list
     })

@@ -10,7 +10,8 @@ import {
 import { LYRICS_PARSER_VERSION, hasReversedChineseEnglishBilingual, parseLyrics, type ParsedLyrics } from '@/lib/lrc'
 import { safeError } from '@/lib/utils'
 import { clearOnlineMatchCache, favoriteKey, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
-import { readLocalLyricResource } from '@/lib/localResources'
+import { readLocalLyricResourceDetailed } from '@/lib/localResources'
+import { getLyricDebugMode } from '@/lib/lyricDebug'
 import { useLibraryStore } from './library'
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -338,6 +339,48 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     }
     const key = lyricKey(track)
     const pKey = persistedLyricKey(track)
+    // QA 调试模式：在进入任何缓存/本地 LRC/线上逻辑之前拦截，保证可真实验收慢加载、无歌词与失败态。
+    const debugMode = getLyricDebugMode()
+    if (debugMode !== 'off') {
+      const snapshot = get().cache[key] || loadPersistedLyric(pKey) || loadPersistedLyric(key)
+      if (!force && get().loading[key] && !snapshot) return
+      set((s) => {
+        const cache = { ...s.cache }
+        delete cache[key]
+        return {
+          cache,
+          loading: { ...s.loading, [key]: true },
+          errors: { ...s.errors, [key]: '' }
+        }
+      })
+      if (debugMode === 'slow') {
+        await new Promise<void>((resolve) => setTimeout(resolve, 3500))
+        if (snapshot) {
+          set((s) => ({
+            cache: { ...s.cache, [key]: snapshot },
+            loading: { ...s.loading, [key]: false },
+            errors: { ...s.errors, [key]: '' }
+          }))
+          return
+        }
+        // 没有缓存快照：解除 loading 拦截后继续真实加载流程，UI 仍保持加载动效直到真实结果返回
+        set((s) => ({ loading: { ...s.loading, [key]: false } }))
+      } else if (debugMode === 'empty') {
+        set((s) => ({
+          cache: { ...s.cache, [key]: parseLyrics('') },
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '' }
+        }))
+        return
+      } else if (debugMode === 'error') {
+        set((s) => ({
+          cache: { ...s.cache, [key]: parseLyrics('') },
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '模拟歌词加载失败（调试模式）' }
+        }))
+        return
+      }
+    }
     const state = get()
     const override = useLibraryStore.getState().lyricOverrides?.[favoriteKey(track)]
     if (override && override.lyric) {
@@ -354,6 +397,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     // 本地歌曲自身有歌词资源（同目录 .lrc 或音频内嵌歌词）时必须优先使用，
     // 不能被旧持久化缓存或线上匹配覆盖，也不因元数据“纯音乐”误判而跳过本地歌词。
     let localLoadStarted = false
+    let localRawInvalid = false
     if (track.source === 'local' && track.filePath) {
       const before = get()
       if (!force && before.loading[key]) return
@@ -364,7 +408,18 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           errors: { ...s.errors, [key]: '' }
         }))
       }
-      const raw = await readLocalLyricResource(track, force)
+      const localRead = await readLocalLyricResourceDetailed(track, force)
+      if (localRead.failed) {
+        // 读盘/权限/文件损坏属于「加载失败」，不能静默降级成「暂无歌词」
+        const current = get()
+        set({
+          cache: { ...current.cache, [key]: parseLyrics('') },
+          loading: { ...current.loading, [key]: false },
+          errors: { ...current.errors, [key]: localRead.error || '读取本地歌词失败，点击重试' }
+        })
+        return
+      }
+      const raw = localRead.raw
       if (raw) {
         const localParsed = isInstrumentalLyric(raw) ? instrumentalParsed() : parseLyrics(raw, '', track)
         if (localParsed.lines.length) {
@@ -377,6 +432,8 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           })
           return
         }
+        // 本地歌词文件存在但格式/编码异常：先尝试线上匹配，若仍无可用歌词则展示可重试的加载失败态
+        localRawInvalid = true
       }
       // 本地没有可用歌词时保持 loading，让下方线上匹配/纯音乐分支接管，期间 UI 显示加载动效而不是“暂无歌词”
     }
@@ -420,27 +477,43 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
       }
     }
     if (!force && persisted) {
+      const current = get()
       set({
-        cache: { ...state.cache, [key]: persisted },
-        loading: { ...state.loading, [key]: false },
-        errors: { ...state.errors, [key]: '' }
+        cache: { ...current.cache, [key]: persisted },
+        loading: { ...current.loading, [key]: false },
+        errors: { ...current.errors, [key]: '' }
       })
       return
     }
-    set({ loading: { ...state.loading, [key]: true }, errors: { ...state.errors, [key]: '' } })
+    set((s) => ({ loading: { ...s.loading, [key]: true }, errors: { ...s.errors, [key]: '' } }))
     try {
       const api = window.pulque.api as any
-      const fetchOnlineLyric = async (onlineTrack: Track) => {
+      type OnlineLyricAttempt = {
+        ok: boolean
+        value?: { lyric?: string; tlyric?: string }
+        error?: string
+        timeout?: boolean
+      }
+      // 区分「接口正常返回空歌词（确实没有歌词）」与「网络异常/超时（加载失败，可重试）」
+      const attempt = (promise: Promise<any>, timeoutMs: number): Promise<OnlineLyricAttempt> =>
+        withTimeout(
+          Promise.resolve(promise)
+            .then((value) => ({ ok: true, value: value || {} }) as OnlineLyricAttempt)
+            .catch((err) => ({ ok: false, error: safeError(err) || '歌词请求失败' }) as OnlineLyricAttempt),
+          timeoutMs,
+          { ok: false, timeout: true } as OnlineLyricAttempt
+        )
+      const fetchOnlineLyric = async (onlineTrack: Track): Promise<OnlineLyricAttempt> => {
         if (force && typeof api.lyricReload === 'function') {
-          return await withTimeout(api.lyricReload(onlineTrack), 10000, { lyric: '', tlyric: '' })
+          return await attempt(api.lyricReload(onlineTrack), 10000)
         }
         // MusicFree 插件歌词本身已可能耗时数秒，不再先快取超时再重试一次，避免双倍等待
         const fastSupported = onlineTrack.source === 'netease'
         if (fastSupported && typeof api.lyricFast === 'function') {
-          const fast = await withTimeout(api.lyricFast(onlineTrack), 3500, { lyric: '', tlyric: '' })
-          if (fast?.lyric) return fast
+          const fast = await attempt(api.lyricFast(onlineTrack), 3500)
+          if (fast.ok && fast.value?.lyric) return fast
         }
-        return await withTimeout(api.lyric(onlineTrack), 9000, { lyric: '', tlyric: '' })
+        return await attempt(api.lyric(onlineTrack), 9000)
       }
       const work = (async (): Promise<ParsedLyrics> => {
         if (track.source === 'local') {
@@ -465,12 +538,18 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
             : detail?.match || null
           if (!onlineTrack) return parsed
           const res = await fetchOnlineLyric(onlineTrack)
-          if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
-          return parseLyrics(res?.lyric || '', res?.tlyric || '', onlineTrack)
+          if (!res.ok) {
+            throw new Error(res.timeout ? '歌词加载超时，点击重试' : res.error || '歌词加载失败，点击重试')
+          }
+          if (isInstrumentalLyricResult(res.value?.lyric, res.value?.tlyric)) return instrumentalParsed()
+          return parseLyrics(res.value?.lyric || '', res.value?.tlyric || '', onlineTrack)
         }
         const res = await fetchOnlineLyric(track)
-        if (isInstrumentalLyricResult(res?.lyric, res?.tlyric)) return instrumentalParsed()
-        return parseLyrics(res?.lyric || '', res?.tlyric || '', track)
+        if (!res.ok) {
+          throw new Error(res.timeout ? '歌词加载超时，点击重试' : res.error || '歌词加载失败，点击重试')
+        }
+        if (isInstrumentalLyricResult(res.value?.lyric, res.value?.tlyric)) return instrumentalParsed()
+        return parseLyrics(res.value?.lyric || '', res.value?.tlyric || '', track)
       })()
       const parsed = await withTimeout(work, force ? 14000 : 10000, null as ParsedLyrics | null)
       if (!parsed) {
@@ -489,10 +568,20 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
         }))
         return
       }
+      if (localRawInvalid && !parsed.lines.length) {
+        // 本地歌词文件存在但无法解析、线上也没有可用结果：属于加载失败而非真正无歌词
+        set((s) => ({
+          cache: { ...s.cache, [key]: parsed },
+          loading: { ...s.loading, [key]: false },
+          errors: { ...s.errors, [key]: '本地歌词格式无法解析，点击重试' }
+        }))
+        return
+      }
       savePersistedLyric(persistedLyricKey(track), parsed)
       set((s) => ({
         cache: { ...s.cache, [key]: parsed },
-        loading: { ...s.loading, [key]: false }
+        loading: { ...s.loading, [key]: false },
+        errors: { ...s.errors, [key]: '' }
       }))
     } catch (err) {
       if (persisted) {
