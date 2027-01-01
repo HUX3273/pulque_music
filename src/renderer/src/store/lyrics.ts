@@ -41,6 +41,26 @@ export function lyricKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}:${track.id}`
 }
 
+/**
+ * 歌词加载态统一判定：只要尚未得到确定的解析结果（缓存）且没有报错，就应展示加载动效，
+ * 不能把“还没加载完”误显示成“暂无歌词”。真正无歌词时 fetch 会写入空 lines 的缓存对象，
+ * 此时返回 false，界面才显示“暂无歌词”。
+ */
+export function isLyricLoadingState(
+  state: {
+    cache: Record<string, ParsedLyrics>
+    loading: Record<string, boolean>
+    errors: Record<string, string>
+  },
+  track: Pick<Track, 'source' | 'id'> | null | undefined
+): boolean {
+  if (!track) return false
+  const key = lyricKey(track)
+  if (state.cache[key]) return false
+  if (state.loading[key]) return true
+  return !state.errors[key]
+}
+
 const LEGACY_LYRIC_KEY = 'pulque_lyrics_cache_v1'
 const LYRIC_PREF_KEY = 'qiyin_lyrics_cache_v2'
 const MAX_PERSISTED_LYRICS = 160
@@ -333,7 +353,17 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
     }
     // 本地歌曲自身有歌词资源（同目录 .lrc 或音频内嵌歌词）时必须优先使用，
     // 不能被旧持久化缓存或线上匹配覆盖，也不因元数据“纯音乐”误判而跳过本地歌词。
+    let localLoadStarted = false
     if (track.source === 'local' && track.filePath) {
+      const before = get()
+      if (!force && before.loading[key]) return
+      if (force || !before.cache[key]) {
+        localLoadStarted = true
+        set((s) => ({
+          loading: { ...s.loading, [key]: true },
+          errors: { ...s.errors, [key]: '' }
+        }))
+      }
       const raw = await readLocalLyricResource(track, force)
       if (raw) {
         const localParsed = isInstrumentalLyric(raw) ? instrumentalParsed() : parseLyrics(raw, '', track)
@@ -348,29 +378,37 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
           return
         }
       }
+      // 本地没有可用歌词时保持 loading，让下方线上匹配/纯音乐分支接管，期间 UI 显示加载动效而不是“暂无歌词”
     }
     // 纯音乐不请求任何歌词接口，直接展示占位文案
     if (isInstrumentalTrack(track)) {
       if (!force) {
         const cur = get()
-        if (cur.cache[key] || cur.loading[key]) return
+        if (cur.cache[key]) {
+          if (cur.loading[key] || cur.errors[key]) {
+            set((s) => ({
+              loading: { ...s.loading, [key]: false },
+              errors: { ...s.errors, [key]: '' }
+            }))
+          }
+          return
+        }
+        if (cur.loading[key] && !localLoadStarted) return
       }
       const parsed = instrumentalParsed()
       const current = get()
-      if (force || !current.cache[key] || current.cache[key].raw !== parsed.raw) {
-        set({
-          cache: { ...current.cache, [key]: parsed },
-          loading: { ...current.loading, [key]: false },
-          errors: { ...current.errors, [key]: '' }
-        })
-      }
+      set({
+        cache: { ...current.cache, [key]: parsed },
+        loading: { ...current.loading, [key]: false },
+        errors: { ...current.errors, [key]: '' }
+      })
       savePersistedLyric(pKey, parsed)
       return
     }
     // 本地歌词读取是异步的：期间可能已有另一个组件对同一首歌发起了 fetch 并写入了 loading/cache。
     // 必须用最新状态再检查一次，避免同一切歌瞬间重复触发线上匹配与歌词请求。
     const fresh = get()
-    if (!force && (fresh.cache[key] || fresh.loading[key])) return
+    if (!force && !localLoadStarted && (fresh.cache[key] || fresh.loading[key])) return
     let persisted = loadPersistedLyric(pKey)
     if (!persisted && pKey !== key) {
       // 兼容旧版按 local:id 存的缓存：迁移到稳定文件键，不重新联网
@@ -507,7 +545,7 @@ export const useLyricsStore = create<LyricsState>((set, get) => ({
   },
   isLoading: (track) => {
     if (!track) return false
-    return Boolean(get().loading[lyricKey(track)])
+    return isLyricLoadingState(get(), track)
   },
   getError: (track) => {
     if (!track) return ''

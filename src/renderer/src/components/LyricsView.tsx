@@ -448,9 +448,9 @@ export function LyricsView({
 
   if (loading) {
     return (
-      <div className={cn('lyrics-view', `lyrics-${variant}`, className)} style={rootStyle}>
+      <div className={cn('lyrics-view', 'lyrics-loading', `lyrics-${variant}`, className)} style={rootStyle}>
         <div className="lyrics-loading-wrap">
-          <QqLoading compact label="正在载入歌词…" />
+          <QqLoading compact label="歌词加载中…" />
         </div>
       </div>
     )

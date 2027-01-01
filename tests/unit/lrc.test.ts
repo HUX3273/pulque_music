@@ -171,6 +171,116 @@ describe('parseLyrics', () => {
     expect(parsed.lines[0].text).toBe('中文原文')
     expect(parsed.lines[0].translation).toBe('English translation')
   })
+
+  it('aligns Kuwo shifted local LRC (translation before next original) with correct English main lyrics', () => {
+    const lrc = [
+      '[00:00.00]Ferrari - Bebe Rexha',
+      '[00:11.17]Every day is a blur',
+      '[00:14.57]每一天都挺混沌的',
+      '[00:14.57]Sometimes I can\'t tell what day it is',
+      '[00:18.48]有时候我都不知道是何年何月',
+      '[00:18.48]Don\'t know what day it is',
+      '[00:20.74]不知道日子过到了哪里去',
+      '[00:20.74]Can you tell me what day it is?',
+      '[00:23.80]要不你给说说，今天啥日期?',
+      '[00:23.80]Life\'s passing by',
+      '[00:27.14]时光如白驹过隙',
+      '[00:27.14]\'Cause I\'m out chasing empty highs',
+      '[00:30.59]因为我眼高手低啊',
+      '[00:30.59]Every hello just means goodbye',
+      '[00:33.44]说你好的意义只是为了告别',
+      '[00:33.44]But I\'m looking for more this time',
+      '[00:36.84]但我希望能有更多交流啊'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Ferrari', artist: ['Bebe Rexha'], album: '未知专辑' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['Ferrari - Bebe Rexha', undefined],
+      ['Every day is a blur', '每一天都挺混沌的'],
+      ["Sometimes I can't tell what day it is", '有时候我都不知道是何年何月'],
+      ["Don't know what day it is", '不知道日子过到了哪里去'],
+      ['Can you tell me what day it is?', '要不你给说说，今天啥日期?'],
+      ["Life's passing by", '时光如白驹过隙'],
+      ["'Cause I'm out chasing empty highs", '因为我眼高手低啊'],
+      ['Every hello just means goodbye', '说你好的意义只是为了告别'],
+      ["But I'm looking for more this time", '但我希望能有更多交流啊']
+    ])
+  })
+
+  it('aligns shifted local LRC where original is listed before previous translation', () => {
+    const lrc = [
+      '[00:00.00]Ferrari - Bebe Rexha',
+      '[00:11.17]Every day is a blur',
+      '[00:14.57]Sometimes I can\'t tell what day it is',
+      '[00:14.57]每一天都挺混沌的',
+      '[00:18.48]Don\'t know what day it is',
+      '[00:18.48]有时候我都不知道是何年何月',
+      '[00:20.74]Can you tell me what day it is?',
+      '[00:20.74]不知道日子过到了哪里去',
+      '[00:23.80]Life\'s passing by',
+      '[00:23.80]要不你给说说，今天啥日期?',
+      '[00:27.14]\'Cause I\'m out chasing empty highs',
+      '[00:27.14]时光如白驹过隙',
+      '[00:30.59]Every hello just means goodbye',
+      '[00:30.59]因为我眼高手低啊',
+      '[00:33.44]But I\'m looking for more this time',
+      '[00:33.44]说你好的意义只是为了告别',
+      '[00:36.84]但我希望能有更多交流啊'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Ferrari', artist: ['Bebe Rexha'], album: '未知专辑' })
+    expect(parsed.lines.slice(1).map((l) => [l.text, l.translation])).toEqual([
+      ['Every day is a blur', '每一天都挺混沌的'],
+      ["Sometimes I can't tell what day it is", '有时候我都不知道是何年何月'],
+      ["Don't know what day it is", '不知道日子过到了哪里去'],
+      ['Can you tell me what day it is?', '要不你给说说，今天啥日期?'],
+      ["Life's passing by", '时光如白驹过隙'],
+      ["'Cause I'm out chasing empty highs", '因为我眼高手低啊'],
+      ['Every hello just means goodbye', '说你好的意义只是为了告别'],
+      ["But I'm looking for more this time", '但我希望能有更多交流啊']
+    ])
+  })
+
+  it('still swaps reversed bilingual lines for English local tracks whose album is the unknown placeholder', () => {
+    const lrc = [
+      '[00:11.17]每一天都挺混沌的',
+      '[00:11.17]Every day is a blur',
+      '[00:14.57]有时候我都不知道是何年何月',
+      '[00:14.57]Sometimes I can\'t tell what day it is'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Ferrari', artist: ['Bebe Rexha'], album: '未知专辑' })
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['Every day is a blur', '每一天都挺混沌的'],
+      ["Sometimes I can't tell what day it is", '有时候我都不知道是何年何月']
+    ])
+  })
+
+  it('uses LRC header metadata to recover English direction when track fields are placeholders', () => {
+    const lrc = [
+      '[ti:Ferrari]',
+      '[ar:Bebe Rexha]',
+      '[00:11.17]每一天都挺混沌的',
+      '[00:11.17]Every day is a blur',
+      '[00:14.57]有时候我都不知道是何年何月',
+      '[00:14.57]Sometimes I can\'t tell what day it is'
+    ].join('\n')
+    const parsed = parseLyrics(lrc, '', { name: 'Ferrari', artist: ['未知歌手'], album: '未知专辑' })
+    expect(parsed.lines[0]).toMatchObject({ text: 'Every day is a blur', translation: '每一天都挺混沌的' })
+  })
+
+  it('uses untranslated English lines as evidence to swap reversed pairs when hint is unavailable', () => {
+    const lrc = [
+      '[00:10.00]你好世界',
+      '[00:10.00]Hello world',
+      '[00:20.00]Whoo, ooh, ooh-ooh',
+      '[00:30.00]再见',
+      '[00:30.00]Goodbye'
+    ].join('\n')
+    const parsed = parseLyrics(lrc)
+    expect(parsed.lines.map((l) => [l.text, l.translation])).toEqual([
+      ['Hello world', '你好世界'],
+      ['Whoo, ooh, ooh-ooh', undefined],
+      ['Goodbye', '再见']
+    ])
+  })
 })
 
 describe('lyric timeline', () => {

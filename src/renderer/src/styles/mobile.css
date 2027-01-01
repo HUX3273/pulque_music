@@ -25872,3 +25872,787 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
 }
 
+/* ============================================================
+   1.8.5 播放/歌词加载态：封面页单行歌词预览与刷歌页统一使用 QqLoading 律动加载，
+   不再在加载期间显示“暂无歌词”；只有确认无歌词后才展示空态文案。
+   ============================================================ */
+.mobile-full-player .mobile-full-lyric-preview > .mobile-full-lyric-preview-loading {
+  /* 覆写上一级歌词扫色规则：该 span 是加载容器，不能被 background-clip:text 的透明字色继承吞掉标签文字 */
+  background-image: none !important;
+  background-clip: border-box !important;
+  -webkit-background-clip: border-box !important;
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.64) !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  white-space: nowrap;
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.64);
+  transform: translateZ(0);
+  will-change: transform;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading.is-compact {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  padding: 0;
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.64);
+  overflow: visible;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-core {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars {
+  display: flex;
+  align-items: center;
+  height: 15px;
+  color: currentColor;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars i {
+  display: block;
+  flex: none;
+  width: 3.5px;
+  height: 100%;
+  border-radius: 999px;
+  background: currentColor;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-bars i + i {
+  margin-left: 3px;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-loading .qq-loading-label {
+  margin-left: 8px;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.64) !important;
+  -webkit-text-fill-color: currentColor !important;
+  overflow: visible;
+  white-space: nowrap;
+  text-overflow: clip;
+  text-shadow: none;
+}
+/* 歌词页加载态：全屏播放器根节点没有 --u，必须显式给 QqLoading 设可读字号，避免按 100vw/1264 缩成 8.5px */
+.lyrics-loading-wrap .qq-loading.is-compact {
+  padding: 4px 0;
+  color: rgba(255, 255, 255, 0.72);
+}
+.lyrics-loading-wrap .qq-loading.is-compact .qq-loading-bars {
+  height: 18px;
+  color: rgba(255, 255, 255, 0.8);
+}
+.lyrics-loading-wrap .qq-loading.is-compact .qq-loading-bars i {
+  width: 4px;
+  border-radius: 999px;
+}
+.lyrics-loading-wrap .qq-loading.is-compact .qq-loading-bars i + i {
+  margin-left: 3.5px;
+}
+.lyrics-loading-wrap .qq-loading.is-compact .qq-loading-label {
+  margin-left: 9px;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.78);
+  -webkit-text-fill-color: currentColor;
+}
+.mobile-full-player .mobile-full-lyric-preview .mobile-full-lyric-preview-line.is-empty {
+  color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.36);
+}
+.mobile-shell .shuage-feed .shuage-lyric-loading {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+}
+.mobile-shell .shuage-feed .shuage-lyric-loading .qq-loading {
+  padding: 0;
+  color: rgba(255, 255, 255, 0.68);
+}
+.mobile-shell .shuage-feed .shuage-lyric-loading .qq-loading-label {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+/* ============================================================
+   1.8.5 全屏歌曲封面查看器：长按播放页封面进入，大图 + 下方左“更换封面”右“保存封面”
+   ============================================================ */
+.qq-image-viewer.qq-cover-viewer {
+  font-family: 'Pulque Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
+}
+.qq-cover-viewer .qq-image-viewer-backdrop {
+  overflow: hidden;
+  background: #07080b;
+}
+.qq-cover-viewer .qq-image-viewer-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: -14%;
+  background-image: var(--qq-viewer-cover, none);
+  background-position: center;
+  background-size: cover;
+  filter: blur(64px) saturate(1.24) brightness(0.52);
+  opacity: 0.68;
+  transform: scale(1.12) translateZ(0);
+}
+.qq-cover-viewer .qq-image-viewer-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(96% 64% at 50% 32%, rgba(255, 255, 255, 0.055) 0%, rgba(8, 9, 13, 0.1) 45%, rgba(5, 6, 9, 0.82) 100%),
+    linear-gradient(180deg, rgba(5, 6, 9, 0.24) 0%, rgba(5, 6, 9, 0.5) 56%, rgba(4, 5, 8, 0.94) 100%);
+}
+.qq-cover-viewer .qq-image-viewer-close {
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: 16px;
+  width: 40px;
+  height: 40px;
+  background: rgba(12, 13, 17, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+.qq-cover-viewer .qq-cover-viewer-stage {
+  padding: calc(env(safe-area-inset-top, 0px) + 58px) 22px 18px;
+  animation: qqCoverViewerStageIn 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes qqCoverViewerStageIn {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.qq-cover-viewer .qq-image-viewer-frame.is-cover {
+  position: relative;
+  width: min(calc(100vw - 44px), 388px, 46vh);
+  height: min(calc(100vw - 44px), 388px, 46vh);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 24px;
+  background: linear-gradient(145deg, #2b2d34 0%, #15161a 100%);
+  box-shadow:
+    0 32px 84px rgba(0, 0, 0, 0.62),
+    0 12px 30px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.qq-cover-viewer .qq-image-viewer-frame.is-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 23px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+.qq-cover-viewer .qq-image-viewer-frame.is-cover img {
+  border-radius: 23px;
+}
+.qq-cover-viewer .qq-cover-viewer-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin-top: 19px;
+  max-width: 86vw;
+  text-align: center;
+}
+.qq-cover-viewer .qq-cover-viewer-meta strong {
+  max-width: 86vw;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.28;
+  letter-spacing: 0.01em;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.35);
+}
+.qq-cover-viewer .qq-cover-viewer-meta span {
+  max-width: 86vw;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qq-cover-viewer .qq-cover-viewer-sheet {
+  max-width: 480px;
+  padding: 0 22px calc(env(safe-area-inset-bottom, 0px) + 28px);
+  animation: qqCoverViewerSheetIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes qqCoverViewerSheetIn {
+  from { opacity: 0; transform: translate3d(0, 22px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.qq-cover-viewer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.qq-cover-viewer-action {
+  height: 54px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 27px;
+  border: 1px solid transparent;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition: transform 0.16s ease, background 0.18s ease, opacity 0.18s ease;
+}
+.qq-cover-viewer-action.is-secondary {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.qq-cover-viewer-action.is-primary {
+  background: linear-gradient(180deg, #ffffff 0%, #e9ebef 100%);
+  border-color: rgba(255, 255, 255, 0.7);
+  color: #0d0f13;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.qq-cover-viewer-action:active {
+  transform: scale(0.965);
+}
+.qq-cover-viewer-action.is-secondary:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.qq-cover-viewer-action:disabled {
+  opacity: 0.55;
+}
+.qq-cover-viewer-action-icon {
+  display: grid;
+  place-items: center;
+}
+.qq-cover-viewer-action-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ============================================================
+   1.8.5 更换歌曲封面子窗口：沉浸暗色玻璃面板 + 当前封面卡片 + 多源高清封面网格
+   ============================================================ */
+.cover-picker-backdrop {
+  z-index: 8;
+  align-items: flex-end;
+  background: rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+}
+.cover-picker-sheet {
+  position: relative;
+  width: 100%;
+  max-height: 87vh;
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  font-family: 'Pulque Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
+  background: linear-gradient(180deg, #22242a 0%, #16171c 36%, #0d0e12 100%);
+  border-radius: 28px 28px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 -26px 80px rgba(0, 0, 0, 0.58);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overflow: hidden;
+  animation: coverPickerSheetUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  -webkit-tap-highlight-color: transparent;
+}
+@keyframes coverPickerSheetUp {
+  from { opacity: 0.6; transform: translate3d(0, 100%, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.cover-picker-grabber {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 4px;
+  margin: 9px auto 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.cover-picker-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px 14px;
+}
+.cover-picker-head-text {
+  min-width: 0;
+}
+.cover-picker-head h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: 0.01em;
+  color: #fff;
+}
+.cover-picker-head p {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.48);
+}
+.cover-picker-close {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+  transition: transform 0.15s ease, background 0.18s ease;
+}
+.cover-picker-close:active {
+  transform: scale(0.93);
+  background: rgba(255, 255, 255, 0.14);
+}
+.cover-picker-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 18px 18px;
+  scrollbar-width: none;
+}
+.cover-picker-scroll::-webkit-scrollbar {
+  display: none;
+}
+.cover-picker-current-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 14px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.105) 0%, rgba(255, 255, 255, 0.045) 56%, rgba(255, 255, 255, 0.025) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.cover-picker-current-cover {
+  position: relative;
+  flex: 0 0 auto;
+  width: 92px;
+  height: 92px;
+  border-radius: 18px;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
+}
+.cover-picker-current-cover .cover,
+.cover-picker-current-img {
+  width: 92px !important;
+  height: 92px !important;
+  border-radius: 17px !important;
+  overflow: hidden;
+}
+.cover-picker-current-cover .cover img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+}
+.cover-picker-current-tag {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(8, 9, 12, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.cover-picker-current-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cover-picker-current-kicker {
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  color: #2be06f;
+}
+.cover-picker-current-meta strong {
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover-picker-current-meta > span {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.46);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover-picker-current-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 26px;
+  margin-top: 10px;
+}
+.cover-picker-default-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(43, 224, 111, 0.12);
+  border: 1px solid rgba(43, 224, 111, 0.22);
+  color: #67f29e;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cover-picker-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform 0.15s ease, background 0.18s ease;
+}
+.cover-picker-reset:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.14);
+}
+.cover-picker-current-foot em {
+  max-width: 118px;
+  font-style: normal;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover-picker-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 3px 12px;
+}
+.cover-picker-section-head > div {
+  min-width: 0;
+}
+.cover-picker-section-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: #fff;
+}
+.cover-picker-section-head p {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.4);
+}
+.cover-picker-count {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cover-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 11px;
+  padding: 2px 1px 6px;
+}
+.cover-picker-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.cover-picker-tile-img {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 15px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.cover-picker-tile-img .cover {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  overflow: hidden;
+}
+.cover-picker-tile-img .cover img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+}
+.cover-picker-tile-shine {
+  position: absolute;
+  inset: 0;
+  border-radius: 15px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  pointer-events: none;
+}
+.cover-picker-tile-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, transparent 34%, transparent 72%, rgba(0, 0, 0, 0.2) 100%);
+}
+.cover-picker-tile:active .cover-picker-tile-img {
+  transform: scale(0.955);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.cover-picker-tile.active .cover-picker-tile-img {
+  box-shadow: 0 0 0 2.5px #2be06f, 0 10px 24px rgba(0, 0, 0, 0.34);
+}
+.cover-picker-tile-check {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #2be06f;
+  color: #06130a;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.cover-picker-tile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cover-picker-tile-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover-picker-tile-meta em {
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.38);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cover-picker-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 196px;
+  padding: 16px 12px 30px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.86);
+}
+.cover-picker-state.is-loading {
+  justify-content: flex-start;
+  gap: 10px;
+  padding-top: 4px;
+}
+.cover-picker-state .qq-loading {
+  padding: 6px 0 8px;
+  color: rgba(255, 255, 255, 0.72);
+}
+.cover-picker-state .qq-loading-label {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
+}
+.cover-picker-state .qq-loading.is-compact .qq-loading-bars {
+  height: 14px;
+}
+.cover-picker-state .qq-loading.is-compact .qq-loading-bars i {
+  width: 3.5px;
+}
+.cover-picker-state .qq-loading.is-compact .qq-loading-bars i + i {
+  margin-left: 3px;
+}
+.cover-picker-state-icon {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.62);
+}
+.cover-picker-state strong {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: rgba(255, 255, 255, 0.9);
+}
+.cover-picker-state em {
+  max-width: 250px;
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.42);
+}
+.cover-picker-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin-top: 6px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cover-picker-retry:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.14);
+}
+.cover-picker-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 11px;
+  width: 100%;
+  padding-top: 4px;
+}
+.cover-picker-skeleton {
+  display: block;
+  aspect-ratio: 1 / 1;
+  border-radius: 15px;
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0.045) 20%, rgba(255, 255, 255, 0.105) 40%, rgba(255, 255, 255, 0.045) 60%);
+  background-size: 200% 100%;
+  animation: coverPickerShimmer 1.35s ease-in-out infinite;
+}
+@keyframes coverPickerShimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -80% 0; }
+}
+
+/* ============================================================
+   1.8.5 歌词加载态渲染修复：加载容器不进入滚动裁切层
+   Android WebView 下在 overflow-y:auto + mask/contain 的歌词滚动层里，
+   仅有短内容（加载图标+文案）时会把文字栅格压扁；加载态复用 .lyrics-view 的
+   布局尺寸但关闭滚动、遮罩与 contain，让律动图标和文案正常绘制。
+   ============================================================ */
+.lyrics-view.lyrics-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  mask-image: none;
+  -webkit-mask-image: none;
+  contain: none;
+}
+.lyrics-view.lyrics-loading .lyrics-loading-wrap {
+  flex: 0 0 auto;
+  min-height: 0;
+  /* Android WebView 在页面合成层内对静态文本栅格化异常，独立合成层可避免文字被压扁 */
+  transform: translateZ(0);
+  will-change: transform;
+}
+.mobile-full-player .mobile-full-lyrics-body .lyrics-view.lyrics-full.lyrics-loading {
+  overflow: visible;
+  mask-image: none;
+  -webkit-mask-image: none;
+  contain: none;
+}
+
+/* QqLoading 文案改用 SVG 矢量文字渲染，规避 Android WebView 在合成层内把
+   HTML 文本横向压扁的栅格化问题；伪元素文本只负责撑出与原本完全一致的布局盒。 */
+.qq-loading-label {
+  position: relative;
+  display: inline-block;
+}
+.qq-loading-label::before {
+  content: attr(data-text);
+  visibility: hidden;
+  white-space: nowrap;
+}
+.qq-loading-label-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.qq-loading-label-svg text {
+  fill: currentColor;
+  font: inherit;
+  letter-spacing: inherit;
+}
+

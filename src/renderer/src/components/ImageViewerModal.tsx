@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { QqClose, QqDownload, QqCamera, QqChevronRight } from './QqIcons'
 
@@ -19,6 +19,8 @@ interface ImageViewerModalProps {
   subtitle?: string
   fallbackText?: string
   actions: ImageViewerAction[]
+  /** cover：全屏歌曲封面查看模式（大图 + 下方左右双按钮）；默认保持原有纵向操作列表 */
+  variant?: 'default' | 'cover'
 }
 
 /**
@@ -38,7 +40,8 @@ export function ImageViewerModal({
   title,
   subtitle,
   fallbackText,
-  actions
+  actions,
+  variant = 'default'
 }: ImageViewerModalProps) {
   const [busyKey, setBusyKey] = useState('')
   const [imgOk, setImgOk] = useState(true)
@@ -238,47 +241,82 @@ export function ImageViewerModal({
 
   return createPortal(
     <div
-      className="qq-image-viewer"
+      className={`qq-image-viewer${variant === 'cover' ? ' qq-cover-viewer' : ''}`}
       ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label={title || '查看图片'}
       onClick={handleRootClick}
+      style={
+        variant === 'cover' && src
+          ? ({ '--qq-viewer-cover': `url("${String(src).replace(/"/g, '%22')}")` } as CSSProperties)
+          : undefined
+      }
     >
       <div className="qq-image-viewer-backdrop" aria-hidden="true" />
       <button type="button" className="qq-image-viewer-close" onClick={onClose} aria-label="关闭">
         <QqClose size={24} />
       </button>
-      <div className="qq-image-viewer-stage" ref={stageRef}>
-        {title && <div className="qq-image-viewer-title">{title}</div>}
-        <div className={`qq-image-viewer-frame ${shape}`}>
+      <div className={`qq-image-viewer-stage${variant === 'cover' ? ' qq-cover-viewer-stage' : ''}`} ref={stageRef}>
+        {variant !== 'cover' && title && <div className="qq-image-viewer-title">{title}</div>}
+        <div className={`qq-image-viewer-frame ${shape}${variant === 'cover' ? ' is-cover' : ''}`}>
           {src && imgOk ? (
             <img src={src} alt={alt} onError={() => setImgOk(false)} draggable={false} />
           ) : (
             <span className="qq-image-viewer-fallback">{fallbackText || alt.slice(0, 1) || '♪'}</span>
           )}
         </div>
-        {subtitle && <div className="qq-image-viewer-subtitle">{subtitle}</div>}
+        {variant === 'cover' ? (
+          (title || subtitle) && (
+            <div className="qq-cover-viewer-meta">
+              {title && <strong>{title}</strong>}
+              {subtitle && <span>{subtitle}</span>}
+            </div>
+          )
+        ) : (
+          subtitle && <div className="qq-image-viewer-subtitle">{subtitle}</div>
+        )}
       </div>
-      <div className="qq-image-viewer-sheet" ref={sheetRef}>
-        {actions.map((action) => (
-          <button
-            key={action.key}
-            type="button"
-            className="qq-image-viewer-action"
-            disabled={Boolean(busyKey)}
-            onClick={() => {
-              runAction(action).catch(() => undefined)
-            }}
-          >
-            <span className="qq-image-viewer-action-icon">{action.icon || <QqChevronRight size={22} />}</span>
-            <span>{busyKey === action.key ? '处理中…' : action.label}</span>
+      {variant === 'cover' ? (
+        <div className="qq-image-viewer-sheet qq-cover-viewer-sheet" ref={sheetRef}>
+          <div className="qq-cover-viewer-actions">
+            {actions.map((action, index) => (
+              <button
+                key={action.key}
+                type="button"
+                className={`qq-cover-viewer-action ${index === 0 ? 'is-secondary' : 'is-primary'}`}
+                disabled={Boolean(busyKey)}
+                onClick={() => {
+                  runAction(action).catch(() => undefined)
+                }}
+              >
+                <span className="qq-cover-viewer-action-icon">{action.icon || <QqChevronRight size={22} />}</span>
+                <span>{busyKey === action.key ? '处理中…' : action.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="qq-image-viewer-sheet" ref={sheetRef}>
+          {actions.map((action) => (
+            <button
+              key={action.key}
+              type="button"
+              className="qq-image-viewer-action"
+              disabled={Boolean(busyKey)}
+              onClick={() => {
+                runAction(action).catch(() => undefined)
+              }}
+            >
+              <span className="qq-image-viewer-action-icon">{action.icon || <QqChevronRight size={22} />}</span>
+              <span>{busyKey === action.key ? '处理中…' : action.label}</span>
+            </button>
+          ))}
+          <button type="button" className="qq-image-viewer-cancel" onClick={onClose}>
+            取消
           </button>
-        ))}
-        <button type="button" className="qq-image-viewer-cancel" onClick={onClose}>
-          取消
-        </button>
-      </div>
+        </div>
+      )}
     </div>,
     document.body
   )

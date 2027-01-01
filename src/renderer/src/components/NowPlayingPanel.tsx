@@ -21,7 +21,7 @@ import {
 import { usePlayerStore } from '@/store/player'
 import { useLibraryStore } from '@/store/library'
 import { useAppStore } from '@/store/app'
-import { lyricKey, useLyricsStore } from '@/store/lyrics'
+import { isLyricLoadingState, lyricKey, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { extractPalette, fallbackPalette, type Palette } from '@/lib/color'
 import { useResolvedCoverUrl } from '@/lib/useCoverPlan'
@@ -98,7 +98,7 @@ export function NowPlayingPanel() {
 
 
   const parsed = useLyricsStore((s) => (currentTrack ? s.cache[lyricKey(currentTrack)] || null : null))
-  const lyricLoading = useLyricsStore((s) => (currentTrack ? Boolean(s.loading[lyricKey(currentTrack)]) : false))
+  const lyricLoading = useLyricsStore((s) => isLyricLoadingState(s, currentTrack))
   const lyricError = useLyricsStore((s) => (currentTrack ? s.errors[lyricKey(currentTrack)] || '' : ''))
 
   const isFav = currentTrack

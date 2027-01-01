@@ -149,5 +149,28 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - `applyBilingualDirection` 命中后逐行交换 `text` ↔ `translation`；UI 不再需要关心方向，`showTranslation=false` 只隐藏 `translation`，因此英文原词保持大字不变、中文小字隐藏。
 - `LYRICS_PARSER_VERSION` 升到 **3**；旧版持久化缓存若命中 `hasReversedChineseEnglishBilingual` 会直接失效并在播放时按曲目元信息重新拉取，避免升级后继续显示已反的缓存。`LyricMatchSheet` 预览也改用 `parseLyrics(lyric, tlyric, track)` 的前三行，保证列表预览与最终展示方向一致。
 
+## 12. 本地 LRC 双语错位校正与歌词加载态（1.8.5）
+
+### 本地 LRC 方向与配对（`lib/lrc.ts`）
+
+- 解析器版本升到 **4**。`isLatinTrackHint` 必须把本地扫描占位值 `未知专辑 / 单曲 / 未知`（专辑）与 `未知歌手 / 未知艺术家 / 未知`（歌手）视为「未知」而不是中文语言证据；专辑的中文文案只在歌手也未知时才作为保守拒绝依据，避免本地 LRC 英文歌因为缺少专辑标签而被关掉方向校正。
+- 从 LRC 文件头 `[ti:] [ar:] [al:]` 提取元信息补充语言线索；当曲目字段是占位值而 LRC 头包含英文歌名/歌手时仍能正确识别。
+- 内嵌双语 LRC 用 `detectShiftedBilingualMode` 在全局范围识别三种错位结构：`translation-first`（酷我常见 `[T_prev, O_cur]`）、`original-first`（`[O_cur, T_prev]`）、`translation-early`（`[T_{k-1}] / [O_k, T_k] ... [O_n]`）。三种结构均以「首行单语 + 双语槽 + 尾行单语」边界 + 曲目原词脚本判定，命中后按结构回填译文/原词；普通同时间戳双语保留槽内配对，不再做逐槽「前一行翻译」猜测，防止未翻译英文行把下一句译文抢走。
+- `applyBilingualDirection` 除曲目语言外，还会在未翻译行以英文为主时（如 Whoo 拟声行）作为英文原词证据，缺失元信息时也可校正角色。
+
+### 歌词加载态与空态
+
+- store 的本地歌词分支在读取 `.lrc`/内嵌歌词前先设置 `loading[key]=true`，读取失败继续走线上匹配/纯音乐分支期间保持 loading；统一用 `isLyricLoadingState(state, track)` 判定：有缓存则非加载；无缓存且无错误则视为加载中；fetch 完成并写入空 `lines` 缓存后才进入「暂无歌词」，超时/异常进入错误态。
+- 封面页歌词预览 `.mobile-full-lyric-preview`：`lyricWindow.current` 为空且 loading 时渲染 `<QqLoading compact label="歌词加载中…" />`，非 loading 才显示「暂无歌词」；`.mobile-full-lyric-preview > .mobile-full-lyric-preview-loading` 必须清除上级歌词扫色的 `background-clip:text / -webkit-text-fill-color:transparent`，否则加载文字会被继承成透明。
+- 歌词页 `LyricsView` 加载分支继续使用 `QqLoading`（文案「歌词加载中…」），并在 `.lyrics-loading-wrap` 内显式给 label/bar 设置可读尺寸（全屏播放器 portal 根节点没有 `--u`，不能依赖 `--qq-u` 的 `100vw/1264` 兜底，否则标签会缩成 8.5px）。桌面 `FullPlayer` / `NowPlayingPanel` 与刷歌页也通过 `isLyricLoadingState` 区分加载/空态，刷歌页加载使用同一 QqLoading。
+- 加载态容器加 `lyrics-loading` 修饰类：关闭滚动裁切、遮罩与 `contain`，避免仅含加载文案的短内容层在 WebView 合成层中栅格异常；`QqLoading` 的文案改为 SVG `<text>` 渲染（外层 `.qq-loading-label` 用 `data-text` 伪元素撑出原布局盒），规避 Android WebView 在部分合成层把 HTML/文字栅格成 1/dpr 尺寸的问题，所有页面的加载文案统一受益。
+
+## 13. 全屏封面查看器与「更换歌曲封面」子窗口（1.8.5）
+
+- **交互链路**：播放页长按封面（480ms，移动 >10px 取消）→ `ImageViewerModal variant="cover"` 全屏大图预览；图片下方显示歌名/歌手，底部左右等宽双按钮：左「更换封面」（次按钮玻璃底）、右「保存封面」（主按钮白底）。点空白/关闭按钮/系统返回/横向滑动退出查看器。
+- **层次关系**：查看器打开时点「更换封面」先关闭查看器再进入 `CoverPickerSheet`（避免全屏查看器 z-index 压住底部弹层）；在选择封面、恢复默认、点关闭/返回后都会回到大图查看器，再返回才离开到播放页。
+- **更换封面子窗口** `components/CoverPickerSheet.tsx`：暗色玻璃渐变面板（`#22242a → #16171c → #0d0e12`，顶部 28px 圆角 + 顶部抓条），包含标题/副标题、当前封面卡片（92px 大图 + 当前封面胶囊 + 歌名/歌手/专辑 + 「自定义封面/音源默认封面」状态 + 恢复音源默认或正在使用提示）、「更多封面」计数与三列圆角封面网格。加载时用 QqLoading + 6 格 shimmer 骨架而不是黑框；失败/无候选有独立状态图标与重新检索按钮；点选候选立即写入 `setCoverOverride` 并同步、返回大图查看器，恢复默认清除覆盖。
+- **CSS 约定**：查看器样式集中在 `.qq-cover-viewer` 段、子窗口集中在 `.cover-picker-*` 段（mobile.css 末尾）；不要复用旧 `.mobile-cover-sheet` 的紧凑列表样式。
+
 
 

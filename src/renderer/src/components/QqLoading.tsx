@@ -34,7 +34,13 @@ export function QqLoading({ label = '正在载入…', compact = false, page = f
         <span className="qq-loading-bars" aria-hidden="true">
           <i /><i /><i /><i /><i />
         </span>
-        <span className="qq-loading-label">{label}</span>
+        {/* Android WebView 在部分合成层（全屏播放器/歌词页）里会把普通 HTML 文本栅格横向压扁；
+            SVG text 走独立矢量文字渲染，视觉尺寸稳定，同时用伪元素文本撑住与纯 HTML 完全一致的布局宽高。 */}
+        <span className="qq-loading-label" data-text={label}>
+          <svg className="qq-loading-label-svg" aria-hidden="true" focusable="false">
+            <text x="0" y="50%" dominantBaseline="central">{label}</text>
+          </svg>
+        </span>
       </div>
     </div>
   )

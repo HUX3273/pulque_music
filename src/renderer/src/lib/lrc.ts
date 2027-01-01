@@ -13,7 +13,7 @@ export interface ParsedLyrics {
   parserVersion?: number
 }
 
-export const LYRICS_PARSER_VERSION = 3
+export const LYRICS_PARSER_VERSION = 4
 
 /** 仅用于判断双语歌词方向的曲目元信息（Track 可直接传入） */
 export interface LyricDirectionHint {
@@ -94,24 +94,102 @@ function isLatinDominantLine(text: string): boolean {
  * 必须标题为纯拉丁字母歌名，歌手名不能是中文/日韩文；
  * 避免把《Mojito》《Super Star》这类英文歌名的华语歌曲误判成英文歌而把中英互换。
  */
+const UNKNOWN_ARTIST_RE = /^(未知歌手|未知艺术家|未知艺人|未知|unknown|<unknown>|va|群星)$/i
+const UNKNOWN_ALBUM_RE = /^(未知专辑|未知唱片|未知|单曲|unknown|<unknown>)$/i
+
+function splitArtistHints(input?: string[] | string): string[] {
+  if (Array.isArray(input)) return input.map((item) => String(item || '').trim()).filter(Boolean)
+  return String(input || '')
+    .split(/\s*(?:\/|、|,|;|&)\s*/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
 function isLatinTrackHint(hint?: LyricDirectionHint | null): boolean {
   if (!hint) return false
   const title = String(hint.name || '').trim()
   const album = String(hint.album || '').trim()
-  const artist = (Array.isArray(hint.artist) ? hint.artist.join(' ') : String(hint.artist || '')).trim()
+  const artistNames = splitArtistHints(hint.artist).filter((name) => !UNKNOWN_ARTIST_RE.test(name))
+  const artist = artistNames.join(' ')
   const titleStats = countScriptChars(title)
   const titleEast = titleStats.zh + titleStats.ja + titleStats.ko
   if (titleStats.latin < 2 || titleEast > 0) return false
-  const artistUnknown = !artist || /^(未知歌手|unknown|<unknown>)$/i.test(artist)
+  const artistUnknown = !artist
   if (!artistUnknown) {
     const artistStats = countScriptChars(artist)
     const artistEast = artistStats.zh + artistStats.ja + artistStats.ko
     if (artistEast > 0 || artistStats.latin < 1) return false
   }
-  const albumStats = countScriptChars(album)
-  const albumEast = albumStats.zh + albumStats.ja + albumStats.ko
-  if (albumEast > 0 && albumEast >= albumStats.latin) return false
+  // 本地歌曲没有专辑标签时，扫描器会写入“未知专辑”/“单曲”等占位值；
+  // 它不是歌曲语言证据，不能因此把英文歌的双语校正关掉。
+  const albumUnknown = !album || UNKNOWN_ALBUM_RE.test(album)
+  if (!albumUnknown && artistUnknown) {
+    const albumStats = countScriptChars(album)
+    const albumEast = albumStats.zh + albumStats.ja + albumStats.ko
+    if (albumEast > 0 && albumEast >= albumStats.latin) return false
+  }
   return true
+}
+
+/** 从 LRC 文件头 [ti:]/[ar:]/[al:] 中补充曲目语言线索（本地 LRC 常带这些标签） */
+function extractLrcMetaHint(raw: string): LyricDirectionHint | null {
+  const pick = (tag: string): string => {
+    const match = new RegExp(`\\[${tag}:([^\\]]*)\\]`, 'i').exec(raw || '')
+    return match ? match[1].trim() : ''
+  }
+  const name = pick('ti')
+  const artistRaw = pick('ar')
+  const album = pick('al')
+  if (!name && !artistRaw && !album) return null
+  return {
+    name: name || undefined,
+    artist: artistRaw ? splitArtistHints(artistRaw) : undefined,
+    album: album || undefined
+  }
+}
+
+function resolveDirectionHint(hint: LyricDirectionHint | null | undefined, raw: string): LyricDirectionHint | null {
+  const meta = extractLrcMetaHint(raw)
+  if (!hint && !meta) return null
+  if (!hint) return meta
+  if (!meta) return hint
+  const hintArtist = splitArtistHints(hint.artist).filter((name) => !UNKNOWN_ARTIST_RE.test(name))
+  const metaArtist = splitArtistHints(meta.artist).filter((name) => !UNKNOWN_ARTIST_RE.test(name))
+  const hintAlbum = String(hint.album || '').trim()
+  const metaAlbum = String(meta.album || '').trim()
+  return {
+    name: String(hint.name || '').trim() || meta.name,
+    artist: hintArtist.length ? hintArtist : metaArtist.length ? metaArtist : hint.artist || meta.artist,
+    album:
+      hintAlbum && !UNKNOWN_ALBUM_RE.test(hintAlbum)
+        ? hintAlbum
+        : metaAlbum && !UNKNOWN_ALBUM_RE.test(metaAlbum)
+          ? metaAlbum
+          : hintAlbum || metaAlbum
+  }
+}
+
+function primaryScriptOfHint(hint?: LyricDirectionHint | null): LyricScript | null {
+  if (!hint) return null
+  const title = String(hint.name || '').trim()
+  if (!title) return null
+  const stats = countScriptChars(title)
+  if (stats.ja > 0) return 'ja'
+  if (stats.ko > 0) return 'ko'
+  if (stats.zh > 0) return 'zh'
+  if (stats.latin > 0) return 'latin'
+  return null
+}
+
+function hasLatinUntranslatedEvidence(lines: Pick<LyricLine, 'text' | 'translation'>[]): boolean {
+  let latinOnly = 0
+  let chineseOnly = 0
+  for (const line of lines || []) {
+    if (!line?.text || line.translation) continue
+    if (isLatinDominantLine(line.text)) latinOnly += 1
+    else if (isChineseDominantLine(line.text)) chineseOnly += 1
+  }
+  return latinOnly > 0 && latinOnly >= chineseOnly
 }
 
 /** 判断双语歌词是否为「中文在原文位、英文在翻译位」的反向排布（仅用于方向判定/旧缓存失效） */
@@ -128,7 +206,10 @@ export function hasReversedChineseEnglishBilingual(lines: Pick<LyricLine, 'text'
 }
 
 function applyBilingualDirection(parsed: ParsedLyrics, hint?: LyricDirectionHint | null): ParsedLyrics {
-  if (!parsed.hasTranslation || !isLatinTrackHint(hint) || !hasReversedChineseEnglishBilingual(parsed.lines)) return parsed
+  if (!parsed.hasTranslation || !hasReversedChineseEnglishBilingual(parsed.lines)) return parsed
+  // 曲目元信息明确是英文歌时只换角色即可；本地 LRC 缺少专辑/歌手信息时，
+  // 若未翻译行绝大多数仍是英文原文，也可判定原词应是英文，避免方向继续颠倒。
+  if (!isLatinTrackHint(hint) && !hasLatinUntranslatedEvidence(parsed.lines)) return parsed
   const lines = parsed.lines.map((line) => {
     if (!line.translation) return line
     return { ...line, text: line.translation, translation: line.text }
@@ -141,9 +222,80 @@ function applyBilingualDirection(parsed: ParsedLyrics, hint?: LyricDirectionHint
   }
 }
 
+type InlineShiftMode = 'translation-first' | 'original-first' | 'translation-early'
+
+interface InlineShiftInfo {
+  mode: InlineShiftMode
+  firstScript: LyricScript
+  secondScript: LyricScript
+}
+
+/**
+ * 识别「译文与原词错位共用时间戳」的双语 LRC：
+ * - translation-first: 上一句译文在前、当前原词在后（酷我 LRC 常见：[T_prev, O_cur]）
+ * - original-first: 当前原词在前、上一句译文在后（部分工具导出：[O_cur, T_prev]）
+ * - translation-early: 译文抢占前一个时间戳、原词与下一句译文成对（少见的工具导出：[T_{k-1}] / [O_k, T_k] ... [O_n]）
+ * 三种结构都有「首行单语 + 若干双语槽 + 尾行单语」的稳定边界，
+ * 用首尾单语脚本与双语槽内顺序比对，且用曲目语言确认原词脚本，不会把普通同时间戳双语误判成错位。
+ */
+function detectShiftedBilingualMode(
+  slots: { time: number; texts: string[] }[],
+  scriptOf: (text: string) => LyricScript,
+  originalScript: LyricScript | null
+): InlineShiftInfo | null {
+  const multiIdx: number[] = []
+  for (let i = 0; i < slots.length; i++) {
+    const texts = slots[i].texts
+    if (texts.length >= 2 && scriptOf(texts[0]) !== scriptOf(texts[1])) multiIdx.push(i)
+  }
+  if (multiIdx.length < 2) return null
+  const firstIdx = multiIdx[0]
+  const firstScript = scriptOf(slots[firstIdx].texts[0])
+  const secondScript = scriptOf(slots[firstIdx].texts[1])
+  let consistent = 0
+  for (const idx of multiIdx) {
+    if (scriptOf(slots[idx].texts[0]) === firstScript && scriptOf(slots[idx].texts[1]) === secondScript) consistent += 1
+  }
+  if (consistent / multiIdx.length < 0.6) return null
+  let leadScript: LyricScript | null = null
+  for (let i = firstIdx - 1; i >= 0; i--) {
+    if (slots[i].texts.length === 1) {
+      leadScript = scriptOf(slots[i].texts[0])
+      break
+    }
+  }
+  const lastIdx = multiIdx[multiIdx.length - 1]
+  let trailScript: LyricScript | null = null
+  for (let i = lastIdx + 1; i < slots.length; i++) {
+    if (slots[i].texts.length === 1) {
+      trailScript = scriptOf(slots[i].texts[0])
+      break
+    }
+  }
+  if (!leadScript || !trailScript) return null
+  const leadIsSecond = leadScript === secondScript
+  const trailIsFirst = trailScript === firstScript
+  const leadIsFirst = leadScript === firstScript
+  const trailIsSecond = trailScript === secondScript
+  if (leadIsSecond && trailIsFirst) {
+    if (originalScript === firstScript) {
+      // [O_k, T_k] 成对但译文整体前移一位：首行是上一句译文、尾行是最后一句原词
+      return { mode: 'translation-early', firstScript, secondScript }
+    }
+    if (originalScript && originalScript !== secondScript) return null
+    return { mode: 'translation-first', firstScript, secondScript }
+  }
+  if (leadIsFirst && trailIsSecond) {
+    if (originalScript && originalScript !== firstScript) return null
+    return { mode: 'original-first', firstScript, secondScript }
+  }
+  return null
+}
+
 export function parseLyrics(raw: string, translationRaw = '', directionHint?: LyricDirectionHint | null): ParsedLyrics {
   const source = (raw || '').trim()
   if (!source) return { lines: [], synced: false, hasTranslation: false, raw: '', parserVersion: LYRICS_PARSER_VERSION }
+  const effectiveHint = resolveDirectionHint(directionHint, source)
   const main = parseTimestampLines(source)
   if (!main.lines.length) {
     const staticLines = source
@@ -166,7 +318,7 @@ export function parseLyrics(raw: string, translationRaw = '', directionHint?: Ly
       raw: source,
       parserVersion: LYRICS_PARSER_VERSION
     }
-    return applyBilingualDirection(staticParsed, directionHint)
+    return applyBilingualDirection(staticParsed, effectiveHint)
   }
 
   // 部分音源（尤其双语 LRC / KRC / 酷我转换后的文本）会把原文和翻译内嵌在同一份歌词里：
@@ -193,46 +345,73 @@ export function parseLyrics(raw: string, translationRaw = '', directionHint?: Ly
     return s
   }
   const inlineMerged: LyricLine[] = []
-  let shiftedTranslationScripts: Set<LyricScript> | null = null
-  for (const slot of slots) {
-    const texts = slot.texts
-    const prev = inlineMerged[inlineMerged.length - 1]
-    if (texts.length >= 2) {
-      const first = texts[0]
-      const second = texts[1]
-      const sFirst = scriptOf(first)
-      const sSecond = scriptOf(second)
-      const sPrev = prev ? scriptOf(prev.text) : null
-      // 错位双语：当前时间戳第一行其实是上一句的译文，第二行才是本时间戳的原文
-      const firstIsPrevTranslation =
-        Boolean(prev && !prev.translation) &&
-        sPrev !== null &&
-        sFirst !== sPrev &&
-        sSecond === sPrev &&
-        sFirst !== sSecond
-      if (firstIsPrevTranslation && prev) {
-        prev.translation = first
-        shiftedTranslationScripts = shiftedTranslationScripts || new Set<LyricScript>()
-        shiftedTranslationScripts.add(sFirst)
-        inlineMerged.push({ time: slot.time, text: second, translation: texts.length > 2 ? texts.slice(2).join(' / ') : undefined })
-      } else {
-        inlineMerged.push({ time: slot.time, text: first, translation: texts.slice(1).join(' / ') })
+  const shifted = detectShiftedBilingualMode(slots, scriptOf, primaryScriptOfHint(effectiveHint))
+  if (shifted) {
+    if (shifted.mode === 'translation-early') {
+      // 译文整体前移一位：leading single 是首句译文，每个 [当前原词, 下一句译文] 成对，末尾 single 是最后一句原词
+      let pendingTranslation = ''
+      for (const slot of slots) {
+        const texts = slot.texts
+        if (texts.length >= 2) {
+          const original = texts[0]
+          const nextTranslation = texts.slice(1).join(' / ')
+          inlineMerged.push({ time: slot.time, text: original, translation: pendingTranslation || undefined })
+          pendingTranslation = nextTranslation
+          continue
+        }
+        const only = texts[0]
+        if (scriptOf(only) === shifted.secondScript) {
+          pendingTranslation = only
+          continue
+        }
+        inlineMerged.push({ time: slot.time, text: only, translation: pendingTranslation || undefined })
+        pendingTranslation = ''
       }
-      continue
+    } else {
+      const translationScript = shifted.mode === 'translation-first' ? shifted.firstScript : shifted.secondScript
+      const originalScriptResolved = shifted.mode === 'translation-first' ? shifted.secondScript : shifted.firstScript
+      for (const slot of slots) {
+        const texts = slot.texts
+        const prev = inlineMerged[inlineMerged.length - 1]
+        if (texts.length >= 2) {
+          const first = texts[0]
+          const rest = texts.slice(1).join(' / ')
+          if (shifted.mode === 'translation-first') {
+            // [上一句译文, 当前原词]：译文归到上一句，当前原词作为新行
+            if (prev && !prev.translation && scriptOf(first) === translationScript) prev.translation = first
+            inlineMerged.push({ time: slot.time, text: rest })
+          } else {
+            // [当前原词, 上一句译文]：原词进入当前行，译文回填到上一句
+            if (prev && !prev.translation && scriptOf(rest) === translationScript) prev.translation = rest
+            inlineMerged.push({ time: slot.time, text: first })
+          }
+          continue
+        }
+        const only = texts[0]
+        // 最后一句译文可能独占末尾时间戳：按已识别的译文脚本回填到上一句，不额外生成中文行
+        if (
+          prev &&
+          !prev.translation &&
+          scriptOf(only) === translationScript &&
+          scriptOf(only) !== scriptOf(prev.text)
+        ) {
+          prev.translation = only
+          continue
+        }
+        inlineMerged.push({ time: slot.time, text: only })
+      }
     }
-    const only = texts[0]
-    // 错位双语的最后一句译文可能没有下句原文与之共用时间戳，按已识别出的译语脚本归并到上一句
-    if (
-      prev &&
-      !prev.translation &&
-      shiftedTranslationScripts &&
-      shiftedTranslationScripts.has(scriptOf(only)) &&
-      scriptOf(only) !== scriptOf(prev.text)
-    ) {
-      prev.translation = only
-      continue
+  } else {
+    // 普通同时间戳双语（原文在前或译文在前）直接保留槽内配对；
+    // 角色方向交由后续 applyBilingualDirection 按曲目语言统一校正，避免把未翻译的英文行误认成下一句原词。
+    for (const slot of slots) {
+      const texts = slot.texts
+      if (texts.length >= 2) {
+        inlineMerged.push({ time: slot.time, text: texts[0], translation: texts.slice(1).join(' / ') })
+      } else {
+        inlineMerged.push({ time: slot.time, text: texts[0] })
+      }
     }
-    inlineMerged.push({ time: slot.time, text: only })
   }
 
   const trans = translationRaw ? parseTimestampLines(translationRaw).lines : []
@@ -273,7 +452,7 @@ export function parseLyrics(raw: string, translationRaw = '', directionHint?: Ly
     raw: source,
     parserVersion: LYRICS_PARSER_VERSION
   }
-  return applyBilingualDirection(dedupedResult, directionHint)
+  return applyBilingualDirection(dedupedResult, effectiveHint)
 }
 
 export function findActiveLine(lines: LyricLine[], timeMs: number): number {

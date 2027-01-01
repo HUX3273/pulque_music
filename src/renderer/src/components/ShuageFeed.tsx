@@ -226,7 +226,11 @@ function ShuageLyrics({
 
   return (
     <div className={`shuage-lyrics${live ? ' is-live' : ' is-preview'}`} ref={rootRef}>
-      {view.status === 'loading' && <p className="shuage-lyric-state">歌词加载中…</p>}
+      {view.status === 'loading' && (
+        <div className="shuage-lyric-state shuage-lyric-loading">
+          <QqLoading compact label="歌词加载中…" />
+        </div>
+      )}
       {view.status === 'empty' && <p className="shuage-lyric-state">暂无歌词</p>}
       {view.status === 'content' && (
         <>
@@ -527,7 +531,11 @@ export function ShuageFeed({
     if (!t) return emptyView('empty')
     if (!parsed || !parsed.lines.length) {
       const key = lyricKey(t)
-      if (lyricLoadingMap[key]) return emptyView('loading', '歌词加载中…')
+      const loading = Boolean(
+        lyricLoadingMap[key] ||
+          (!lyricCache[key] && !useLyricsStore.getState().errors[key])
+      )
+      if (loading) return emptyView('loading', '歌词加载中…')
       return emptyView('empty')
     }
     if (!parsed.synced) {
@@ -587,7 +595,11 @@ export function ShuageFeed({
       if (!t) return ''
       const k = lyricKey(t)
       const parsed = useLyricsStore.getState().cache[k]
-      if (!parsed || !parsed.lines.length) return `${k}|${useLyricsStore.getState().loading[k] ? 'loading' : 'empty'}`
+      if (!parsed || !parsed.lines.length) {
+        const state = useLyricsStore.getState()
+        const loading = Boolean(state.loading[k] || (!state.cache[k] && !state.errors[k]))
+        return `${k}|${loading ? 'loading' : 'empty'}`
+      }
       const win = getLyricWindow(parsed, usePlayerStore.getState().currentTime || 0)
       return `${k}|${win.index}|${win.current}|${win.translation || ''}`
     }
