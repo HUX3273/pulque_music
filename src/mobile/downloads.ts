@@ -280,18 +280,19 @@ function stopPollingIfIdle(): void {
 
 async function completeWithTags(task: MobileTask): Promise<void> {
   if (task.tagging || task.tagged) return
+  // 同步占位并切到 processing，防止轮询 reconcile 在读取设置期间误判「未打标」而提前 markCompleted
   task.tagged = true
-  const settings = await readSettings()
-  const wantCover = settings?.embedCover !== false
-  const wantLyric = settings?.embedLyrics !== false
   task.tagging = true
   task.status = 'processing'
   emit()
   schedulePersist()
+  const settings = await readSettings()
+  const wantCover = settings?.embedCover !== false
+  const wantLyric = settings?.embedLyrics !== false
   let publishedOk = false
   let publishError = ''
   try {
-    if (task.filePath && /\.mp3$/i.test(task.filePath)) {
+    if (task.filePath && /\.(mp3|m4a|mp4|aac)$/i.test(task.filePath)) {
       try {
         const track = task.resolvedTrack || task.track
         // 手动换封面优先级最高：即使解析/回退换了源，也不允许音源自带封面覆盖用户手动选定的封面
@@ -320,19 +321,16 @@ async function completeWithTags(task: MobileTask): Promise<void> {
         if (wantCover && !coverUrl && fallbackCover) coverUrl = String(fallbackCover)
         let lyric = lyricRes?.lyric || ''
         if (!lyric && isInstrumentalTrack(track)) lyric = INSTRUMENTAL_LYRICS_TEXT
-        // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题
-        const res: any = await withTimeout(
-          PulqueNative.embedTags({
-            path: task.filePath,
-            title: track.name,
-            artist: (track.artist || []).join(' / '),
-            album: track.album || '',
-            coverUrl,
-            lyric
-          }),
-          20000,
-          { warning: '写入标签超时' }
-        )
+        // 始终写入标题/歌手/专辑，修复下载源内嵌标签乱码或错位的问题。
+        // 注意：不能给原生写标签加 JS 侧超时——超时后原生线程仍在改文件，而后续发布会并发复制/删除同一文件导致损坏。
+        const res: any = await PulqueNative.embedTags({
+          path: task.filePath,
+          title: track.name,
+          artist: (track.artist || []).join(' / '),
+          album: track.album || '',
+          coverUrl,
+          lyric
+        })
         task.coverEmbedded = Boolean(wantCover && res?.cover)
         task.lyricsEmbedded = Boolean(wantLyric && res?.lyric)
         if (res?.warning) task.tagError = String(res.warning)
@@ -346,11 +344,8 @@ async function completeWithTags(task: MobileTask): Promise<void> {
     // 旧版系统 DownloadManager 已落在公共目录的文件则直接返回原路径。
     if (task.filePath) {
       try {
-        const published: any = await withTimeout(
-          PulqueNative.publishDownloadedFile({ path: task.filePath, fileName: task.fileName }),
-          30000,
-          null
-        )
+        // 同样不加 JS 超时：原生发布完成后会删除应用私有目录的源文件，提前超时重试只会看到「文件不存在」。
+        const published: any = await PulqueNative.publishDownloadedFile({ path: task.filePath, fileName: task.fileName })
         if (published?.path) {
           task.filePath = published.path
           if (published.uri) task.localUri = published.uri

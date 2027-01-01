@@ -1783,7 +1783,304 @@ public class PulqueNativePlugin extends Plugin {
         }
     }
 
-    /** 读取本地音频文件内嵌歌词（ID3v2 USLT / FLAC VORBIS_COMMENT LYRICS）。 */
+    // ===================== M4A / MP4 标签读写（QQ 320k AAC 下载资源） =====================
+    // QQ 回响直链返回的是 .m4a（MP4 容器）。为了让下载后的 M4A 和 MP3 一样带标题/歌手/封面/内嵌歌词，
+    // 这里实现最小但完整的 moov.udta.meta.ilst 写入，并在 moov 位于 mdat 之前时修正 stco/co64 偏移。
+    private static class Mp4Box {
+        final int start;
+        final long size;
+        final int header;
+        final String type;
+        Mp4Box(int start, long size, int header, String type) {
+            this.start = start;
+            this.size = size;
+            this.header = header;
+            this.type = type;
+        }
+        int end() {
+            long e = start + size;
+            return (int) Math.min(Integer.MAX_VALUE, e);
+        }
+    }
+
+    private static List<Mp4Box> parseMp4Boxes(byte[] d, int start, int end) {
+        List<Mp4Box> boxes = new ArrayList<>();
+        int pos = start;
+        int guard = 0;
+        while (pos + 8 <= end && guard++ < 4096) {
+            long size = readBe32(d, pos) & 0xffffffffL;
+            String type = new String(d, pos + 4, 4, StandardCharsets.ISO_8859_1);
+            int header = 8;
+            if (size == 1) {
+                if (pos + 16 > end) break;
+                size = readBe64(d, pos + 8);
+                header = 16;
+            } else if (size == 0) {
+                size = (long) end - pos;
+            }
+            if (size < header) break;
+            long next = (long) pos + size;
+            if (next > end) break;
+            boxes.add(new Mp4Box(pos, size, header, type));
+            pos = (int) next;
+        }
+        return boxes;
+    }
+
+    private static Mp4Box findMp4Box(List<Mp4Box> boxes, String type) {
+        for (Mp4Box b : boxes) {
+            if (type.equals(b.type)) return b;
+        }
+        return null;
+    }
+
+    private static int readBe32(byte[] b, int off) {
+        return ((b[off] & 0xff) << 24) | ((b[off + 1] & 0xff) << 16) | ((b[off + 2] & 0xff) << 8) | (b[off + 3] & 0xff);
+    }
+
+    private static long readBe64(byte[] b, int off) {
+        return ((long) (b[off] & 0xff) << 56)
+                | ((long) (b[off + 1] & 0xff) << 48)
+                | ((long) (b[off + 2] & 0xff) << 40)
+                | ((long) (b[off + 3] & 0xff) << 32)
+                | ((long) (b[off + 4] & 0xff) << 24)
+                | ((long) (b[off + 5] & 0xff) << 16)
+                | ((long) (b[off + 6] & 0xff) << 8)
+                | ((long) (b[off + 7] & 0xff));
+    }
+
+    private static void putBe32(byte[] b, int off, long v) {
+        b[off] = (byte) ((v >> 24) & 0xff);
+        b[off + 1] = (byte) ((v >> 16) & 0xff);
+        b[off + 2] = (byte) ((v >> 8) & 0xff);
+        b[off + 3] = (byte) (v & 0xff);
+    }
+
+    private static void putBe64(byte[] b, int off, long v) {
+        b[off] = (byte) ((v >> 56) & 0xff);
+        b[off + 1] = (byte) ((v >> 48) & 0xff);
+        b[off + 2] = (byte) ((v >> 40) & 0xff);
+        b[off + 3] = (byte) ((v >> 32) & 0xff);
+        b[off + 4] = (byte) ((v >> 24) & 0xff);
+        b[off + 5] = (byte) ((v >> 16) & 0xff);
+        b[off + 6] = (byte) ((v >> 8) & 0xff);
+        b[off + 7] = (byte) (v & 0xff);
+    }
+
+    private static void writeBe32(ByteArrayOutputStream out, long v) {
+        out.write((int) ((v >> 24) & 0xff));
+        out.write((int) ((v >> 16) & 0xff));
+        out.write((int) ((v >> 8) & 0xff));
+        out.write((int) (v & 0xff));
+    }
+
+    private static byte[] mp4BoxBytes(byte[] type, byte[] payload) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeBe32(out, 8L + payload.length);
+        out.write(type, 0, Math.min(4, type.length));
+        for (int i = Math.min(4, type.length); i < 4; i++) out.write(0);
+        out.write(payload, 0, payload.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] mp4Box(String type, byte[] payload) {
+        return mp4BoxBytes(type.getBytes(StandardCharsets.ISO_8859_1), payload);
+    }
+
+    private static byte[] mp4DataAtom(int dataType, byte[] payload) {
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        writeBe32(p, dataType & 0xffffffffL);
+        writeBe32(p, 0);
+        p.write(payload, 0, payload.length);
+        return mp4Box("data", p.toByteArray());
+    }
+
+    private static byte[] mp4TextItem(byte[] itemType, String value) {
+        if (value == null || value.isEmpty()) return null;
+        return mp4BoxBytes(itemType, mp4DataAtom(1, value.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void patchMp4ChunkOffsets(byte[] buf, int start, int end, long delta, int threshold) {
+        List<Mp4Box> boxes = parseMp4Boxes(buf, start, end);
+        for (Mp4Box b : boxes) {
+            if ("stco".equals(b.type)) {
+                int p = b.start + b.header;
+                if (p + 8 > b.end()) continue;
+                long count = readBe32(buf, p + 4) & 0xffffffffL;
+                int entries = p + 8;
+                long maxCount = (b.end() - entries) / 4;
+                if (count > maxCount) count = maxCount;
+                for (int i = 0; i < (int) count; i++) {
+                    int off = entries + i * 4;
+                    long old = readBe32(buf, off) & 0xffffffffL;
+                    if (old >= threshold) putBe32(buf, off, old + delta);
+                }
+            } else if ("co64".equals(b.type)) {
+                int p = b.start + b.header;
+                if (p + 8 > b.end()) continue;
+                long count = readBe32(buf, p + 4) & 0xffffffffL;
+                int entries = p + 8;
+                long maxCount = (b.end() - entries) / 8;
+                if (count > maxCount) count = maxCount;
+                for (int i = 0; i < (int) count; i++) {
+                    int off = entries + i * 8;
+                    long old = readBe64(buf, off);
+                    if (old >= threshold) putBe64(buf, off, old + delta);
+                }
+            } else if ("trak".equals(b.type) || "mdia".equals(b.type) || "minf".equals(b.type) || "stbl".equals(b.type)) {
+                patchMp4ChunkOffsets(buf, b.start + b.header, b.end(), delta, threshold);
+            }
+        }
+    }
+
+    private void writeM4aTags(File file, String title, String artist, String album, byte[] cover, String lyric) throws Exception {
+        byte[] original = readAllBytes(file);
+        List<Mp4Box> top = parseMp4Boxes(original, 0, original.length);
+        Mp4Box moov = findMp4Box(top, "moov");
+        if (moov == null) throw new Exception("M4A 文件缺少 moov 盒");
+        List<Mp4Box> moovChildren = parseMp4Boxes(original, moov.start + moov.header, moov.end());
+
+        ByteArrayOutputStream items = new ByteArrayOutputStream();
+        byte[] typeNam = new byte[]{(byte) 0xA9, 'n', 'a', 'm'};
+        byte[] typeArt = new byte[]{(byte) 0xA9, 'A', 'R', 'T'};
+        byte[] typeAlb = new byte[]{(byte) 0xA9, 'a', 'l', 'b'};
+        byte[] typeLyr = new byte[]{(byte) 0xA9, 'l', 'y', 'r'};
+        byte[] item;
+        if ((item = mp4TextItem(typeNam, title)) != null) items.write(item);
+        if ((item = mp4TextItem(typeArt, artist)) != null) items.write(item);
+        if ((item = mp4TextItem(typeAlb, album)) != null) items.write(item);
+        if (cover != null && cover.length > 0) {
+            boolean png = cover.length > 4 && (cover[0] & 0xff) == 0x89 && cover[1] == 'P' && cover[2] == 'N' && cover[3] == 'G';
+            byte[] covrPayload = mp4DataAtom(png ? 14 : 13, cover);
+            items.write(mp4Box("covr", covrPayload));
+        }
+        if ((item = mp4TextItem(typeLyr, lyric)) != null) items.write(item);
+        byte[] ilst = mp4Box("ilst", items.toByteArray());
+
+        ByteArrayOutputStream hdlrPayload = new ByteArrayOutputStream();
+        writeBe32(hdlrPayload, 0);
+        writeBe32(hdlrPayload, 0);
+        hdlrPayload.write("mdir".getBytes(StandardCharsets.ISO_8859_1));
+        hdlrPayload.write(new byte[12]);
+        hdlrPayload.write(0);
+        byte[] hdlr = mp4Box("hdlr", hdlrPayload.toByteArray());
+
+        ByteArrayOutputStream metaPayload = new ByteArrayOutputStream();
+        writeBe32(metaPayload, 0); // meta 盒 version/flags
+        metaPayload.write(hdlr);
+        metaPayload.write(ilst);
+        byte[] meta = mp4Box("meta", metaPayload.toByteArray());
+        byte[] udta = mp4Box("udta", meta);
+
+        ByteArrayOutputStream newMoovPayload = new ByteArrayOutputStream();
+        for (Mp4Box b : moovChildren) {
+            // 旧的 udta 整体替换，避免重复 ilst 导致播放器读取到旧标签
+            if ("udta".equals(b.type)) continue;
+            newMoovPayload.write(original, b.start, b.end() - b.start);
+        }
+        newMoovPayload.write(udta);
+        byte[] moovPayloadBytes = newMoovPayload.toByteArray();
+        long newMoovSize = 8L + moovPayloadBytes.length;
+        if (newMoovSize > 0xffffffffL) throw new Exception("M4A 标签过大");
+        ByteArrayOutputStream moovOut = new ByteArrayOutputStream();
+        writeBe32(moovOut, newMoovSize);
+        moovOut.write("moov".getBytes(StandardCharsets.ISO_8859_1));
+        moovOut.write(moovPayloadBytes, 0, moovPayloadBytes.length);
+        byte[] newMoov = moovOut.toByteArray();
+
+        long delta = newMoovSize - moov.size;
+        boolean moovBeforeMdat = false;
+        for (Mp4Box b : top) {
+            if ("mdat".equals(b.type) && b.start >= moov.end()) {
+                moovBeforeMdat = true;
+                break;
+            }
+        }
+        if (delta != 0 && moovBeforeMdat) {
+            patchMp4ChunkOffsets(newMoov, 8, newMoov.length, delta, moov.end());
+        }
+
+        File tmp = new File(file.getParentFile(), file.getName() + ".pulque-tmp");
+        FileOutputStream fos = new FileOutputStream(tmp);
+        for (Mp4Box b : top) {
+            if (b.start == moov.start) {
+                fos.write(newMoov);
+            } else {
+                fos.write(original, b.start, b.end() - b.start);
+            }
+        }
+        fos.flush();
+        fos.close();
+        File backup = new File(file.getParentFile(), file.getName() + ".pulque-bak");
+        if (backup.exists()) backup.delete();
+        if (!file.renameTo(backup)) {
+            tmp.delete();
+            throw new Exception("无法替换原文件");
+        }
+        if (!tmp.renameTo(file)) {
+            backup.renameTo(file);
+            tmp.delete();
+            throw new Exception("无法写入新文件");
+        }
+        backup.delete();
+    }
+
+    private static String extractM4aLyric(byte[] data) {
+        try {
+            List<Mp4Box> top = parseMp4Boxes(data, 0, data.length);
+            Mp4Box moov = findMp4Box(top, "moov");
+            if (moov == null) return "";
+            List<Mp4Box> moovChildren = parseMp4Boxes(data, moov.start + moov.header, moov.end());
+            Mp4Box udta = findMp4Box(moovChildren, "udta");
+            if (udta == null) return "";
+            List<Mp4Box> udtaChildren = parseMp4Boxes(data, udta.start + udta.header, udta.end());
+            Mp4Box meta = findMp4Box(udtaChildren, "meta");
+            if (meta == null) return "";
+            int metaPayloadStart = meta.start + meta.header;
+            List<Mp4Box> metaChildren = parseMp4Boxes(data, metaPayloadStart + 4, meta.end());
+            Mp4Box ilst = findMp4Box(metaChildren, "ilst");
+            if (ilst == null) {
+                metaChildren = parseMp4Boxes(data, metaPayloadStart, meta.end());
+                ilst = findMp4Box(metaChildren, "ilst");
+            }
+            if (ilst == null) return "";
+            String best = "";
+            List<Mp4Box> items = parseMp4Boxes(data, ilst.start + ilst.header, ilst.end());
+            for (Mp4Box item : items) {
+                boolean lyricItem = "\u00A9lyr".equals(item.type);
+                if (!lyricItem && "----".equals(item.type)) {
+                    // freeform 歌词：item 内存在 mean/name/data，且 data 文本像歌词时才采用
+                    lyricItem = true;
+                }
+                if (!lyricItem) continue;
+                List<Mp4Box> subs = parseMp4Boxes(data, item.start + item.header, item.end());
+                for (Mp4Box sub : subs) {
+                    if (!"data".equals(sub.type)) continue;
+                    int p = sub.start + sub.header;
+                    if (p + 8 > sub.end()) continue;
+                    int dataType = readBe32(data, p);
+                    int len = sub.end() - (p + 8);
+                    if (len <= 0) continue;
+                    byte[] payload = new byte[len];
+                    System.arraycopy(data, p + 8, payload, 0, len);
+                    String text;
+                    if (dataType == 2) {
+                        text = new String(payload, StandardCharsets.UTF_16BE);
+                    } else {
+                        text = new String(payload, StandardCharsets.UTF_8);
+                    }
+                    text = text.replace("\uFEFF", "").trim();
+                    if ("----".equals(item.type) && !(text.contains("[") && text.length() > 8)) continue;
+                    if (text.length() > best.length()) best = text;
+                }
+            }
+            return best;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** 读取本地音频文件内嵌歌词（ID3v2 USLT / FLAC VORBIS_COMMENT LYRICS / M4A ilst ©lyr）。 */
     @PluginMethod
     public void readEmbeddedLyric(PluginCall call) {
         JSObject ret = new JSObject();
@@ -1799,7 +2096,10 @@ public class PulqueNativePlugin extends Plugin {
                 call.resolve(ret);
                 return;
             }
-            long maxBytes = Math.min(file.length(), 8L * 1024 * 1024);
+            String lower = path.toLowerCase();
+            boolean m4a = lower.endsWith(".m4a") || lower.endsWith(".mp4") || lower.endsWith(".aac");
+            long cap = m4a ? 64L * 1024 * 1024 : 8L * 1024 * 1024;
+            long maxBytes = Math.min(file.length(), cap);
             byte[] data = new byte[(int) maxBytes];
             FileInputStream fis = new FileInputStream(file);
             int read = 0;
@@ -1809,10 +2109,10 @@ public class PulqueNativePlugin extends Plugin {
                 read += n;
             }
             fis.close();
-            String lower = path.toLowerCase();
             String lyric = "";
             if (lower.endsWith(".mp3")) lyric = extractId3Lyric(data);
             else if (lower.endsWith(".flac")) lyric = extractFlacLyric(data);
+            else if (m4a) lyric = extractM4aLyric(data);
             ret.put("lyric", lyric == null ? "" : lyric);
             call.resolve(ret);
         } catch (Exception ignored) {
@@ -2338,7 +2638,7 @@ public class PulqueNativePlugin extends Plugin {
             Request.Builder rb = new Request.Builder()
                     .url(url)
                     .header("User-Agent", UA)
-                    .header("Range", "bytes=0-8191");
+                    .header("Range", "bytes=0-131071");
             if (headers != null) {
                 Iterator<String> keys = headers.keys();
                 while (keys.hasNext()) {
@@ -2355,8 +2655,8 @@ public class PulqueNativePlugin extends Plugin {
                 byte[] buf = new byte[4096];
                 int n;
                 int total = 0;
-                while ((n = input.read(buf)) > 0 && total < 16384) {
-                    int take = Math.min(n, 16384 - total);
+                while ((n = input.read(buf)) > 0 && total < 131072) {
+                    int take = Math.min(n, 131072 - total);
                     bos.write(buf, 0, take);
                     total += take;
                 }
@@ -2507,8 +2807,10 @@ public class PulqueNativePlugin extends Plugin {
                 call.reject("音频文件不存在");
                 return;
             }
-            if (!file.getName().toLowerCase().endsWith(".mp3")) {
-                call.reject("当前仅支持 MP3 写入封面与歌词标签");
+            String lowerName = file.getName().toLowerCase();
+            boolean isM4a = lowerName.endsWith(".m4a") || lowerName.endsWith(".mp4");
+            if (!lowerName.endsWith(".mp3") && !isM4a) {
+                call.reject("当前仅支持 MP3 / M4A 写入封面与歌词标签");
                 return;
             }
             if (!file.canWrite()) {
@@ -2519,50 +2821,58 @@ public class PulqueNativePlugin extends Plugin {
             if (coverUrl != null && !coverUrl.isEmpty()) {
                 cover = fetchBytes(coverUrl);
             }
-            ByteArrayOutputStream frames = new ByteArrayOutputStream();
-            if (title != null && !title.isEmpty()) writeTextFrame(frames, "TIT2", title);
-            if (artist != null && !artist.isEmpty()) writeTextFrame(frames, "TPE1", artist);
-            if (album != null && !album.isEmpty()) writeTextFrame(frames, "TALB", album);
             boolean hasCover = cover != null && cover.length > 0;
-            if (hasCover) writeApicFrame(frames, cover);
             boolean hasLyric = lyric != null && !lyric.isEmpty();
-            if (hasLyric) writeUsltFrame(frames, lyric);
-            byte[] frameBytes = frames.toByteArray();
-            byte[] original = readAllBytes(file);
-            int audioStart = 0;
-            if (original.length > 10 && original[0] == 'I' && original[1] == 'D' && original[2] == '3') {
-                int size = ((original[6] & 0x7f) << 21) | ((original[7] & 0x7f) << 14) | ((original[8] & 0x7f) << 7) | (original[9] & 0x7f);
-                audioStart = 10 + size;
-                if ((original[5] & 0x10) != 0) audioStart += 10;
-                if (audioStart > original.length) audioStart = original.length;
-            }
-            File tmp = new File(file.getParentFile(), file.getName() + ".pulque-tmp");
-            FileOutputStream fos = new FileOutputStream(tmp);
-            fos.write(new byte[]{'I', 'D', '3', 3, 0, 0});
-            int len = frameBytes.length;
-            fos.write(new byte[]{(byte) ((len >> 21) & 0x7f), (byte) ((len >> 14) & 0x7f), (byte) ((len >> 7) & 0x7f), (byte) (len & 0x7f)});
-            fos.write(frameBytes);
-            fos.write(original, audioStart, original.length - audioStart);
-            fos.flush();
-            fos.close();
-            File backup = new File(file.getParentFile(), file.getName() + ".pulque-bak");
-            if (backup.exists()) backup.delete();
-            if (!file.renameTo(backup)) {
-                tmp.delete();
-                call.reject("无法替换原文件");
-                return;
-            }
-            if (!tmp.renameTo(file)) {
-                backup.renameTo(file);
-                tmp.delete();
-                call.reject("无法写入新文件");
-                return;
-            }
-            backup.delete();
-            // 通知媒体库重新读取刚写入的 ID3 标签，避免 MediaStore 继续缓存旧歌手/乱码
-            try {
-                MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{"audio/mpeg"}, null);
-            } catch (Exception ignored) {
+            if (isM4a) {
+                writeM4aTags(file, title, artist, album, cover, lyric);
+                try {
+                    MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{mimeFromFileName(file.getName())}, null);
+                } catch (Exception ignored) {
+                }
+            } else {
+                ByteArrayOutputStream frames = new ByteArrayOutputStream();
+                if (title != null && !title.isEmpty()) writeTextFrame(frames, "TIT2", title);
+                if (artist != null && !artist.isEmpty()) writeTextFrame(frames, "TPE1", artist);
+                if (album != null && !album.isEmpty()) writeTextFrame(frames, "TALB", album);
+                if (hasCover) writeApicFrame(frames, cover);
+                if (hasLyric) writeUsltFrame(frames, lyric);
+                byte[] frameBytes = frames.toByteArray();
+                byte[] original = readAllBytes(file);
+                int audioStart = 0;
+                if (original.length > 10 && original[0] == 'I' && original[1] == 'D' && original[2] == '3') {
+                    int size = ((original[6] & 0x7f) << 21) | ((original[7] & 0x7f) << 14) | ((original[8] & 0x7f) << 7) | (original[9] & 0x7f);
+                    audioStart = 10 + size;
+                    if ((original[5] & 0x10) != 0) audioStart += 10;
+                    if (audioStart > original.length) audioStart = original.length;
+                }
+                File tmp = new File(file.getParentFile(), file.getName() + ".pulque-tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                fos.write(new byte[]{'I', 'D', '3', 3, 0, 0});
+                int len = frameBytes.length;
+                fos.write(new byte[]{(byte) ((len >> 21) & 0x7f), (byte) ((len >> 14) & 0x7f), (byte) ((len >> 7) & 0x7f), (byte) (len & 0x7f)});
+                fos.write(frameBytes);
+                fos.write(original, audioStart, original.length - audioStart);
+                fos.flush();
+                fos.close();
+                File backup = new File(file.getParentFile(), file.getName() + ".pulque-bak");
+                if (backup.exists()) backup.delete();
+                if (!file.renameTo(backup)) {
+                    tmp.delete();
+                    call.reject("无法替换原文件");
+                    return;
+                }
+                if (!tmp.renameTo(file)) {
+                    backup.renameTo(file);
+                    tmp.delete();
+                    call.reject("无法写入新文件");
+                    return;
+                }
+                backup.delete();
+                // 通知媒体库重新读取刚写入的 ID3 标签，避免 MediaStore 继续缓存旧歌手/乱码
+                try {
+                    MediaScannerConnection.scanFile(getContext(), new String[]{file.getAbsolutePath()}, new String[]{"audio/mpeg"}, null);
+                } catch (Exception ignored) {
+                }
             }
             JSObject ret = new JSObject();
             ret.put("cover", hasCover);

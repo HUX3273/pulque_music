@@ -321,10 +321,157 @@ async function writeMp3Tags(filePath: string, options: TagOptions): Promise<TagR
   return { container: 'mp3', tagged: true, coverEmbedded, lyricsEmbedded }
 }
 
+// ---------------------------------------------------------------------------
+// M4A / MP4 (moov.udta.meta.ilst) tagging
+// ---------------------------------------------------------------------------
+
+interface Mp4Box {
+  type: string
+  start: number
+  end: number
+  header: number
+  size: number
+}
+
+function parseMp4Boxes(buf: Buffer, start: number, end: number): Mp4Box[] {
+  const boxes: Mp4Box[] = []
+  let p = start
+  while (p + 8 <= end) {
+    let size = buf.readUInt32BE(p)
+    const type = buf.subarray(p + 4, p + 8).toString('latin1')
+    let header = 8
+    if (size === 1) {
+      if (p + 16 > end) break
+      size = buf.readUInt32BE(p + 8) * 4294967296 + buf.readUInt32BE(p + 12)
+      header = 16
+    } else if (size === 0) {
+      size = end - p
+    }
+    if (size < header || p + size > end) break
+    boxes.push({ type, start: p, end: p + size, header, size })
+    p += size
+  }
+  return boxes
+}
+
+function buildMp4Box(type: string, payload: Buffer): Buffer {
+  const head = Buffer.alloc(8)
+  head.writeUInt32BE(8 + payload.length, 0)
+  head.write(type, 4, 4, 'latin1')
+  return Buffer.concat([head, payload])
+}
+
+function mp4DataAtom(typeCode: number, data: Buffer): Buffer {
+  const meta = Buffer.alloc(8)
+  meta.writeUInt32BE(typeCode >>> 0, 0)
+  meta.writeUInt32BE(0, 4)
+  return buildMp4Box('data', Buffer.concat([meta, data]))
+}
+
+function mp4TextItem(name: string, value: string): Buffer {
+  return buildMp4Box(name, mp4DataAtom(1, Buffer.from(value || '', 'utf8')))
+}
+
+function patchMp4ChunkOffsets(buf: Buffer, moovStart: number, moovEnd: number, oldMoovEnd: number, delta: number): void {
+  if (!delta) return
+  for (const box of parseMp4Boxes(buf, moovStart, moovEnd)) {
+    if (box.type === 'stco') {
+      const base = box.start + box.header
+      if (base + 8 > box.end) continue
+      const count = buf.readUInt32BE(base + 4)
+      for (let i = 0; i < count; i++) {
+        const offPos = base + 8 + i * 4
+        if (offPos + 4 > box.end) break
+        const off = buf.readUInt32BE(offPos)
+        if (off >= oldMoovEnd) {
+          const next = off + delta
+          if (next >= 0 && next <= 0xffffffff) buf.writeUInt32BE(next, offPos)
+        }
+      }
+    } else if (box.type === 'co64') {
+      const base = box.start + box.header
+      if (base + 8 > box.end) continue
+      const count = buf.readUInt32BE(base + 4)
+      for (let i = 0; i < count; i++) {
+        const offPos = base + 8 + i * 8
+        if (offPos + 8 > box.end) break
+        const off = Number(buf.readBigUInt64BE(offPos))
+        if (off >= oldMoovEnd) buf.writeBigUInt64BE(BigInt(off + delta), offPos)
+      }
+    } else if (box.type === 'trak' || box.type === 'mdia' || box.type === 'minf' || box.type === 'stbl') {
+      patchMp4ChunkOffsets(buf, box.start + box.header, box.end, oldMoovEnd, delta)
+    }
+  }
+}
+
+async function writeM4aTags(filePath: string, options: TagOptions): Promise<TagResult> {
+  const source = await fs.promises.readFile(filePath)
+  const top = parseMp4Boxes(source, 0, source.length)
+  const moov = top.find((box) => box.type === 'moov')
+  if (!moov) {
+    return {
+      container: 'm4a',
+      tagged: false,
+      coverEmbedded: false,
+      lyricsEmbedded: false,
+      note: '当前格式暂不支持内嵌标签，音频文件已完整保存'
+    }
+  }
+  const items: Buffer[] = []
+  if (options.title) items.push(mp4TextItem('©nam', options.title))
+  if (options.artist) items.push(mp4TextItem('©ART', options.artist))
+  if (options.album) items.push(mp4TextItem('©alb', options.album))
+  let coverEmbedded = false
+  if (options.embedCover && options.cover?.buffer?.length) {
+    const mime = options.cover.mime || detectImageMime(options.cover.buffer)
+    const code = mime.includes('png') ? 14 : 13
+    items.push(buildMp4Box('covr', mp4DataAtom(code, options.cover.buffer)))
+    coverEmbedded = true
+  }
+  let lyricsEmbedded = false
+  if (options.embedLyrics && options.lyric) {
+    items.push(mp4TextItem('©lyr', options.lyric))
+    lyricsEmbedded = true
+  }
+  const ilst = buildMp4Box('ilst', Buffer.concat(items))
+  const hdlrPayload = Buffer.alloc(25)
+  hdlrPayload.write('mdir', 8, 4, 'latin1')
+  const hdlr = buildMp4Box('hdlr', hdlrPayload)
+  const meta = buildMp4Box('meta', Buffer.concat([Buffer.alloc(4), hdlr, ilst]))
+  const udta = buildMp4Box('udta', meta)
+
+  const oldChildren = parseMp4Boxes(source, moov.start + moov.header, moov.end).filter((box) => box.type !== 'udta')
+  const newMoov = buildMp4Box(
+    'moov',
+    Buffer.concat([...oldChildren.map((box) => source.subarray(box.start, box.end)), udta])
+  )
+  const oldMoovEnd = moov.end
+  const delta = newMoov.length - (moov.end - moov.start)
+  // moov 位于 mdat 之前时，mdat 整体后移 delta，必须同步修正 stco/co64 里的绝对文件偏移。
+  patchMp4ChunkOffsets(newMoov, newMoov.length ? 8 : 0, newMoov.length, oldMoovEnd, delta)
+  const out = Buffer.concat([source.subarray(0, moov.start), newMoov, source.subarray(moov.end)])
+
+  const tmpPath = `${filePath}.pulque-tag-${process.pid}-${Date.now()}.tmp`
+  try {
+    await fs.promises.writeFile(tmpPath, out)
+    try {
+      await fs.promises.rename(tmpPath, filePath)
+    } catch {
+      await fs.promises.copyFile(tmpPath, filePath)
+      await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+    }
+  } catch (err) {
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+    throw err
+  }
+  return { container: 'm4a', tagged: true, coverEmbedded, lyricsEmbedded }
+}
+
 export async function embedTags(filePath: string, options: TagOptions): Promise<TagResult> {
   const container = await detectAudioContainer(filePath)
   if (container === 'flac') return writeFlacTags(filePath, options)
   if (container === 'mp3') return writeMp3Tags(filePath, options)
+  if (container === 'm4a') return writeM4aTags(filePath, options)
   return {
     container,
     tagged: false,

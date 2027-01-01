@@ -177,7 +177,7 @@ export function getTitleInfo(rawName: string): TitleInfo {
 
   // 括号里可能是译名/原名（如「破滅の純情 (破灭的纯情)」），先提取为别名再从主歌名中移除
   const aliases: string[] = [];
-  const outsideText = text.replace(
+  let outsideText = text.replace(
     /[（(\[【{]([^()（）[\]【】{}]*)[)）\]】}]/g,
     (_match, inner: string) => {
       const alias = cleanTitlePiece(inner);
@@ -185,6 +185,12 @@ export function getTitleInfo(rawName: string): TitleInfo {
       return ' ';
     }
   );
+  // 波浪号包起来的副标题/版本说明（如「風は予告なく吹く ~Freyja Solo~」）同样是别名，不能干扰主歌名匹配
+  outsideText = outsideText.replace(/[~～〜]([^~～〜]{1,60})[~～〜]/g, (_match, inner: string) => {
+    const alias = cleanTitlePiece(inner);
+    if (alias && alias.length >= 2) aliases.push(alias);
+    return ' ';
+  });
 
   // 连字符/斜杠分隔的译名或副标题也作为候选别名（如「破滅の純情 - 破灭的纯情」）
   const base = cleanTitlePiece(outsideText);

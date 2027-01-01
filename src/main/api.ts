@@ -290,7 +290,7 @@ export class MusicApi {
         probeAudio: async ({ url, headers: customHeaders }) => {
           try {
             const res = await fetch(url, {
-              headers: { ...(customHeaders || {}), Range: 'bytes=0-8191', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+              headers: { ...(customHeaders || {}), Range: 'bytes=0-131071', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
               redirect: 'follow',
               signal: AbortSignal.timeout(9000)
             })
@@ -2073,6 +2073,39 @@ export class MusicApi {
     }
   }
 
+  private async resolveQqFastUrl(
+    track: Track,
+    br: number,
+    forceRefresh: boolean,
+    shouldAbort?: () => boolean
+  ): Promise<PlayUrlResult | null> {
+    if (!this.isSourceEnabled('musicfree') || shouldAbort?.()) return null
+    const mid = String(track.mfId || track.url_id || '').trim()
+    if (!mid) return null
+    const key = `url:qqfast:${mid}:${br}`
+    if (!forceRefresh) {
+      const hit = this.cache.get<PlayUrlResult>(key)
+      if (hit && hit.expiresAt > Date.now() + 45_000) return hit
+    }
+    const media = await this.musicFree.resolveQqFast(track, br, shouldAbort).catch(() => null)
+    if (!media || shouldAbort?.()) return null
+    const result: PlayUrlResult = {
+      url: media.url,
+      streamUrl: this.streamUrl(media.url, media.headers),
+      br: media.br,
+      size: media.size,
+      type: media.type,
+      source: 'musicfree',
+      quality: media.quality,
+      headers: media.headers,
+      resolvedTrack:
+        media.artwork && !track.manualCoverUrl ? { ...track, pic: media.artwork, album: track.album || '' } : track,
+      expiresAt: Date.now() + 5 * 60_000
+    }
+    this.cache.set(key, result, 5 * 60_000)
+    return result
+  }
+
   private async resolveMusicFreeUrl(
     track: Track,
     br: number,
@@ -2173,7 +2206,7 @@ export class MusicApi {
     const shouldAbort = () => abort.aborted
     const primary = (): Promise<PlayUrlResult | null> => {
       if (track.source === 'musicfree') {
-        if (isSlowMusicFreePlatform(track.mfPlatform)) return Promise.resolve(null)
+        if (isSlowMusicFreePlatform(track.mfPlatform)) return this.resolveQqFastUrl(track, br, force, shouldAbort)
         return this.resolveMusicFreeUrl(track, br, force, shouldAbort)
       }
       if (track.source === 'netease') return this.resolveNeteaseUrl(track, br, force)
@@ -2197,7 +2230,7 @@ export class MusicApi {
       .map((target) => () => this.fallbackSearch(track, target, br, force, shouldAbort))
     const result = await resolveFirstAvailable(primary, alternates, {
       isValid: (value) => Boolean(value?.url) && !value?.trial,
-      graceMs: track.source === 'musicfree' ? 1800 : 2200,
+      graceMs: slowQqMusicFree ? 900 : track.source === 'musicfree' ? 1800 : 2200,
       timeoutMs: 24_000,
       signal: abort
     })

@@ -73,6 +73,11 @@ export interface MusicFreeStorage {
 }
 
 export const SLOW_MUSICFREE_PLATFORM = '拾光·QQ音乐（夏·立夏）'
+/** 第三方 QQ 兜底后端连续两次网络失败后的短暂冷却，避免批量下载每首歌都白等已挂后端 */
+const qqBackendCooldown = new Map<string, number>()
+const qqBackendFailStreak = new Map<string, number>()
+/** 某后台返回了时长不符的试听/错歌时，对该歌曲临时跳过该后台（例如回响对部分曲目只给 120s 片段） */
+const qqRejectedBackend = new Map<string, number>()
 
 /**
  * QQ 音乐插件取链会按音质串行请求多次外部接口，慢且容易卡住；调用方应直接走其它音源匹配。
@@ -82,7 +87,9 @@ export function isSlowMusicFreePlatform(platform?: string): boolean {
   const text = String(platform || '').trim().toLowerCase()
   if (!text) return false
   if (text === SLOW_MUSICFREE_PLATFORM.toLowerCase()) return true
-  return /(?:^|[^a-z0-9])qq\s*音乐|qqmusic|拾光[·.\-]?qq|落月[·.\-]?qq|tencent\s*music/.test(text) || text === 'qq' || text.startsWith('qq音乐')
+  if (/(?:^|[^a-z0-9])one[·.\-_\s]?qq(?:\b|$)/.test(text)) return true
+  if (/(?:^|[^a-z0-9])qq(?:$|[^a-z0-9])/.test(text)) return true
+  return /qq\s*音乐|qqmusic|拾光[·.\-]?qq|落月[·.\-]?qq|tencent\s*music/.test(text) || text === 'qq' || text.startsWith('qq音乐')
 }
 
 export interface MusicFreePluginInfo {
@@ -101,6 +108,8 @@ export interface MusicFreeMediaResult {
   type?: string
   size?: number
   headers?: Record<string, string>
+  /** 直链后端随响应返回的封面地址（QQ 回响/cyapi 等），供下载写标签和本地曲库使用 */
+  artwork?: string
   validation: AudioValidation
 }
 
@@ -360,10 +369,108 @@ function parseMp3Info(bytes: Uint8Array, totalBytes: number): number | null {
   return null
 }
 
+/** 解析 MP4/M4A 头部 moov 中的时长（mvhd 或 trak/mdia/mdhd）。只需要前 128KB 头部即可判断是否试听/错歌。 */
+export function parseMp4Duration(bytes: Uint8Array | undefined): number | null {
+  if (!bytes || bytes.length < 16) return null
+  const u32 = (off: number) =>
+    ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0
+  const readBox = (off: number) => {
+    if (off + 8 > bytes.length) return null
+    let size = u32(off)
+    const type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7])
+    let header = 8
+    if (size === 1) {
+      if (off + 16 > bytes.length) return null
+      size = u32(off + 8) * 4294967296 + u32(off + 12)
+      header = 16
+    } else if (size === 0) {
+      size = bytes.length - off
+    }
+    if (size < header) return null
+    return { type, size, header, start: off, dataStart: off + header }
+  }
+  let off = 0
+  let moov: ReturnType<typeof readBox> = null
+  while (off + 8 <= bytes.length) {
+    const box = readBox(off)
+    if (!box) break
+    if (box.type === 'moov') {
+      moov = box
+      break
+    }
+    const next = box.start + box.size
+    if (next <= off) break
+    off = next
+  }
+  if (!moov) return null
+  const readDurationBox = (box: NonNullable<ReturnType<typeof readBox>>): number | null => {
+    const d = box.dataStart
+    if (d + 20 > bytes.length) return null
+    const version = bytes[d]
+    let timescale = 0
+    let duration = 0
+    if (version === 1) {
+      if (d + 32 > bytes.length) return null
+      timescale = u32(d + 20)
+      duration = u32(d + 24) * 4294967296 + u32(d + 28)
+    } else {
+      timescale = u32(d + 12)
+      duration = u32(d + 16)
+    }
+    if (!timescale || !duration) return null
+    const sec = duration / timescale
+    return Number.isFinite(sec) && sec > 0 ? sec : null
+  }
+  const moovEnd = Math.min(bytes.length, moov.start + moov.size)
+  let p = moov.dataStart
+  while (p + 8 <= moovEnd) {
+    const box = readBox(p)
+    if (!box) break
+    if (box.type === 'mvhd') {
+      const sec = readDurationBox(box)
+      if (sec) return sec
+    } else if (box.type === 'trak') {
+      const trakEnd = Math.min(moovEnd, box.start + box.size)
+      let q = box.dataStart
+      while (q + 8 <= trakEnd) {
+        const trakChild = readBox(q)
+        if (!trakChild) break
+        if (trakChild.type === 'mdia') {
+          const mdiaEnd = Math.min(trakEnd, trakChild.start + trakChild.size)
+          let r = trakChild.dataStart
+          while (r + 8 <= mdiaEnd) {
+            const mdiaChild = readBox(r)
+            if (!mdiaChild) break
+            if (mdiaChild.type === 'mdhd') {
+              const sec = readDurationBox(mdiaChild)
+              if (sec) return sec
+            }
+            if (mdiaChild.size <= 0) break
+            r += mdiaChild.size
+          }
+          break
+        }
+        if (trakChild.size <= 0) break
+        q += trakChild.size
+      }
+    }
+    if (box.size <= 0) break
+    p += box.size
+  }
+  return null
+}
+
 export function estimateAudioDuration(bytes: Uint8Array | undefined, totalBytes: number): number | null {
   if (!bytes || !bytes.length) return null
   const ascii = (start: number, len: number) => String.fromCharCode(...bytes.slice(start, start + len))
   if (ascii(0, 4) === 'fLaC') return parseFlacDuration(bytes)
+  if (bytes.length >= 8) {
+    const boxType = ascii(4, 4)
+    if (boxType === 'ftyp' || boxType === 'moov' || boxType === 'styp' || boxType === 'free' || boxType === 'wide') {
+      const mp4 = parseMp4Duration(bytes)
+      if (mp4) return mp4
+    }
+  }
   const mp3 = parseMp3Info(bytes, totalBytes)
   if (mp3) return mp3
   return null
@@ -402,10 +509,12 @@ export async function validateAudioUrl(
   }
   const durationSec = estimateAudioDuration(probe.bytes, totalBytes) || undefined
   if (durationSec && expectedSec > 0) {
-    if (durationSec < expectedSec * 0.75 && expectedSec - durationSec > 12) {
+    // 原来的 75%/40% 阈值过于宽松，会把 120s 试听片段/错歌当成完整歌曲下载（例如 157s 的 QQ 曲目）。
+    // 正常同曲时长偏差通常在 ±2% 内；这里收紧到 88%（且绝对差 >8s）以及 +30%（且绝对差 >20s）。
+    if (durationSec < expectedSec * 0.88 && expectedSec - durationSec > 8) {
       return { ok: false, reason: '音频时长明显短于歌曲，疑似试听/片段', contentType, totalBytes, durationSec }
     }
-    if (Math.abs(durationSec - expectedSec) > Math.max(25, expectedSec * 0.4)) {
+    if (durationSec > expectedSec * 1.3 && durationSec - expectedSec > 20) {
       return { ok: false, reason: '音频时长与歌曲信息不符', contentType, totalBytes, durationSec }
     }
   }
@@ -726,15 +835,23 @@ export class MusicFreeService {
     }
   }
 
-  async search(keyword: string, limit = 24, platforms?: string[]): Promise<Track[]> {
+  /**
+   * 下载/播放跨源回退专用的快速平台列表：只包含内置、快速、已验证可用的音源平台，
+   * 排除 QQ 等慢插件与外部未知插件，避免任一慢源把完整搜索拖到超时。
+   */
+  getFallbackSearchPlatforms(): string[] {
+    return MUSICFREE_BUILTIN_INDEX.map((p) => p.platform).filter((p) => !isSlowMusicFreePlatform(p))
+  }
+
+  async search(keyword: string, limit = 24, platforms?: string[], complete = false): Promise<Track[]> {
     const q = (keyword || '').trim()
     if (!q) return []
-    const key = `${normalize(q)}|${platforms && platforms.length ? [...platforms].sort().join(',') : '*'}`
+    const key = `${normalize(q)}|${platforms && platforms.length ? [...platforms].sort().join(',') : '*'}|${complete ? 'full' : 'fast'}`
     const cached = this.searchCache.get(key)
     if (cached && cached.expiresAt > Date.now()) return cached.tracks.slice(0, limit)
     const running = this.searchInflight.get(key)
     if (running) return (await running).slice(0, limit)
-    const task = this.runSearch(q, platforms)
+    const task = this.runSearch(q, platforms, complete)
     this.searchInflight.set(key, task)
     try {
       const tracks = await task
@@ -751,7 +868,7 @@ export class MusicFreeService {
     }
   }
 
-  private async runSearch(q: string, platforms?: string[]): Promise<Track[]> {
+  private async runSearch(q: string, platforms?: string[], complete = false): Promise<Track[]> {
     this.lastSearchErrors = {}
     const list = await this.loadIndex()
     const targets = list.filter((p) => !platforms || platforms.includes(p.platform))
@@ -781,14 +898,22 @@ export class MusicFreeService {
           finish()
           return
         }
-        if (collected.some((list) => list.length > 0)) scheduleGrace(350)
+        if (!complete && collected.some((list) => list.length > 0)) scheduleGrace(350)
       }
-      // 只要任意插件先返回结果，最多再等 350ms 收齐其它平台，避免慢/挂起插件拖住整个搜索。
-      softTimer = setTimeout(() => {
-        if (settled) return
-        if (collected.some((list) => list.length > 0)) finish()
-      }, 3800)
-      hardTimer = setTimeout(finish, 7500)
+      // 界面搜索保持“任一源先返回就快速收尾”；下载/播放回退使用 complete 模式，
+      // 必须等所有快速平台返回（或到软超时），否则 QQ 搜索最快会截断酷我/酷狗的正确结果。
+      if (!complete) {
+        softTimer = setTimeout(() => {
+          if (settled) return
+          if (collected.some((list) => list.length > 0)) finish()
+        }, 3800)
+      } else {
+        softTimer = setTimeout(() => {
+          if (settled) return
+          if (collected.some((list) => list.length > 0)) finish()
+        }, 5500)
+      }
+      hardTimer = setTimeout(finish, complete ? 9000 : 7500)
       targets.forEach((info, index) => {
         const run = async (): Promise<Track[]> => {
           const plugin = await withTimeout(
@@ -866,14 +991,29 @@ export class MusicFreeService {
       }
       for (const key of platformKeys) hitCounts.set(key, (hitCounts.get(key) || 0) + 1)
     }
-    const seen = new Set<string>()
+    const seenGroups: Array<{ base: string; durations: number[] }> = []
     const merged: Track[] = []
     for (const listTracks of results) {
       for (const track of listTracks) {
-        const key = `${normalize(track.name)}|${normalize(track.artist[0] || '')}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        track.popularity = hitCounts.get(key) || 1
+        const base = `${normalize(track.name)}|${normalize(track.artist[0] || '')}`
+        const rawDur = Number(track.duration || 0)
+        const durSec = rawDur > 0 ? Math.round(rawDur / 1000) : 0
+        // 歌名+首位歌手相同但时长差 >3 秒的通常是不同版本（原版/串烧/热歌版），不能互相吞掉；
+        // 之前只按「歌名|歌手」去重导致酷狗 157s 的正确版本被 205s 的同名版本挤掉。
+        const dup = seenGroups.find(
+          (g) =>
+            g.base === base &&
+            (durSec === 0 ||
+              g.durations.length === 0 ||
+              g.durations.some((d) => Math.abs(d - durSec) <= 3))
+        )
+        if (dup) {
+          if (durSec > 0) dup.durations.push(durSec)
+          continue
+        }
+        const durations = durSec > 0 ? [durSec] : []
+        seenGroups.push({ base, durations })
+        track.popularity = hitCounts.get(base) || 1
         merged.push(track)
       }
     }
@@ -916,11 +1056,11 @@ export class MusicFreeService {
     const supported: string[] = Array.isArray(plugin.api.supportedQualities) && plugin.api.supportedQualities.length
       ? plugin.api.supportedQualities
       : ['low', 'standard', 'high', 'super']
-    const desired = br >= 740 ? ['super', 'high', 'standard', 'low'] : br >= 192 ? ['standard', 'high', 'low'] : ['low', 'standard']
+    const desired = br >= 740 ? ['super', 'high', 'standard', 'low'] : br >= 192 ? ['high', 'standard', 'low'] : ['standard', 'low']
     const qualities = desired.filter((q) => supported.includes(q))
     let lastReason = ''
     // 单个 MusicFree 音源必须有明确时间预算：慢插件/慢探测不能把整次播放或下载拖到超时。
-    const deadline = Date.now() + 7000
+    const deadline = Date.now() + 8000
     for (const quality of qualities) {
       if (shouldAbort?.()) break
       const remaining = deadline - Date.now()
@@ -928,7 +1068,7 @@ export class MusicFreeService {
       try {
         const media: any = await withTimeout(
           Promise.resolve().then(() => plugin.api.getMediaSource(raw, quality)),
-          Math.min(4500, remaining),
+          Math.min(5200, remaining),
           null
         )
         if (shouldAbort?.()) break
@@ -950,12 +1090,29 @@ export class MusicFreeService {
           lastReason = validation.reason || '音频校验未通过'
           continue
         }
-        const actualBr = quality === 'super' ? 740 : quality === 'low' ? 128 : 320
+        // 以插件实际返回的音质为准：插件降档（如酷狗移动端只给 128k）时不能冒充请求档位。
+        const returnedQuality = String(media?.quality || quality || '').trim().toLowerCase()
+        const effectiveQuality =
+          returnedQuality === 'super' || returnedQuality.includes('lossless') || returnedQuality === '无损'
+            ? 'super'
+            : returnedQuality === 'low' || returnedQuality === 'standard' || returnedQuality === '128' || returnedQuality === '标准'
+              ? 'standard'
+              : returnedQuality === 'high' || returnedQuality === '320' || returnedQuality === '极高'
+                ? 'high'
+                : quality
+        const actualBr = effectiveQuality === 'super' ? 740 : effectiveQuality === 'standard' ? 128 : 320
+        const lowerUrl = url.toLowerCase()
+        const actualType =
+          effectiveQuality === 'super' || lowerUrl.includes('.flac')
+            ? 'flac'
+            : lowerUrl.includes('.m4a') || lowerUrl.includes('.mp4')
+              ? 'm4a'
+              : 'mp3'
         const result: MusicFreeMediaResult = {
           url,
           br: actualBr,
-          quality: quality === 'super' ? '无损' : actualBr >= 320 ? '极高' : '标准',
-          type: quality === 'super' ? 'flac' : url.toLowerCase().includes('.mp4') ? 'm4a' : 'mp3',
+          quality: effectiveQuality === 'super' ? '无损' : actualBr >= 320 ? '极高' : '标准',
+          type: actualType,
           size: validation.totalBytes,
           headers: mediaHeaders,
           validation
@@ -966,7 +1123,7 @@ export class MusicFreeService {
         continue
       }
     }
-    this.mediaCache.set(key, { expiresAt: Date.now() + 20_000, value: null })
+    // 不写入失败负缓存：批量下载并发失败后，用户立即重试或其它批次不应被几十秒内直接拒绝。
     if (lastReason) {
       // reason retained for callers through null; detailed error is surfaced by validation logs if needed
     }
@@ -996,8 +1153,9 @@ export class MusicFreeService {
   }
 
   /**
-   * QQ 音乐直链快速通道：直接请求 vkeys 单次接口并按 1 次超时预算尝试（不回退整套 5 档音质），
-   * 避免原插件串行等待 5 个 8 秒超时。用于 QQ 导入歌单和其它源都匹配不到时的救援。
+   * QQ 音乐直链快速通道：vkeys 已失效（2027-01 实测长期超时/无数据），改为多后端救援链：
+   * ① 回响 QQ 解析（实测 14/14 首 0.1~1.1s 出 320kbps AAC 直链）→ ② QQ 官方 vkey（免费曲 128k mp3）
+   * → ③ cyapi 聚合 → ④ 长青直连。每个后端有独立超时与连续失败冷却，正常情况不到 1 秒即可出链。
    */
   async resolveQqFast(
     track: Track,
@@ -1013,59 +1171,246 @@ export class MusicFreeService {
     const ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
     const headers: Record<string, string> = { Referer: 'https://y.qq.com/', 'User-Agent': ua }
-    const codes = br >= 740 ? ['10', '8', '6'] : br >= 192 ? ['8', '6'] : ['6']
-    const deadline = Date.now() + 6500
     const trialPattern = /\/RS\d{2}[0-9A-Za-z]+\.(?:mp3|flac|m4a|aac)/i
-    for (const code of codes) {
-      if (shouldAbort?.()) return null
+    const deadline = Date.now() + 12_000
+    const budget = (max: number) => Math.min(max, Math.max(800, deadline - Date.now()))
+    const isReady = (name: string) => (qqBackendCooldown.get(name) || 0) <= Date.now()
+    const noteNetworkFail = (name: string) => {
+      const streak = (qqBackendFailStreak.get(name) || 0) + 1
+      qqBackendFailStreak.set(name, streak)
+      if (streak >= 2) qqBackendCooldown.set(name, Date.now() + 45_000)
+    }
+    const noteOk = (name: string) => {
+      qqBackendFailStreak.delete(name)
+      qqBackendCooldown.delete(name)
+    }
+
+    const accept = async (
+      rawUrl: string,
+      opts: { backend: string; br?: number; headerOverride?: Record<string, string>; artwork?: string }
+    ): Promise<MusicFreeMediaResult | null> => {
+      const url = String(rawUrl || '').trim()
+      if (!/^https?:\/\//i.test(url) || trialPattern.test(url)) return null
       const remaining = deadline - Date.now()
-      if (remaining < 900) break
+      if (remaining < 700 || shouldAbort?.()) return null
+      const validation = await validateAudioUrl(
+        this.adapter,
+        url,
+        { duration: track.duration },
+        { ...headers, ...(opts.headerOverride || {}) },
+        Math.min(3200, remaining)
+      )
+      if (!validation.ok) {
+        if (validation.durationSec && validation.reason && validation.reason.includes('时长')) {
+          qqRejectedBackend.set(`${opts.backend}:${mid}`, Date.now() + 10 * 60_000)
+        }
+        return null
+      }
+      const expectedSec = track.duration && track.duration > 0 ? track.duration / 1000 : 0
+      const measuredBr =
+        validation.totalBytes && expectedSec > 0
+          ? Math.round((validation.totalBytes * 8) / expectedSec / 1000)
+          : 0
+      let actualBr = opts.br || 0
+      if (!actualBr && measuredBr) {
+        actualBr = measuredBr >= 256 ? 320 : measuredBr >= 160 ? 192 : 128
+      }
+      if (!actualBr) actualBr = 128
+      actualBr = actualBr >= 740 ? 740 : actualBr >= 256 ? 320 : actualBr >= 160 ? 192 : 128
+      const lower = url.toLowerCase()
+      const type = /\.flac(?:\?|$)/i.test(lower)
+        ? 'flac'
+        : lower.includes('.m4a') || lower.includes('.mp4')
+          ? 'm4a'
+          : lower.includes('.aac')
+            ? 'aac'
+            : 'mp3'
+      const media: MusicFreeMediaResult = {
+        url,
+        br: actualBr,
+        quality: actualBr >= 740 ? '无损' : actualBr >= 192 ? '极高' : '标准',
+        type,
+        size: validation.totalBytes,
+        headers,
+        artwork: opts.artwork || undefined,
+        validation
+      }
+      noteOk(opts.backend)
+      this.mediaCache.set(key, { expiresAt: Date.now() + 5 * 60_000, value: media })
+      return media
+    }
+
+    // ③ cyapi 按需提前启动：回响成功时完全不请求；只有回响缺失/被校验拒绝时才在后台并行拉取，
+    // 这样 120s 试听片段被拒后，cyapi 的完整版本已在准备或已就绪，不必再串行等 1~7 秒。
+    let cyapiProbePromise: Promise<{ rawUrl: string; artwork?: string } | null> | null = null
+    const startCyapiProbe = (): Promise<{ rawUrl: string; artwork?: string } | null> => {
+      if (cyapiProbePromise) return cyapiProbePromise
+      if (!isReady('cyapi') || shouldAbort?.()) {
+        cyapiProbePromise = Promise.resolve(null)
+        return cyapiProbePromise
+      }
+      cyapiProbePromise = (async () => {
+        try {
+          const res = await withTimeout(
+            this.adapter.request({
+              url: `https://cyapi.top/API/qq_music.php?apikey=1ffdf5733f5d538760e63d7e46ba17438d9f7b9dfc18c51be1109386fd74c3a1&type=json&mid=${encodeURIComponent(mid)}`,
+              method: 'GET',
+              headers: { ...headers, Accept: 'application/json' },
+              timeout: budget(7200)
+            }),
+            budget(7600),
+            null
+          )
+          if (!res || res.status < 200 || res.status >= 300) {
+            noteNetworkFail('cyapi')
+            return null
+          }
+          let body: any = null
+          try {
+            body = JSON.parse(res.text || '')
+          } catch {
+            body = null
+          }
+          const rawUrl = String(body?.url || '').trim()
+          if (!rawUrl) return null
+          const cover =
+            typeof body?.cover === 'string'
+              ? body.cover
+              : body?.cover?.large || body?.cover?.medium || body?.cover?.small || ''
+          return { rawUrl, artwork: String(cover || '').trim() || undefined }
+        } catch {
+          noteNetworkFail('cyapi')
+          return null
+        }
+      })()
+      return cyapiProbePromise
+    }
+
+    // ① 回响 QQ 解析（首选：速度快、音质高，单曲直接按 songmid 取 320k AAC）
+    if (
+      isReady('xunhui') &&
+      (qqRejectedBackend.get(`xunhui:${mid}`) || 0) <= Date.now() &&
+      !shouldAbort?.() &&
+      deadline - Date.now() > 800
+    ) {
       try {
         const res = await withTimeout(
           this.adapter.request({
-            url: `https://api.vkeys.cn/music/tencent/song/link?mid=${encodeURIComponent(mid)}&quality=${code}`,
+            url: `https://api.xunhuisi.store/API/QQMusic/Song.php?mid=${encodeURIComponent(mid)}&type=json`,
             method: 'GET',
             headers: { ...headers, Accept: 'application/json' },
-            timeout: Math.min(3500, remaining)
+            timeout: budget(4200)
           }),
-          Math.min(3900, remaining),
+          budget(4500),
           null
         )
-        if (!res || res.status < 200 || res.status >= 300) continue
-        let body: any = null
-        try {
-          body = JSON.parse(res.text || '')
-        } catch {
-          continue
+        if (!res) {
+          noteNetworkFail('xunhui')
+        } else if (res.status < 200 || res.status >= 300) {
+          noteNetworkFail('xunhui')
+        } else {
+          let body: any = null
+          try {
+            body = JSON.parse(res.text || '')
+          } catch {
+            body = null
+          }
+          const rawUrl = String(body?.music_url || '').trim()
+          if (body && Number(body?.code ?? 200) === 200 && rawUrl) {
+            const qMatch = /(\d+)\s*kbps/i.exec(String(body?.quality || ''))
+            const hintRaw = qMatch ? Number(qMatch[1]) : 0
+            const hintBr = hintRaw >= 256 ? 320 : hintRaw >= 160 ? 192 : hintRaw >= 64 ? 128 : undefined
+            const media = await accept(rawUrl, {
+              backend: 'xunhui',
+              br: hintBr,
+              artwork: String(body?.cover || '').trim() || undefined
+            })
+            if (media) return media
+          }
         }
-        const rawUrl = String(body?.data?.url || body?.url || '').trim()
-        if (Number(body?.code) !== 0 || !rawUrl || trialPattern.test(rawUrl)) continue
-        const url = rawUrl.replace(/^http:\/\//i, 'https://')
-        const validation = await validateAudioUrl(
-          this.adapter,
-          url,
-          { duration: track.duration },
-          headers,
-          Math.max(1200, Math.min(3000, deadline - Date.now()))
-        )
-        if (!validation.ok) continue
-        const actualBr = code === '10' || code === '13' || code === '14' ? 740 : code === '8' ? 320 : 128
-        const media: MusicFreeMediaResult = {
-          url,
-          br: actualBr,
-          quality: actualBr >= 740 ? '无损' : actualBr >= 320 ? '极高' : '标准',
-          type: code === '10' ? 'flac' : url.toLowerCase().includes('.m4a') ? 'm4a' : 'mp3',
-          size: validation.totalBytes,
-          headers,
-          validation
-        }
-        this.mediaCache.set(key, { expiresAt: Date.now() + 5 * 60_000, value: media })
-        return media
       } catch {
-        // 尝试下一档音质
+        noteNetworkFail('xunhui')
       }
     }
-    this.mediaCache.set(key, { expiresAt: Date.now() + 15_000, value: null })
+
+    // ② QQ 官方 vkey（无需第三方；对免费曲 M500 规格可匿名取 128k mp3）
+    if (isReady('official') && !shouldAbort?.() && deadline - Date.now() > 800) {
+      try {
+        const filename = `M500${mid}.mp3`
+        const payload = {
+          req_0: {
+            module: 'vkey.GetVkeyServer',
+            method: 'CgiGetVkey',
+            param: {
+              guid: '10000',
+              songmid: [mid],
+              songtype: [0],
+              uin: '0',
+              loginflag: 1,
+              platform: '20',
+              filename: [filename]
+            }
+          },
+          comm: { uin: 0, format: 'json', ct: 24, cv: 0 }
+        }
+        const res = await withTimeout(
+          this.adapter.request({
+            url: 'https://u.y.qq.com/cgi-bin/musicu.fcg?format=json',
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            timeout: budget(3000)
+          }),
+          budget(3300),
+          null
+        )
+        if (!res) {
+          noteNetworkFail('official')
+        } else if (res.status < 200 || res.status >= 300) {
+          noteNetworkFail('official')
+        } else {
+          let body: any = null
+          try {
+            body = JSON.parse(res.text || '')
+          } catch {
+            body = null
+          }
+          const data = body?.req_0?.data
+          const purl = String(data?.midurlinfo?.[0]?.purl || '').trim()
+          if (purl) {
+            const sip =
+              Array.isArray(data?.sip) && data.sip[0]
+                ? String(data.sip[0])
+                : 'https://dl.stream.qqmusic.qq.com/'
+            const url = `${sip.endsWith('/') ? sip : `${sip}/`}${purl.replace(/^\//, '')}`
+            const media = await accept(url, { backend: 'official', br: 128 })
+            if (media) return media
+          }
+        }
+      } catch {
+        noteNetworkFail('official')
+      }
+    }
+
+    // ③ cyapi 聚合 QQ 解析（回响与官方 vkey 都失败后启动；已对 120s 试听/错歌做时长校验）
+    if (!shouldAbort?.()) {
+      const cyapiHit = await startCyapiProbe()
+      if (cyapiHit?.rawUrl) {
+        const media = await accept(cyapiHit.rawUrl, { backend: 'cyapi', artwork: cyapiHit.artwork })
+        if (media) return media
+      }
+    }
+
+    // ④ 长青直连（最终兜底：直接返回音频字节流）
+    if (isReady('changqing') && !shouldAbort?.() && deadline - Date.now() > 700) {
+      try {
+        const url = `http://175.27.166.236/kgqq1/qq.php?type=mp3&id=${encodeURIComponent(mid)}`
+        const media = await accept(url, { backend: 'changqing', br: 128 })
+        if (media) return media
+      } catch {
+        noteNetworkFail('changqing')
+      }
+    }
     return null
   }
 

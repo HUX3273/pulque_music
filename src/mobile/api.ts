@@ -43,6 +43,20 @@ import { artistsCompatible, getTitleInfo, titlesCompatible, titlesFuzzyCompatibl
 
 const UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+
+function decodeQqLyricText(input: unknown): string {
+  const raw = typeof input === 'string' ? input : ''
+  if (!raw) return ''
+  if (raw === '此歌曲为没有填词的纯音乐，请您欣赏') return `[00:00.00]${raw}`
+  return raw
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
 const NETEASE_BASE = 'https://music.163.com'
 const OTTER_DEFAULT = 'https://otter-music.pages.dev'
 const GD_BASE = 'https://music-api.gdstudio.xyz/api.php'
@@ -142,27 +156,41 @@ function trackKey(track: Pick<Track, 'name' | 'artist'>): string {
   return `${normalizeText(track.name)}|${artists}`
 }
 
-/** 搜索用歌名：去掉括号里的无损/完整版等噪声和尾部宣传后缀，保留自然空格便于搜索引擎命中 */
+/** 真正代表不同演绎版本的括号标记：搜索时保留，其它译名/别名/试听说明/歌手昵称等一律剥离 */
+const EDITION_KEEP_RE =
+  /(?:^|[^a-z])(?:live|remix|dj|instrumental|acoustic|cover|demo|sped\s*up|slowed|nightcore|piano|guitar)(?:$|[^a-z])|现场|演唱会|音乐节|混音|伴奏|伴唱|消音|卡拉\s*ok|纯音乐|不插电|钢琴|吉他|翻唱|小样|试唱|加速版?|变速版?|降速版?|慢速版?|慢放版?/i
+
+/** 搜索用歌名：去掉括号里的译名/别名/试听版等噪声和尾部宣传后缀，保留自然空格便于搜索引擎命中 */
 function searchableTitle(name: string): string {
   let text = String(name || '')
     .normalize('NFKC')
     .trim()
   text = text.replace(
-    /[（(\[【]\s*(?:无损|完整|高音质|高品|高品质|高清|超清|官方|正式|原版|原唱|纯享|精选|珍藏|经典|热门|热歌|免费|歌词|动态歌词|加长)[^()（）[\]【】]*[)）\]】]/gi,
-    ' '
+    /[（(\[【]([^()（）[\]【】]*)[)）\]】]/g,
+    (match, inner: string) => (EDITION_KEEP_RE.test(String(inner || '')) ? ` ${match} ` : ' ')
   )
+  // 波浪号副标题（~Freyja Solo~）只是版本/演绎说明，不属于搜索关键词
+  text = text.replace(/[~～〜][^~～〜]{1,60}[~～〜]/g, ' ')
   text = text.replace(
-    /[\s\-_—–~]*(?:无损音质版?|无损版?|无损音乐|高音质版?|高品音质版?|高品质版?|完整版?|正式版?|官方版?|原唱版?|原版|纯享版?|精选版?|珍藏版?|高清版?|超清版?|歌词版?|动态歌词版?)\s*$/gi,
+    /[\s\-_—–~]*(?:无损音质版?|无损版?|无损音乐|高音质版?|高品音质版?|高品质版?|完整版?|正式版?|官方版?|原唱版?|原版|纯享版?|精选版?|珍藏版?|高清版?|超清版?|歌词版?|动态歌词版?|试听版?|片段版?|预览版?|铃声版?|高潮版?)\s*$/gi,
     ''
   )
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** 生成跨源搜索词：先搜清理后的「歌名 歌手」，失败再回退歌名/原始标题，避免标题多几个字就搜不到 */
+/** 搜索用歌手名：去掉括号里的别名/假名注音（如「前岛麻由 (Mayu)」），避免搜索词被噪声拖成零结果 */
+function searchableArtist(artist: string): string {
+  const raw = String(artist || '').normalize('NFKC').trim()
+  if (!raw) return ''
+  const cleaned = raw.replace(/[（(\[【][^()（）[\]【】]*[)）\]】]/g, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned || raw
+}
+
+/** 生成跨源搜索词：先搜清理后的「歌名 歌手」，失败再回退歌名/原始标题/别名，避免标题多几个字就搜不到 */
 function buildSearchQueries(track: Pick<Track, 'name' | 'artist'>, relaxed = false): string[] {
   const raw = String(track.name || '').trim()
   if (!raw) return []
-  const artist = String(track.artist?.[0] || '').trim()
+  const artist = searchableArtist(String(track.artist?.[0] || ''))
   const clean = searchableTitle(raw)
   const out: string[] = []
   const push = (value: string) => {
@@ -172,15 +200,16 @@ function buildSearchQueries(track: Pick<Track, 'name' | 'artist'>, relaxed = fal
   push(`${clean} ${artist}`)
   push(clean)
   if (relaxed) {
+    const info = getTitleInfo(raw)
+    for (const alias of info.aliases || []) {
+      if (!alias || alias.length < 2) continue
+      push(`${alias} ${artist}`)
+      push(alias)
+    }
     push(`${raw} ${artist}`)
     push(raw)
-    const info = getTitleInfo(raw)
-    if (info.base && info.base !== normalizeText(clean)) {
-      push(info.base)
-      if (artist) push(`${info.base} ${artist}`)
-    }
   }
-  return out.slice(0, relaxed ? 4 : 2)
+  return out.slice(0, relaxed ? 6 : 2)
 }
 
 function sourceName(source: MusicSource): string {
@@ -1828,6 +1857,24 @@ export class MobileMusicApi {
     const lyricCacheKey = `lyric:${track.source}:${id}`
     if (force) this.cache.delete(lyricCacheKey)
     return this.cached(lyricCacheKey, 24 * 60 * 60_000, async () => {
+      if (track.source === 'musicfree' && isSlowMusicFreePlatform(track.mfPlatform)) {
+        // QQ 导入曲目直接走官方歌词接口，避免加载慢插件和跨源搜索，批量下载写内嵌歌词时显著提速
+        const mid = String(track.mfId || track.url_id || '').trim()
+        if (mid) {
+          try {
+            const data = await this.fetchJson(
+              `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(mid)}&format=json&nobase64=1&g_tk=5381`,
+              { headers: { 'User-Agent': UA, Referer: 'https://y.qq.com/' } },
+              6000
+            )
+            const lyric = decodeQqLyricText(data?.lyric)
+            const tlyric = decodeQqLyricText(data?.trans)
+            if (lyric) return { lyric, tlyric }
+          } catch {
+            // fall through to generic musicfree lyric path
+          }
+        }
+      }
       if (track.source === 'netease') {
         try {
           const data = await this.neGet(`/api/song/lyric?id=${encodeURIComponent(id)}&lv=1&kv=1&tv=-1`)
@@ -2284,15 +2331,21 @@ export class MobileMusicApi {
     const exactName = titlesCompatible(track.name, candidate.name, track.artist, candidate.artist)
     const fuzzyName = exactName ? false : titlesFuzzyCompatible(track.name, candidate.name, track.artist, candidate.artist)
     if (!exactName && !fuzzyName) return -1
-    if ((track.artist || []).length && (candidate.artist || []).length && !artistsCompatible(track.artist, candidate.artist)) {
-      return -1
-    }
     const durDiff = track.duration && candidate.duration ? Math.abs(track.duration - candidate.duration) : 0
+    const hasBothArtists = (track.artist || []).length > 0 && (candidate.artist || []).length > 0
+    const artistMismatch = hasBothArtists && !artistsCompatible(track.artist, candidate.artist)
+    if (artistMismatch) {
+      // 歌名完全一致且时长几乎一模一样（≤1.5 秒）时，可能是分词/平台把作曲者填成歌手（如「娘々サービスメドレー」），
+      // 允许作为低优先级候选；模糊歌名或时长有差异时仍严格拒绝，避免下错翻唱版本。
+      const exactSameRecording = exactName && Boolean(track.duration && candidate.duration && durDiff <= 1500)
+      if (!exactSameRecording) return -1
+    }
     if (track.duration && candidate.duration) {
       if (durDiff > 15000) return -1
       if (fuzzyName && durDiff > 12000) return -1
     }
     let sc = exactName ? 6 : 3
+    if (artistMismatch) sc -= 3
     if (track.duration && candidate.duration) {
       if (durDiff <= 1500) sc += 4
       else if (durDiff <= 5000) sc += 2
@@ -2301,21 +2354,32 @@ export class MobileMusicApi {
     return sc
   }
 
+  /** 返回按匹配度排序的候选列表（下载/播放回退需要尝试多个候选，不能只赌第一名） */
+  private rankCandidates(
+    items: Track[] | undefined,
+    track: Track,
+    target: 'netease' | 'joox' | 'flac' | 'musicfree'
+  ): Track[] {
+    const seen = new Set<string>()
+    const scored: Array<{ candidate: Track; score: number }> = []
+    for (const candidate of items || []) {
+      if (!candidate) continue
+      const key = `${candidate.source || target}|${candidate.mfPlatform || ''}|${candidate.mfId || candidate.url_id || candidate.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const score = this.scoreCandidate(candidate, track, target)
+      if (score >= 0) scored.push({ candidate, score })
+    }
+    scored.sort((a, b) => b.score - a.score)
+    return scored.map((x) => x.candidate)
+  }
+
   private pickBestCandidate(
     items: Track[] | undefined,
     track: Track,
     target: 'netease' | 'joox' | 'flac' | 'musicfree'
   ): Track | null {
-    let best: Track | null = null
-    let bestScore = -1
-    for (const candidate of items || []) {
-      const sc = this.scoreCandidate(candidate, track, target)
-      if (sc > bestScore) {
-        bestScore = sc
-        best = candidate
-      }
-    }
-    return bestScore >= 0 ? best : null
+    return this.rankCandidates(items, track, target)[0] || null
   }
 
   private playCacheKey(track: Pick<Track, 'source' | 'id'>, br: number): string {
@@ -2435,7 +2499,10 @@ export class MobileMusicApi {
       source: 'musicfree',
       quality: media.quality,
       headers: media.headers,
-      resolvedTrack: track,
+      resolvedTrack:
+        media.artwork && !track.manualCoverUrl
+          ? { ...track, pic: media.artwork, album: track.album || '' }
+          : track,
       expiresAt: Date.now() + 5 * 60_000
     }
     this.cache.set(key, result, 5 * 60_000)
@@ -2455,10 +2522,21 @@ export class MobileMusicApi {
     if (!queries.length) return null
     try {
       const empty: SearchResult = { items: [], hasMore: false, source: target }
-      const queryTimeout = target === 'musicfree' ? 5000 : 4000
-      let match: Track | null = null
+      const maxCandidates = target === 'musicfree' ? 4 : 2
+      const ranked: Track[] = []
+      const seen = new Set<string>()
+      const addCandidates = (items: Track[]) => {
+        for (const candidate of this.rankCandidates(items, track, target)) {
+          if (target === 'musicfree' && isSlowMusicFreePlatform(candidate.mfPlatform)) continue
+          const key = `${candidate.source || target}|${candidate.mfPlatform || ''}|${candidate.mfId || candidate.url_id || candidate.id}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          ranked.push(candidate)
+          if (ranked.length >= maxCandidates) break
+        }
+      }
       for (const query of queries) {
-        if (shouldAbort?.()) return null
+        if (shouldAbort?.() || ranked.length >= maxCandidates) break
         const searchPromise =
           target === 'netease'
             ? this.searchNetease(query, 1, 8, true)
@@ -2466,35 +2544,62 @@ export class MobileMusicApi {
               ? this.searchJoox(query, 1, 8, true)
               : target === 'musicfree'
                 ? this.musicFree
-                    .search(query, 12)
+                    .search(query, 16, this.musicFree.getFallbackSearchPlatforms(), true)
                     .then((items) => ({ items, hasMore: false, source: 'musicfree' as const }))
                 : this.searchFlac(query, 1, 8, true)
-        const res = await withTimeout(searchPromise, queryTimeout, empty)
+        const res = await withTimeout(searchPromise, target === 'musicfree' ? 6500 : 4500, empty)
         if (shouldAbort?.()) return null
-        match = this.pickBestCandidate(res.items, track, target)
-        if (match) break
+        addCandidates(res.items)
       }
-      if (!match) return null
-      if (shouldAbort?.()) return null
-      const resolvePromise =
-        target === 'netease'
-          ? this.resolveNeteaseUrl(match, Math.min(br, 320), forceRefresh)
-          : target === 'joox'
-            ? this.resolveJooxUrl(match, Math.min(br, 320), forceRefresh)
-            : target === 'musicfree'
-              ? this.resolveMusicFreeMatch(match, track, br, forceRefresh, shouldAbort)
-              : this.resolveFlacUrl(match, br, forceRefresh)
-      const resolved = await withTimeout(resolvePromise, target === 'musicfree' ? 8500 : 9000, null)
+      if (!ranked.length || shouldAbort?.()) return null
+
+      // 关键修复：不能只取匹配度第一的候选就放弃——第一候选可能恰好是 VIP/下架/慢平台，
+      // 必须尝试前 2-3 个候选（MusicFree 跨平台候选并行竞速），否则一个坏候选就会让整首歌解析失败。
+      let resolved: PlayUrlResult | null = null
+      let resolvedMatch: Track = ranked[0]
+      if (target === 'musicfree') {
+        const probesAbort = { aborted: false }
+        const probeAborted = () => probesAbort.aborted || Boolean(shouldAbort?.())
+        const probes = ranked.slice(0, 3).map((candidate) => () =>
+          this.resolveMusicFreeMatch(candidate, track, br, true, probeAborted).then((result) =>
+            result ? { result, candidate } : null
+          )
+        )
+        const picked = await resolveFirstAvailable(probes[0], probes.slice(1), {
+          graceMs: 0,
+          timeoutMs: 8500,
+          settleAfterAlternatesFailMs: 900,
+          signal: probesAbort,
+          isValid: (value) => Boolean(value?.result?.url)
+        })
+        if (shouldAbort?.()) return null
+        if (picked) {
+          resolved = picked.result
+          resolvedMatch = picked.candidate
+        }
+      } else {
+        const runFor = (candidate: Track) => () =>
+          target === 'netease'
+            ? this.resolveNeteaseUrl(candidate, Math.min(br, 320), forceRefresh)
+            : target === 'joox'
+              ? this.resolveJooxUrl(candidate, Math.min(br, 320), forceRefresh)
+              : this.resolveFlacUrl(candidate, br, forceRefresh)
+        resolved = await resolveFirstAvailable(runFor(ranked[0]), ranked.slice(1, 3).map(runFor), {
+          graceMs: 1200,
+          timeoutMs: 9000,
+          settleAfterAlternatesFailMs: 600
+        })
+      }
       if (!resolved || shouldAbort?.()) return null
       return {
         ...resolved,
         fallback: true,
         fallbackFrom: sourceName(track.source),
         resolvedTrack: {
-          ...match,
-          pic: track.manualCoverUrl || track.pic || match.pic,
+          ...resolvedMatch,
+          pic: track.manualCoverUrl || track.pic || resolvedMatch.pic,
           manualCoverUrl: track.manualCoverUrl,
-          album: track.album || match.album
+          album: track.album || resolvedMatch.album
         }
       }
     } catch {
@@ -2523,9 +2628,13 @@ export class MobileMusicApi {
       const seen = new Set<string>()
       for (const query of queries) {
         if (shouldAbort?.() || candidates.length >= 3) break
-        const matches = await withTimeout(this.musicFree.search(query, 12).catch(() => [] as Track[]), 5000, [] as Track[])
+        const matches = await withTimeout(
+          this.musicFree.search(query, 16, this.musicFree.getFallbackSearchPlatforms(), true).catch(() => [] as Track[]),
+          6500,
+          [] as Track[]
+        )
         if (shouldAbort?.()) return null
-        const scored = matches
+        const scored = this.rankCandidates(matches, track, 'musicfree')
           .filter((m) => !isSlowMusicFreePlatform(m.mfPlatform))
           .map((m) => ({ m, score: this.scoreCandidate(m, track, 'musicfree') }))
           .filter((x) => x.score >= 0)
