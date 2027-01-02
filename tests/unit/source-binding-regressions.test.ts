@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadTask, SourceOverride, SyncPayload, Track } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
 import { applyLibrarySourceOverride, applySourceOverride, resolveLocalPlaceholderTrack } from '@shared/songOverrides'
-import { dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findOtherSourceLocalTrack, localSyncId, localTrackSourceRelation, toSyncLocalTrack } from '@/lib/localSync'
+import { dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findLocalTrackByDownloadSource, findLocalTrackForPlaceholder, findOtherSourceLocalTrack, findPreferredLocalTrack, isSameTrack, localSyncId, localTrackSourceRelation, resolveLocalFavorites, toSyncLocalTrack } from '@/lib/localSync'
 import { downloadTaskMatchesSource, effectiveDownloadTaskTrack, getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { localTrackFromCompletedTask } from '@/lib/localTrackFromDownload'
 
@@ -578,5 +578,136 @@ describe('P0/P1 来源绑定回归（修复前应先失败）', () => {
     expect(resolved.source).toBe('musicfree')
     expect(resolved.id).toBe('f1')
     expect((resolved.mfRaw as any)?.songmid).toBe('mid-abc')
+    // 解析结果必须固定住实际下载来源，否则新端播放后会把本地占位覆盖成普通在线收藏
+    expect(resolved.downloadSource?.id).toBe('f1')
+  })
+
+  it('1.9.5-1 手动换源折叠在线重复后，跨端合并不得把保留下来的本地收藏删掉', () => {
+    const local = localDownload()
+    const onlineDup: Track = { ...D1, overrideKey: KEY }
+    useLibraryStore.setState({
+      localTracks: [local],
+      favorites: [local, onlineDup],
+      syncMeta: {
+        favoriteMeta: {
+          [favoriteKey(local)]: { addedAt: 1000, track: favoriteTrackSnapshot(local) },
+          [favoriteKey(onlineDup)]: { addedAt: 1500, track: favoriteTrackSnapshot(onlineDup) }
+        }
+      } as any
+    })
+    useLibraryStore.getState().setSourceOverride(local, D2)
+    const state = useLibraryStore.getState()
+    expect(state.favorites).toHaveLength(1)
+    expect(state.favorites[0].source).toBe('local')
+    const localSend = payload({
+      deviceId: 'device-a',
+      data: { favorites: [toSyncLocalTrack(state.favorites[0])], sourceOverrides: state.sourceOverrides },
+      tombstones: { deletedPlaylists: {}, favoriteMeta: state.syncMeta?.favoriteMeta || {} }
+    })
+    const merged = mergePayloads(localSend, payload({ deviceId: 'remote' }))
+    expect(merged.payload.data.favorites).toHaveLength(1)
+    expect(merged.payload.data.favorites[0].source).toBe('local')
+    expect(merged.payload.data.favorites[0].downloadSource?.id).toBe('d1')
+  })
+
+  it('1.9.5-2 一端清空收藏时，线上短版（2:46）的取消墓碑也能清掉另一端本地完整版（4:16）收藏', () => {
+    const onlineShort: Track = {
+      source: 'musicfree',
+      id: 'short-246',
+      name: 'Snow halation',
+      artist: ['μ\'s'],
+      album: 'Snow halation',
+      duration: 166_000
+    }
+    const localFull: Track = {
+      source: 'local',
+      id: 'local:snow-full',
+      name: 'Snow halation',
+      artist: ['μ\'s'],
+      album: 'Snow halation',
+      duration: 256_000,
+      filePath: '/storage/emulated/0/Music/PQ音乐/Snow halation.flac',
+      fileName: 'Snow halation.flac'
+    }
+    const deviceA = payload({
+      deviceId: 'device-a',
+      data: { favorites: [] },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: {
+          [favoriteKey(onlineShort)]: { addedAt: 500, removedAt: 1000, track: favoriteTrackSnapshot(onlineShort) }
+        }
+      }
+    })
+    const deviceB = payload({
+      deviceId: 'device-b',
+      data: { favorites: [toSyncLocalTrack(localFull)] },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: { [favoriteKey(localFull)]: { addedAt: 400, track: favoriteTrackSnapshot(localFull) } }
+      }
+    })
+    const merged = mergePayloads(deviceA, deviceB)
+    expect(merged.payload.data.favorites).toHaveLength(0)
+    const mergedReverse = mergePayloads(deviceB, deviceA)
+    expect(mergedReverse.payload.data.favorites).toHaveLength(0)
+  })
+
+  it('1.9.5-3 本地完整音频优先匹配线上短版，但本地更短的片段不替代线上完整版', () => {
+    const onlineShort: Track = { source: 'musicfree', id: 's246', name: 'Snow halation', artist: ['μ\'s'], album: 'Snow halation', duration: 166_000 }
+    const localFull: Track = { source: 'local', id: 'local:full', name: 'Snow halation', artist: ['μ\'s'], album: 'Snow halation', duration: 256_000, filePath: '/music/Snow halation.flac', fileName: 'Snow halation.flac' }
+    const localClip: Track = { source: 'local', id: 'local:clip', name: 'Snow halation', artist: ['μ\'s'], album: 'Snow halation', duration: 30_000, filePath: '/music/clip.mp3', fileName: 'clip.mp3' }
+    expect(findPreferredLocalTrack(onlineShort, [localFull])?.id).toBe(localFull.id)
+    const onlineFull: Track = { ...onlineShort, duration: 256_000 }
+    expect(findPreferredLocalTrack(onlineFull, [localClip])).toBeNull()
+    // 版本标记不同（Live）不能误用本地原版
+    const onlineLive: Track = { ...onlineShort, name: 'Snow halation (Live)' }
+    expect(findPreferredLocalTrack(onlineLive, [localFull])).toBeNull()
+  })
+
+  it('1.9.5-4 云端占位元数据与本机标签不一致时，downloadSource 精确匹配仍能绑定本地文件', () => {
+    const local = localDownload({ name: '本机修正后的歌名', album: '本机专辑', duration: 262_000 })
+    const placeholder: Track = {
+      source: 'local',
+      id: 'local:sync:cloud-key',
+      name: '云端旧歌名',
+      artist: ['YOASOBI'],
+      album: '云端旧专辑',
+      duration: 260_000,
+      downloadSource: { source: D1.source, id: D1.id, pic: D1.pic },
+      online: { source: D1.source, id: D1.id, pic: D1.pic }
+    }
+    expect(findLocalTrackByDownloadSource(placeholder, [local])?.id).toBe(local.id)
+    expect(findLocalTrackForPlaceholder(placeholder, [local])?.id).toBe(local.id)
+    expect(resolveLocalFavorites([placeholder], [local])[0].filePath).toBe(local.filePath)
+  })
+
+  it('1.9.5-5 不同目录的同名本地文件不是同一首歌，分别收藏不会互相取消', () => {
+    const a: Track = { source: 'local', id: 'local:a', name: 'A Song', artist: ['Artist A'], album: 'AA', duration: 200_000, filePath: '/music/album1/01.mp3', fileName: '01.mp3' }
+    const b: Track = { source: 'local', id: 'local:b', name: 'B Song', artist: ['Artist B'], album: 'BB', duration: 210_000, filePath: '/music/album2/01.mp3', fileName: '01.mp3' }
+    expect(isSameTrack(a, b)).toBe(false)
+    useLibraryStore.setState({ localTracks: [a, b], favorites: [], syncMeta: {} } as any)
+    expect(useLibraryStore.getState().toggleFavorite(a)).toBe(true)
+    expect(useLibraryStore.getState().toggleFavorite(b)).toBe(true)
+    const favs = useLibraryStore.getState().favorites
+    expect(favs).toHaveLength(2)
+    expect(new Set(favs.map((t) => t.id))).toEqual(new Set([a.id, b.id]))
+  })
+
+  it('1.9.5-6 旧版只有 online 引用的本地占位解析后升级并固定 downloadSource', () => {
+    const legacy: Track = {
+      source: 'local',
+      id: 'local:sync:legacy',
+      name: '夜に駆ける',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 260_000,
+      online: { source: D1.source, id: D1.id, pic: D1.pic }
+    }
+    const resolved = resolveLocalPlaceholderTrack(legacy)!
+    expect(resolved.source).toBe(D1.source)
+    expect(resolved.id).toBe(D1.id)
+    expect(resolved.downloadSource?.source).toBe(D1.source)
+    expect(resolved.downloadSource?.id).toBe(D1.id)
   })
 })

@@ -147,19 +147,26 @@ export function resolveLocalPlaceholderTrack(
   const overrideKey = track.overrideKey || (hasExplicitOverride ? logical : undefined)
   const cloudTarget = logical ? sourceOverrides?.[logical]?.track : undefined
   if (track.downloadSource && sourceRefMatchesTrack(track.downloadSource, cloudTarget || undefined)) {
-    // 实际下载来源恰好与云端选定音源一致时，采用元数据更完整的云端目标曲目
-    return { ...cloudTarget!, overrideKey: logical }
+    // 实际下载来源恰好与云端选定音源一致时，采用元数据更完整的云端目标曲目，并固定住实际下载来源
+    return { ...cloudTarget!, overrideKey: logical, downloadSource: { ...track.downloadSource } }
   }
   if (track.downloadSource) {
     const byDownload = trackFromSourceRef(track, track.downloadSource, overrideKey)
-    if (byDownload) return byDownload
+    if (byDownload) {
+      // 解析出的在线条目固定 downloadSource：播放/同步都知道它代表本机实际下载来源，
+      // 避免下次合并被当成普通在线收藏丢掉本地占位绑定。
+      return { ...byDownload, downloadSource: { ...track.downloadSource } }
+    }
   }
   if (cloudTarget && cloudTarget.source !== 'local') {
     return { ...cloudTarget, overrideKey: logical }
   }
   if (track.online) {
     const byOnline = trackFromSourceRef(track, track.online, overrideKey)
-    if (byOnline) return byOnline
+    if (byOnline) {
+      // 旧数据只有 online 引用：同样升级为固定下载来源，保持跨端本地绑定语义
+      return { ...byOnline, downloadSource: { ...track.online } }
+    }
   }
   return null
 }

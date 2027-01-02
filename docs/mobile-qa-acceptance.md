@@ -186,3 +186,25 @@
 - 同曲异源：`findOtherSourceLocalTrack(D2, [local D1])` 命中并用于单曲/批量下载替换；同来源 D1 返回 null；来源未知的旧本地文件保留原同曲跳过行为。
 - 本地键折叠：同一首歌元数据修正前后两个 localSyncId 的本地收藏跨端合并为 1 条，保留 downloadSource/overrideKey，旧键活跃收藏事件不再自愈。
 - MusicFree 原始字段：下载任务 `resolvedTrack.mfRaw`（含 songmid/hash/pay/超长字符串/data URL）生成的本地曲目 `downloadSource.sourceRaw` 保留必要字段并过滤超长/data 字段；同步后占位解析重建曲目仍携带 `mfRaw.songmid`。
+## 16. 1.9.5 跨端收藏清空、自动云同步与本地完整音频优先验收
+
+### 环境与自动化
+- Android 16 模拟器 `emulator-5554`，`com.qiyin.music` **1.9.5 versionCode 66**；APK 7,647,299 bytes，sha256 `9944b442edcf717138faf8b4343cf1113c8b0f9434a9eaa318bfbcb6585513b8`。
+- `npm run typecheck`、`npm run check:static`、`npm run version:check` 通过；`npm test` **44 文件 / 294 用例全部通过**（`source-binding-regressions.test.ts` 28 例 + 新增 `player-local-priority.test.ts` 3 例）。
+
+### 模拟器真实运行 E2E
+- 云端初始收藏（QA WebDAV `make-qa-195-payload.mjs initial`）：本地占位 Snow halation（4:16，downloadSource 指向线上 2:46 短版）+ 在线会员曲目 我不想忘记你。安装 1.9.5 配置 QA 同步后冷启动，6 秒内自动同步加载收藏 2 首（无需手动点同步）。
+- 另一端清空收藏（`make-qa-195-payload.mjs cleared`：favorites=[]，Snow 墓碑 track 快照为 2:46 在线短版、我不想忘记你为在线收藏）：
+  - 不点击手动同步；退后台再回前台 **677ms** 内本地 `qiyin_cache_library` 收藏变为 0（0.68s）；切页（返回）场景 **1247ms** 内收藏变为 0（1.25s）。
+  - 云端解包 favorites=[]；进入「我的 → 收藏」页面显示「歌曲 0 / 还没有收藏的歌曲 / 全部播放(0)」，无过时列表残留。截图 `D:\AndroidDev\v195-liked-cleared-auto.png`（另存 `docs/screenshots/1.9.5-liked-cleared-auto.png`）。
+- 自动上传：在收藏页点击红心取消《我不想忘记你》后不点手动同步，约 2 秒级（轮询实测 11.8s 内，期间多次 inspect 间隔）云端解包 favorites 只剩 1 首 Snow halation 且 updatedAt 由本机设备更新；本地收藏同步为 1。
+- 回归：1.9.5 最终 APK 重新安装后再次执行冷启动自动加载 2 首 + 另一端清空后回前台 677ms 收藏归零，均通过。
+
+### 单元/集成回归覆盖
+- 1.9.5-1：手动换源折叠在线重复后跨端合并仍保留本地收藏（不再被墓碑误删）。
+- 1.9.5-2：清空收藏的线上 2:46 墓碑双向合并且清掉另一端本地 4:16 收藏（交换律验证）。
+- 1.9.5-3：本地完整版优先匹配线上短版；本地 30s 片段不替代线上完整版；Live 版本不误配原版。
+- 1.9.5-4：云端占位元数据与本机标签不一致时 downloadSource 精确匹配绑定本地文件。
+- 1.9.5-5：不同目录同名文件不是同一首歌，分别收藏不互相取消。
+- 1.9.5-6：旧版只有 online 引用的本地占位解析后升级并固定 downloadSource。
+- `player-local-priority.test.ts`：2:46 短版遇本机 4:16 完整版播放本地；带 overrideKey 的会员曲目本机有完整文件时不走线上试听；收藏云端本地占位直接绑定本机 4:16 文件。

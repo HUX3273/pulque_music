@@ -6,7 +6,7 @@ import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smar
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
 import { ensureCloudFreshBeforePlayback } from './sync'
-import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
+import { findPreferredLocalTrack, inheritMissingSourceMeta, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
 import { applySourceOverride, logicalSongKey, resolveLocalPlaceholderTrack } from '@shared/songOverrides'
@@ -476,7 +476,6 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   if (!requestedTrack) return
   // 每次起播都从云同步后的最新音源覆盖解析一次：历史列表/持久化队列/搜索缓存里的曲目快照可能早于云端数据。
   let track = applySourceOverride(requestedTrack, sourceOverrides)
-  const sourceOverridden = track !== requestedTrack && (track.source !== requestedTrack.source || track.id !== requestedTrack.id)
   if (!track.overrideKey) {
     const logical = logicalSongKey(track, sourceOverrides)
     if (logical && logical !== songIdentityKey(track)) track = { ...track, overrideKey: logical }
@@ -516,7 +515,25 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     const latestLib = useLibraryStore.getState()
     const overrides = latestLib.sourceOverrides
     const logical = logicalSongKey(track, overrides) || songIdentityKey(track)
-    // 优先解析实际下载来源 downloadSource → 云端选定音源 sourceOverrides → 旧 online 引用；都没有才通用搜索
+    // 先尝试绑定本机已有的同一首歌文件（downloadSource 精确匹配 → 严格元数据 → 受控宽松匹配）：
+    // 本机有本地资源时绝不先去解析线上音源，避免会员 30 秒试听或挑到 2:46 短版。
+    const localMatch = findPreferredLocalTrack(track, latestLib.localTracks || [])
+    if (localMatch?.filePath) {
+      // 曲库收藏/歌单/历史里对应的占位条目同步替换为真实本地文件；即使当前队列条目不在曲库集合里也照常播放本地文件
+      latestLib.resolveLocalPlaceholder(track, localMatch)
+      const resolvedLocal = inheritMissingSourceMeta(localMatch, track)
+      const queue = [...usePlayerStore.getState().queue]
+      queue[index] = resolvedLocal
+      track = resolvedLocal
+      usePlayerStore.setState({ queue, currentTrack: resolvedLocal, duration: resolvedLocal.duration || 0 })
+      persistPlayer()
+    }
+  }
+  if (track.source === 'local' && !track.filePath) {
+    const latestLib = useLibraryStore.getState()
+    const overrides = latestLib.sourceOverrides
+    const logical = logicalSongKey(track, overrides) || songIdentityKey(track)
+    // 本机没有对应文件：再按实际下载来源 downloadSource → 云端选定音源 sourceOverrides → 旧 online 引用解析线上
     let matched: Track | null = resolveLocalPlaceholderTrack(track, overrides)
     if (!matched) {
       matched = await matchOnlineTrack(track)
@@ -543,16 +560,16 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     persistPlayer()
   }
 
-  // 播放前先完成本地匹配：在线歌曲若曲库里有同一首歌的本地文件，直接切换到本地曲目播放，
-  // 这是后续歌词/封面优先使用本地资源的唯一可靠路径；找不到本地文件才继续走线上资源。
-  // 但用户在其它端手动选定了音源（云端 sourceOverride）时必须以用户选择优先，不能再自动切回本地。
-  if (track.source !== 'local' && !sourceOverridden && !track.overrideKey) {
+  // 播放前优先使用本机同曲本地文件：即使曲目带 overrideKey / 云端选定音源，只要本机有完整本地音频
+  // （同版本同歌手；本地文件不能明显更短）就优先本地，避免线上会员 30 秒试听或短版/错版。
+  // 用户在「换源」当前曲目时传入 skipLocal=true，仍然尊重手动试听线上新音源的意图。
+  if (track.source !== 'local') {
     const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
     const localMatch =
       preferLocal && !forceRefresh && !skipLocal
-        ? findLocalTrackForOnline(track, useLibraryStore.getState().localTracks)
+        ? findPreferredLocalTrack(track, useLibraryStore.getState().localTracks || [])
         : null
-    if (localMatch) {
+    if (localMatch?.filePath) {
       track = refreshLocalTrackFromLibrary(localMatch)
       const cur = usePlayerStore.getState()
       const queue = [...cur.queue]
@@ -634,6 +651,22 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     }
   }
   if (requestId !== playRequestId) return
+  if (res.trial) {
+    const preferLocalOnTrial = useSettingsStore.getState().settings.preferLocal !== false
+    const localFallback = preferLocalOnTrial
+      ? findPreferredLocalTrack(track, useLibraryStore.getState().localTracks || [])
+      : null
+    if (localFallback?.filePath) {
+      const fallbackTrack = refreshLocalTrackFromLibrary(localFallback)
+      const cur = usePlayerStore.getState()
+      const queue = [...cur.queue]
+      queue[index] = fallbackTrack
+      usePlayerStore.setState({ queue, currentTrack: fallbackTrack, duration: fallbackTrack.duration || cur.duration })
+      persistPlayer()
+      await startTrack(index, startAt)
+      return
+    }
+  }
   if (res.resolvedTrack && (res.resolvedTrack.source !== track.source || res.resolvedTrack.id !== track.id)) {
     const logicalKey = logicalSongKey(track, useLibraryStore.getState().sourceOverrides) || songIdentityKey(track)
     const resolvedTrack: Track = logicalKey ? { ...res.resolvedTrack, overrideKey: logicalKey } : res.resolvedTrack
@@ -705,7 +738,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     const nextTrack = usePlayerStore.getState().queue[nextIdx]
     if (nextTrack && nextTrack.source !== 'local') {
       // 下一首若本机已有本地文件，播放时会直接走本地资源，不提前联网解析/预取，避免无效流量。
-      const localNext = findLocalTrackForOnline(nextTrack, useLibraryStore.getState().localTracks)
+      const localNext = findPreferredLocalTrack(nextTrack, useLibraryStore.getState().localTracks || [])
       if (!localNext) Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
     }
   }

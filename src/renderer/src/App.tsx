@@ -365,12 +365,12 @@ export default function App() {
       } catch {
         setAppBackgrounded(document.visibilityState === 'hidden')
       }
-      if (document.visibilityState === 'visible') refreshCloudFromRemote().catch(() => undefined)
+      if (document.visibilityState === 'visible') refreshCloudFromRemote({ force: true }).catch(() => undefined)
     }
     const onBackground = () => setAppBackgrounded(true)
     const onForeground = () => {
       setAppBackgrounded(false)
-      refreshCloudFromRemote().catch(() => undefined)
+      refreshCloudFromRemote({ force: true }).catch(() => undefined)
     }
     window.addEventListener('pulque:native-background', onBackground)
     window.addEventListener('pulque:native-foreground', onForeground)
@@ -593,29 +593,41 @@ export default function App() {
   }, [page, rootKind])
 
   useEffect(() => {
+    // 进入收藏/歌单/最近播放等任意页面时轻量校准云端（云端未变化时仅 HEAD/PROPFIND 零正文），
+    // 避免用户停留在旧页面看到过时的收藏数量或清空前的旧列表。
+    if (useSyncStore.getState().syncing) return
+    refreshCloudFromRemote().catch(() => undefined)
+  }, [page, rootKind])
+
+  useEffect(() => {
     const stopAutoSync = useSyncStore.getState().startAutoSync()
     const unsubLibrary = useLibraryStore.subscribe((state, prev) => {
       if (!state.hydrated || !prev.hydrated) return
       // 云同步合并回写本地数据时不能再反向排一次自动同步，否则会陷入“拉取→apply→8 秒后再拉取”的流量死循环。
+      // 同步期间的用户改动由 writeLibrary 触发的自动同步 + finalize 的未同步指纹检测兜底追平。
       if (useSyncStore.getState().syncing) return
       if (
         state.favorites !== prev.favorites ||
         state.playlists !== prev.playlists ||
-        state.history !== prev.history ||
-        state.searchHistory !== prev.searchHistory ||
-        state.syncMeta !== prev.syncMeta ||
         state.lyricOverrides !== prev.lyricOverrides ||
         state.lyricOffsets !== prev.lyricOffsets ||
         state.coverOverrides !== prev.coverOverrides ||
         state.sourceOverrides !== prev.sourceOverrides
       ) {
-        useSyncStore.getState().scheduleAutoSync()
+        // 收藏/歌单/手动云数据改动：短防抖后尽快上传，清空收藏等操作无需等 8 秒
+        useSyncStore.getState().scheduleAutoSync(1200)
+      } else if (
+        state.history !== prev.history ||
+        state.searchHistory !== prev.searchHistory ||
+        state.syncMeta !== prev.syncMeta
+      ) {
+        useSyncStore.getState().scheduleAutoSync(6000)
       }
     })
     const unsubSettings = useSettingsStore.subscribe((state, prev) => {
       if (!state.hydrated || !prev.hydrated) return
       if (useSyncStore.getState().syncing) return
-      if (state.settings !== prev.settings) useSyncStore.getState().scheduleAutoSync()
+      if (state.settings !== prev.settings) useSyncStore.getState().scheduleAutoSync(1200)
     })
     return () => {
       stopAutoSync()

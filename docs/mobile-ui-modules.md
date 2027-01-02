@@ -427,3 +427,32 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 
 ### 回归测试（`tests/unit/source-binding-regressions.test.ts` 新增 6 例）
 - 覆盖：resolveLocalPlaceholder 继承 downloadSource/online/manualCoverUrl/overrideKey；歌单/历史合并本地优先；下载任务实际来源（fallback resolvedTrack）判断；同曲异源本地文件识别（单曲/批量 helper）；两个本地键折叠；MusicFree sourceRaw/mfRaw 保留与筛选。
+
+## 16. 1.9.5 跨端收藏清空、自动云同步与本地完整音频优先
+
+### 自动云同步触发与同步竞态（`lib/autoSync.ts`、`store/sync.ts`、`App.tsx`）
+- `scheduleAutoSync(delayMs)` 支持自定义防抖：收藏/歌单/封面/歌词/音源改动 1.2~1.9 秒内自动同步，历史等辅助数据 6 秒。
+- `scheduleAutoSync` 在 status 未加载时自动补 loadStatus；同步中延后 1.2s 重试；网络失败按 4s/8s/16s/30s 指数退避，在线后立即唤醒。
+- 同步触发场景：冷启动 6 秒后交互式轻量合并（云端无变化仅 HEAD 零正文）；`startAutoSync` 前台轮询 20~30 秒（后台不发请求）；`online` / Capacitor Network / visibilitychange / `pulque:native-foreground` 立即校准；App 切页（page/rootKind 变化）调用 `refreshCloudFromRemote`（节流 1.5s）；前台恢复 force 刷新。
+- `refreshCloudFromRemote` 5s 节流降为 1.5s；正在同步时不再直接丢弃，改为 800ms 后补同步。
+- 修复 `finalize()` 指纹竞态：传入本次真正同步的本地快照指纹作为 `lastSyncedHash`，网络收尾后重新比对当前本地指纹，不一致立即再排 600ms 自动同步，避免同步过程中新增/清空收藏被误标为已同步。
+
+### 收藏取消墓碑匹配增强（`store/sync.ts`）
+- `favoriteRemovalMatches` 统一判定：`isSameTrack`、本地↔在线 `localFavoriteEquivalent`、downloadSource/online 来源引用、overrideKey、同歌名+兼容歌手+同版本（忽略时长容差）。
+- 新增 fav 名称/来源引用/覆盖键索引与 `removalFavoriteKeys`，取消墓碑可跨端镜像删除本地占位、在线条目、不同时长同名同歌手歌曲；`activeRemovals` 的新取消判定同步使用。
+- `setSourceOverride` 折叠旧在线重复时写不带 track 的纯键墓碑，避免 mergePayloads 的镜像删除误删保留下来的本地收藏。
+
+### 本地收藏持久性与占位绑定（`lib/localSync.ts`、`shared/songOverrides.ts`、`store/library.ts`）
+- `isSameTrackStrong` 同名文件判定仅在路径相同或至少一方无路径时成立，不同目录同名文件（如各专辑 `01.mp3`）不再误判同一首；`buildLocalResolver` 的 byFile 改多候选避免同名覆盖。
+- `findLocalTrackByDownloadSource` 支持本地占位自身 downloadSource/online 与本地文件引用精确比对；`buildLocalResolver` 先按来源引用匹配，再元数据/宽松匹配。
+- `resolveLocalPlaceholderTrack` 通过 downloadSource/旧 online 解析出的在线曲目附带固定 `downloadSource`；`replaceLocalTrack` 保留旧 online 引用升级为 downloadSource。
+- 新增 `findCompatibleLocalTrack` / `findLocalTrackForPlaceholder` / `findPreferredLocalTrack`：来源引用 → 严格元数据 → 受控宽松匹配（同歌名/兼容歌手/同版本，本机文件不得比线上短 12 秒以上，优先本机更长完整版）。
+
+### 本地完整音频优先播放（`store/player.ts`）
+- `startTrack` 本地占位先查本机文件并 `resolveLocalPlaceholder` 绑定真实本地文件，找不到才解析线上来源。
+- 在线曲目（含 overrideKey/云端换源）在 preferLocal 开启且非手动换源跳过时，统一用 `findPreferredLocalTrack` 匹配本地完整文件；不再因 overrideKey/sourceOverridden 跳过本地。
+- `playUrl` 返回 `trial` 时若本机存在匹配完整文件，自动切回本地文件重新起播并跳过 VIP 试听提示；下一首预取也按受控本地匹配判断。
+
+### 回归测试与验收
+- 新增 6 条来源绑定/同步测试（1.9.5-1~6）+ 3 条播放器本地优先测试（`player-local-priority.test.ts`）；全量 44 文件 / 294 用例通过。
+- 模拟器 E2E：云端初始收藏 [本地占位 Snow halation 4:16 + 在线会员曲目 我不想忘记你]，冷启动 6s 内自动同步加载 2 首；另一端清空收藏（Snow 使用 2:46 在线短版墓碑）后，前台恢复 0.68s 内本地收藏变 0、切页 1.25s 内变 0，收藏页显示「歌曲 0 / 还没有收藏的歌曲」；在收藏页点红心心取消一首，约 2 秒级自动上传到云端（无手动同步）。

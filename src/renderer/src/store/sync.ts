@@ -35,7 +35,6 @@ import {
   favoriteTrackSnapshot,
   isFavoriteAddActive,
   isFavoriteRemovalActive,
-  isSameFavoriteLoose,
   isSameTrack,
   localBindingPriority,
   localSyncId,
@@ -45,6 +44,7 @@ import {
   toSyncPlaylist
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
+import { artistsCompatible, titlesCompatible } from '@shared/localCleanup'
 import { songIdentityKey } from '@shared/cover'
 import { applyLibrarySourceOverride, collectTracksFromSyncData, isSameLogicalSong, logicalSongKey, sourceRefMatchesTrack, trackMatchesSourceTarget } from '@shared/songOverrides'
 import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
@@ -678,8 +678,44 @@ export function mergePayloads(
   const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
   const metaIndex = buildFavoriteMetaIndex(mergedFavoriteMeta)
 
+  const favoriteRemovalMatches = (fav: Track, tombTrack: Track): boolean => {
+    if (!fav || !tombTrack) return false
+    if (isSameTrack(fav, tombTrack)) return true
+    // 本地文件与在线条目互相折叠：取消收藏的墓碑可能是另一端的在线/本地占位，必须按来源绑定与逻辑同曲识别
+    if (fav.source === 'local' && tombTrack.source !== 'local' && localFavoriteEquivalent(fav, tombTrack)) return true
+    if (tombTrack.source === 'local' && fav.source !== 'local' && localFavoriteEquivalent(tombTrack, fav)) return true
+    if (fav.downloadSource && sourceRefMatchesTrack(fav.downloadSource, tombTrack)) return true
+    if (tombTrack.downloadSource && sourceRefMatchesTrack(tombTrack.downloadSource, fav)) return true
+    if (fav.online && sourceRefMatchesTrack(fav.online, tombTrack)) return true
+    if (tombTrack.online && sourceRefMatchesTrack(tombTrack.online, fav)) return true
+    if (fav.overrideKey && tombTrack.overrideKey && fav.overrideKey === tombTrack.overrideKey) return true
+    // 跨端同一首歌的线上短版（2:46）与本机完整版（4:16）时长不同，但同歌名、兼容歌手、同版本：
+    // 清空收藏时必须一起清掉，不能因 12 秒时长容差漏删另一端收藏。
+    return Boolean(
+      fav.name &&
+        tombTrack.name &&
+        titlesCompatible(fav.name, tombTrack.name, fav.artist, tombTrack.artist) &&
+        artistsCompatible(fav.artist, tombTrack.artist)
+    )
+  }
+  const refKeyCandidates = (ref: Track['downloadSource'] | Track['online'] | null | undefined): string[] => {
+    if (!ref || !ref.source || ref.source === 'local' || !ref.id) return []
+    const base = `${ref.source}\u0000${String(ref.id)}`
+    const keys = [base]
+    if (ref.source === 'musicfree' && ref.mfPlatform) keys.unshift(`${base}\u0000${String(ref.mfPlatform)}`)
+    return keys
+  }
   // 同时按歌名与歌手名建索引：本地文件歌名/歌手写反时，取消墓碑仍要能找到云端旧收藏。
   const favNameIndex = new Map<string, string[]>()
+  const favRefIndex = new Map<string, string[]>()
+  const favOverrideIndex = new Map<string, string[]>()
+  const pushIndex = (index: Map<string, string[]>, token: string, key: string) => {
+    if (!token) return
+    const list = index.get(token)
+    if (list) {
+      if (!list.includes(key)) list.push(key)
+    } else index.set(token, [key])
+  }
   const indexFavorite = (key: string, track: Track) => {
     const tokens = new Set<string>()
     const name = normalizeText(track.name)
@@ -687,11 +723,16 @@ export function mergePayloads(
     const artistTokens = (track.artist || []).map(normalizeText).filter(Boolean)
     for (const a of artistTokens) tokens.add(a)
     if (artistTokens.length > 1) tokens.add(artistTokens.join(' '))
-    for (const token of tokens) {
-      const list = favNameIndex.get(token)
-      if (list) list.push(key)
-      else favNameIndex.set(token, [key])
+    for (const token of tokens) pushIndex(favNameIndex, token, key)
+    for (const ref of [track.downloadSource, track.online]) {
+      for (const refKey of refKeyCandidates(ref)) pushIndex(favRefIndex, refKey, key)
     }
+    if (track.source !== 'local') {
+      for (const refKey of refKeyCandidates({ source: track.source, id: track.id, mfPlatform: track.mfPlatform })) {
+        pushIndex(favRefIndex, refKey, key)
+      }
+    }
+    if (track.overrideKey) pushIndex(favOverrideIndex, track.overrideKey, key)
   }
   for (const [key, track] of favMap) indexFavorite(key, track)
   const looseFavoriteKeys = (track: Track, skipKey?: string): string[] => {
@@ -708,6 +749,32 @@ export function mergePayloads(
         const fav = favMap.get(key)
         if (fav && isSameTrack(fav, track)) out.push(key)
       }
+    }
+    return out
+  }
+  const removalFavoriteKeys = (track: Track, skipKey?: string): string[] => {
+    const candidates = new Set<string>()
+    const tokens = new Set<string>()
+    const name = normalizeText(track.name)
+    if (name) tokens.add(name)
+    const artistTokens = (track.artist || []).map(normalizeText).filter(Boolean)
+    for (const a of artistTokens) tokens.add(a)
+    if (artistTokens.length > 1) tokens.add(artistTokens.join(' '))
+    for (const token of tokens) for (const key of favNameIndex.get(token) || []) candidates.add(key)
+    for (const ref of [track.downloadSource, track.online]) {
+      for (const refKey of refKeyCandidates(ref)) for (const key of favRefIndex.get(refKey) || []) candidates.add(key)
+    }
+    if (track.source !== 'local') {
+      for (const refKey of refKeyCandidates({ source: track.source, id: track.id, mfPlatform: track.mfPlatform })) {
+        for (const key of favRefIndex.get(refKey) || []) candidates.add(key)
+      }
+    }
+    if (track.overrideKey) for (const key of favOverrideIndex.get(track.overrideKey) || []) candidates.add(key)
+    const out: string[] = []
+    for (const key of [...candidates].sort()) {
+      if (key === skipKey) continue
+      const fav = favMap.get(key)
+      if (fav && favoriteRemovalMatches(fav, track)) out.push(key)
     }
     return out
   }
@@ -738,7 +805,7 @@ export function mergePayloads(
     if (looseFavoriteKeys(track, key).some((k) => favMap.has(k)) || favMap.has(key)) continue
     const addedAt = entry.addedAt || 0
     const newerRemoval = activeRemovals.some(
-      ([rk, rm]) => rk !== key && (rm.removedAt || 0) > addedAt && isSameFavoriteLoose(track, rm.track)
+      ([rk, rm]) => rk !== key && (rm.removedAt || 0) > addedAt && favoriteRemovalMatches(track, rm.track as Track)
     )
     if (newerRemoval) continue
     const healed = toSyncLocalTrack(canonicalTrack(track))
@@ -754,7 +821,7 @@ export function mergePayloads(
     if (!isFavoriteRemovalActive(meta)) continue
     const removedAt = meta.removedAt as number
     const mirrorKeys = meta.track
-      ? [...new Set([...looseFavoriteKeys(meta.track, key), ...(favMap.has(key) ? [key] : [])])]
+      ? [...new Set([...removalFavoriteKeys(meta.track, key), ...(favMap.has(key) ? [key] : [])])]
       : favMap.has(key)
         ? [key]
         : []
@@ -772,7 +839,7 @@ export function mergePayloads(
     const removedSnapshots: Array<{ key: string; track: Track }> = []
     if (favMap.has(key)) removedSnapshots.push({ key, track: favMap.get(key) as Track })
     if (meta.track) {
-      for (const fk of looseFavoriteKeys(meta.track, key)) {
+      for (const fk of removalFavoriteKeys(meta.track, key)) {
         const fav = favMap.get(fk)
         if (fav) removedSnapshots.push({ key: fk, track: fav })
       }
@@ -1056,13 +1123,16 @@ let lastPullAt = 0
 let checkpointScope = ''
 let autoTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let autoSyncFailures = 0
 
 const CHECKPOINT_KEY = 'qiyin_sync_checkpoint_v1'
-// 冷启动后给本地库/设置恢复留出稳定时间：期间不排自动同步，也不做正文拉取
-const AUTO_SYNC_BOOT_DELAY_MS = 45_000
+// 冷启动后给本地库/设置恢复留出短暂稳定时间，随后立即做一次轻量 HEAD/合并，尽快追平另一端改动
+const AUTO_SYNC_BOOT_DELAY_MS = 6_000
 const SYNC_MODULE_BOOT_AT = Date.now()
 // 其他设备改云端时，自动同步最少间隔多久才做一次完整正文拉取（交互/起播刷新可绕过该冷却）
 const AUTO_PULL_COOLDOWN_MS = 30_000
+const AUTO_POLL_BASE_MS = 20_000
+const AUTO_POLL_JITTER_MS = 10_000
 
 interface SyncCheckpoint {
   scope: string
@@ -1263,7 +1333,7 @@ interface SyncState {
   refreshDiagnostics: () => void
   clearDiagnostics: () => void
   restoreLastSnapshot: () => Promise<{ ok: boolean; message: string }>
-  scheduleAutoSync: () => void
+  scheduleAutoSync: (delayMs?: number) => void
   startAutoSync: () => () => void
 }
 
@@ -1366,15 +1436,22 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         if (saved) set({ snapshotAt: readSnapshotMeta()?.at ?? Date.now() })
       }
 
-      const finalize = async (message: string) => {
+      const finalize = async (message: string, syncedLocalHash?: string) => {
+        // lastSyncedHash 必须代表“这次真正与云端对齐的本地快照”，不能等网络收尾后再读当前状态：
+        // 同步过程中用户新点的收藏/清空收藏如果被误记成已同步，之后自动同步会因指纹相等而永久跳过上传。
+        const syncedHash = syncedLocalHash || fingerprint(buildLocalPayload(status!))
+        lastSyncedHash = syncedHash
         await window.pulque.sync.setLastSync(Date.now())
         const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
         const metaAfter = await inspectRemoteMeta()
         if (metaAfter?.exists && metaAfter.version) lastRemoteVersion = metaAfter.version
         else if (metaAfter && !metaAfter.exists) lastRemoteVersion = ''
         persistCheckpoint()
-        return done(message)
+        const latestFp = fingerprint(buildLocalPayload(latest))
+        const hasPendingLocalChanges = latestFp !== lastSyncedHash
+        const result = done(message)
+        if (hasPendingLocalChanges) get().scheduleAutoSync(600)
+        return result
       }
 
       if (mode === 'push') {
@@ -1394,7 +1471,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
           }
           try {
             await doPush(payloadToPush, meta)
-            return await finalize('已上传到云端')
+            return await finalize('已上传到云端', fingerprint(payloadToPush))
           } catch (err) {
             if (isConflictError(err) && attempt < 2) {
               conflictRetries += 1
@@ -1412,7 +1489,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         const remotePayload = validatedRemotePayload(remote.payload)
         snapshotBeforeApply()
         applyPayload(remotePayload, true)
-        return await finalize('已从云端恢复数据')
+        const appliedHash = fingerprint(buildLocalPayload(status))
+        return await finalize('已从云端恢复数据', appliedHash)
       }
 
       // merge：先用 HEAD/PROPFIND 查云端版本，未变化时零正文下载；
@@ -1445,13 +1523,15 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         ) {
           if (!localDirty) {
             await window.pulque.sync.setLastSync(Date.now())
-            await get().loadStatus()
+            const latest = await get().loadStatus()
+            const latestNow = fingerprint(buildLocalPayload(latest))
+            if (lastSyncedHash && latestNow !== lastSyncedHash) get().scheduleAutoSync(600)
             return done('已是最新，云端无变化')
           }
           // 云端没变、只有本地新增了改动：直接条件上传本地，无需先下载整份再合并。
           try {
             await doPush(localNow, remoteMeta)
-            return await finalize('同步完成，云端已更新')
+            return await finalize('同步完成，云端已更新', localFp)
           } catch (err) {
             if (isConflictError(err) && attempt < 2) {
               conflictRetries += 1
@@ -1489,7 +1569,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         if (!remote.exists || !remote.payload) {
           try {
             await doPush(local, remoteMeta)
-            return await finalize('云端暂无数据，已上传本地数据')
+            return await finalize('云端暂无数据，已上传本地数据', fingerprint(local))
           } catch (err) {
             if (isConflictError(err) && attempt < 2) {
               conflictRetries += 1
@@ -1506,12 +1586,13 @@ export const useSyncStore = create<SyncState>((set, get) => ({
           // 直接采用云端数据并落盘，不再把本地旧顺序/元数据差异合并后回传。
           snapshotBeforeApply()
           applyPayload(remotePayload, true)
+          const appliedHash = fingerprint(buildLocalPayload(status))
           lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
           if (!lastRemoteVersion) {
             const metaAfter = await inspectRemoteMeta()
             lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
           }
-          return await finalize('已从云端更新')
+          return await finalize('已从云端更新', appliedHash)
         }
         // mergePayloads 与 applyPayload 在同一个同步执行片段里完成，中间没有 await，
         // 不会再有本地写入插入其间。
@@ -1520,13 +1601,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         const remoteFp = fingerprint(remotePayload)
         snapshotBeforeApply()
         applyPayload(payload, settingsFromRemote)
+        const appliedHash = fingerprint(buildLocalPayload(status))
         if (mergedFp === remoteFp) {
           lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
-          return await finalize('已是最新，无需上传')
+          return await finalize('已是最新，无需上传', appliedHash)
         }
         try {
           await doPush(payload, remoteMeta)
-          return await finalize('同步完成，云端与本地已合并')
+          return await finalize('同步完成，云端与本地已合并', mergedFp)
         } catch (err) {
           if (isConflictError(err) && attempt < 2) {
             conflictRetries += 1
@@ -1603,48 +1685,79 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     return status
   },
 
-  scheduleAutoSync: () => {
+  scheduleAutoSync: (delayMs = 8000) => {
     // 调用方（App 订阅 / 持久化层）已经排除了 hydrate 之前的初始状态；
     // 用户刚打开软件就修改收藏/歌词/封面/音源时也必须尽快上传，不能因为冷启动保护窗口被跳过。
     if (autoTimer) clearTimeout(autoTimer)
     autoTimer = setTimeout(async () => {
       autoTimer = null
-      const s = get()
+      let s = get()
+      let status = s.status
+      if (!status) {
+        // 冷启动/刚登录时本地写入可能早于 sync.status 加载完成：这里补加载一次，避免本地改动永远排不进同步
+        try {
+          status = await s.loadStatus()
+        } catch {
+          return
+        }
+        s = get()
+      }
       if (s.syncing) {
-        get().scheduleAutoSync()
+        get().scheduleAutoSync(1200)
         return
       }
-      const status = s.status
       if (!status?.configured || !status.config.autoSync) return
       hydrateCheckpoint(status)
       const local = buildLocalPayload(status)
-      if (lastSyncedHash && fingerprint(local) === lastSyncedHash) return
+      const localFp = fingerprint(local)
+      if (lastSyncedHash && localFp === lastSyncedHash) return
       try {
-        await get().syncNow('merge', { auto: true })
+        const res = await get().syncNow('merge', { auto: true })
+        if (res.ok) {
+          autoSyncFailures = 0
+          // 兜底：如果同步期间本地又发生改动（例如收藏/清空收藏），确保再排一次追平
+          const after = buildLocalPayload(status)
+          if (!lastSyncedHash || fingerprint(after) !== lastSyncedHash) get().scheduleAutoSync(1000)
+        } else if (res.message === '正在同步中') {
+          get().scheduleAutoSync(1000)
+        }
       } catch {
-        // auto sync is best-effort; manual sync shows the error
+        // 本地有未上传改动但网络暂时失败：指数退避重试，恢复后无需用户手动点同步
+        autoSyncFailures += 1
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          get().scheduleAutoSync(Math.min(30_000, 4000 * Math.pow(2, Math.min(3, autoSyncFailures - 1))))
+        }
       }
-    }, 8000)
+    }, Math.max(0, delayMs))
   },
 
   startAutoSync: () => {
     let disposed = false
     let failures = 0
+    const isForeground = () => {
+      if (typeof document === 'undefined') return true
+      try {
+        if (document.visibilityState === 'hidden') return false
+        return !document.documentElement.classList.contains('app-background')
+      } catch {
+        return document.visibilityState !== 'hidden'
+      }
+    }
     const schedulePoll = (delay?: number) => {
       if (disposed) return
       if (pollTimer) clearTimeout(pollTimer)
-      const wait = delay ?? 90_000 + Math.random() * 60_000
+      const wait = delay ?? AUTO_POLL_BASE_MS + Math.random() * AUTO_POLL_JITTER_MS
       pollTimer = setTimeout(async () => {
         pollTimer = null
         if (disposed) return
         const s = get()
-        if (!s.syncing && s.status?.configured && s.status.config.autoSync) {
+        if (isForeground() && !s.syncing && s.status?.configured && s.status.config.autoSync) {
           try {
             const res = await s.syncNow('merge', { auto: true })
             if (res.ok) failures = 0
           } catch {
             failures++
-            const retry = Math.min(300_000, 20_000 * Math.pow(2, failures - 1)) + Math.random() * 5_000
+            const retry = Math.min(120_000, 12_000 * Math.pow(2, failures - 1)) + Math.random() * 3_000
             schedulePoll(retry)
             return
           }
@@ -1652,6 +1765,42 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         schedulePoll()
       }, wait)
     }
+    // 更多自动同步场景：回到前台 / 网络恢复 / 页面可见时立即做一次轻量、节流的云端校准
+    const wake = (delay = 250) => {
+      if (disposed) return
+      if (!isForeground()) return
+      get().scheduleAutoSync(delay)
+    }
+    const onOnline = () => wake(200)
+    const onVisible = () => {
+      if (isForeground()) {
+        refreshCloudFromRemote({ force: true }).catch(() => undefined)
+        wake(800)
+      }
+    }
+    try {
+      window.addEventListener('online', onOnline)
+      document.addEventListener('visibilitychange', onVisible)
+      window.addEventListener('pulque:native-foreground', onVisible)
+    } catch {
+      // ignore
+    }
+    let removeNetworkListener: (() => void) | null = null
+    import('@capacitor/network')
+      .then(({ Network }) => {
+        if (disposed) return
+        Network.addListener('networkStatusChange', (status) => {
+          if (status?.connected) wake(300)
+        })
+          .then((handle) => {
+            if (disposed) handle.remove().catch(() => undefined)
+            else removeNetworkListener = () => {
+              handle.remove().catch(() => undefined)
+            }
+          })
+          .catch(() => undefined)
+      })
+      .catch(() => undefined)
     get()
       .loadStatus()
       .then((status) => {
@@ -1661,13 +1810,12 @@ export const useSyncStore = create<SyncState>((set, get) => ({
             if (disposed) return
             const s = get()
             if (s.status?.configured && s.status.config.autoSync) {
-              s.syncNow('merge', { auto: true, startup: true }).catch(() => {
+              // 启动后做一次交互式轻量合并：云端无变化时只有 HEAD/PROPFIND 零正文，有变化时立即追平
+              s.syncNow('merge', { auto: true, interactive: true }).catch(() => {
                 failures++
                 schedulePoll(20_000)
               })
             }
-            // 冷启动后延后自动同步：给首页/本地库恢复让路，也让“打开软件”阶段保持接近 0 流量。
-            // 真正有云端变化时这里也只是一次极小的 HEAD/PROPFIND。
           }, AUTO_SYNC_BOOT_DELAY_MS)
         }
       })
@@ -1683,6 +1831,14 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         clearTimeout(pollTimer)
         pollTimer = null
       }
+      try {
+        window.removeEventListener('online', onOnline)
+        document.removeEventListener('visibilitychange', onVisible)
+        window.removeEventListener('pulque:native-foreground', onVisible)
+      } catch {
+        // ignore
+      }
+      removeNetworkListener?.()
     }
   }
 }))
@@ -1700,7 +1856,7 @@ export async function refreshCloudFromRemote(options?: { force?: boolean }): Pro
   if (!syncApi || typeof syncApi.status !== 'function') return
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   const now = Date.now()
-  if (!options?.force && now - lastCloudRefreshAt < 5000) return
+  if (!options?.force && now - lastCloudRefreshAt < 1500) return
   let store = useSyncStore.getState()
   if (!store.status) {
     try {
@@ -1711,10 +1867,16 @@ export async function refreshCloudFromRemote(options?: { force?: boolean }): Pro
     store = useSyncStore.getState()
   }
   const status = store.status
-  if (!status?.configured || !status.config.autoSync || store.syncing) return
+  if (!status?.configured || !status.config.autoSync) return
+  if (store.syncing) {
+    // 正在同步时不能把这次云端校准直接丢掉：稍后补一次，保证回前台/切页后尽快看到另一端的最新收藏
+    useSyncStore.getState().scheduleAutoSync(800)
+    return
+  }
   lastCloudRefreshAt = now
   try {
-    await useSyncStore.getState().syncNow('merge', { auto: true, interactive: true })
+    const res = await useSyncStore.getState().syncNow('merge', { auto: true, interactive: true })
+    if (!res.ok && res.message === '正在同步中') useSyncStore.getState().scheduleAutoSync(800)
   } catch {
     // 交互式刷新是 best-effort，不打断当前操作
   }

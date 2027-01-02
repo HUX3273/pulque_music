@@ -5,15 +5,15 @@
  */
 let timer: number | null = null
 
-export function requestCloudAutoSync(delay = 1200): void {
+export function requestCloudAutoSync(delay = 300): void {
   if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return
   if (timer) window.clearTimeout(timer)
   timer = window.setTimeout(() => {
     timer = null
     import('@/store/sync')
       .then(({ useSyncStore }) => {
-        const s = useSyncStore.getState()
-        if (s.status?.configured && s.status.config.autoSync) s.scheduleAutoSync()
+        // status 尚未加载时 scheduleAutoSync 内部会补加载 status，再判断是否已配置自动同步
+        useSyncStore.getState().scheduleAutoSync(700)
       })
       .catch(() => undefined)
   }, delay)

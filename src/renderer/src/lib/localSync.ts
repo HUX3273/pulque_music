@@ -136,23 +136,67 @@ function nameArtistKey(track: Pick<Track, 'name' | 'artist' | 'duration'>): stri
   return [normalizeText(track.name), artistKey(track), String(durationSec(track))].join('|')
 }
 
+function refLookupKeys(ref: Track['downloadSource'] | Track['online'] | null | undefined): string[] {
+  if (!ref || !ref.source || ref.source === 'local' || !ref.id) return []
+  const base = `${ref.source}\u0000${String(ref.id)}`
+  const keys = [base]
+  if (ref.source === 'musicfree' && ref.mfPlatform) keys.unshift(`${base}\u0000${String(ref.mfPlatform)}`)
+  return keys
+}
+
+/** 两个来源引用是否指向同一个实际音源（MusicFree 同时比较插件平台，缺省字段按通配兼容旧数据） */
+function sourceRefsEquivalent(
+  a: Track['downloadSource'] | Track['online'] | null | undefined,
+  b: Track['downloadSource'] | Track['online'] | null | undefined
+): boolean {
+  if (!a || !b || !a.source || a.source === 'local' || !a.id) return false
+  if (a.source !== b.source || String(a.id) !== String(b.id)) return false
+  if (a.source === 'musicfree' && a.mfPlatform && b.mfPlatform && String(a.mfPlatform) !== String(b.mfPlatform)) return false
+  return true
+}
+
 function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null {
-  const byFile = new Map<string, Track>()
+  const byFile = new Map<string, Track[]>()
   const byMeta = new Map<string, Track>()
   const byNameArtist = new Map<string, Track>()
   const byId = new Map<string, Track>()
+  const byRef = new Map<string, Track[]>()
   for (const t of localTracks) {
     if (t.source !== 'local' || !t.filePath) continue
-    if (t.fileName) byFile.set(t.fileName.toLowerCase(), t)
+    if (t.fileName) {
+      const fk = t.fileName.toLowerCase()
+      const list = byFile.get(fk)
+      if (list) list.push(t)
+      else byFile.set(fk, [t])
+    }
     byMeta.set(metaKey(t), t)
     const na = nameArtistKey(t)
     if (!byNameArtist.has(na)) byNameArtist.set(na, t)
     byId.set(t.id, t)
+    for (const ref of [t.downloadSource, t.online]) {
+      for (const key of refLookupKeys(ref)) {
+        const list = byRef.get(key)
+        if (list) {
+          if (!list.includes(t)) list.push(t)
+        } else byRef.set(key, [t])
+      }
+    }
   }
-  return (fav: Track) => {
+  const findLocal = (fav: Track): Track | null => {
     if (fav.source !== 'local') return fav
+    // 来源引用优先：即使云端占位元数据与本机扫描标签不一致，只要 downloadSource/online 精确匹配就能绑定本机文件
+    for (const ref of [fav.downloadSource, fav.online]) {
+      for (const key of refLookupKeys(ref)) {
+        const list = byRef.get(key)
+        if (list?.length) return list[0]
+      }
+    }
+    const fileCandidates = fav.fileName ? byFile.get(fav.fileName.toLowerCase()) || [] : []
+    const fileMatch =
+      fileCandidates.find((t) => metaKey(t) === metaKey(fav) || nameArtistKey(t) === nameArtistKey(fav)) ||
+      (fileCandidates.length === 1 ? fileCandidates[0] : null)
     const direct =
-      (fav.fileName && byFile.get(fav.fileName.toLowerCase())) ||
+      fileMatch ||
       byMeta.get(metaKey(fav)) ||
       byNameArtist.get(nameArtistKey(fav)) ||
       byId.get(fav.id) ||
@@ -161,13 +205,25 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
     const artistText = (fav.artist || []).filter(Boolean).join(' / ')
     if (fav.name && artistText) {
       const swapped: Track = { ...fav, name: artistText, artist: [fav.name] }
+      const swappedFile =
+        swapped.fileName && byFile.get(swapped.fileName.toLowerCase())?.length === 1
+          ? byFile.get(swapped.fileName.toLowerCase())![0]
+          : null
       return (
+        swappedFile ||
         byMeta.get(metaKey(swapped)) ||
         byNameArtist.get(nameArtistKey(swapped)) ||
         byId.get(localSyncId(swapped)) ||
         null
       )
     }
+    // 最后兜底：同歌名/歌手/同版本且本机不是更短片段的本地文件（跨端线上短版 2:46 对应本机完整版 4:16）
+    return findCompatibleLocalTrack(fav, localTracks)
+  }
+  return (fav: Track) => {
+    if (fav.source !== 'local') return fav
+    const found = findLocal(fav)
+    if (found) return found
     return null
   }
 }
@@ -349,7 +405,21 @@ export function localTrackSourceRelation(localTrack: Track | null | undefined, o
 
 /** 精确按下载来源（downloadSource/旧 online 引用）查找本地文件，不依赖元数据是否被改写 */
 export function findLocalTrackByDownloadSource(track: Track | null | undefined, localTracks: Track[]): Track | null {
-  if (!track || track.source === 'local') return null
+  if (!track) return null
+  if (track.source === 'local') {
+    // 云端本地占位自身带 downloadSource/online 引用：与本地文件的来源引用精确比对（本地↔本地）
+    const refs = [track.downloadSource, track.online]
+    if (!refs.some((ref) => ref && ref.source && ref.source !== 'local' && ref.id)) return null
+    for (const local of localTracks || []) {
+      if (!local || local.source !== 'local' || !local.filePath || local === track) continue
+      if (local.filePath === track.filePath) continue
+      for (const ref of refs) {
+        if (!ref) continue
+        if (sourceRefsEquivalent(local.downloadSource, ref) || sourceRefsEquivalent(local.online, ref)) return local
+      }
+    }
+    return null
+  }
   for (const local of localTracks || []) {
     if (local?.source !== 'local' || !local.filePath) continue
     if (local.downloadSource && sourceRefMatchesTrack(local.downloadSource, track)) return local
@@ -359,6 +429,107 @@ export function findLocalTrackByDownloadSource(track: Track | null | undefined, 
     if (local.online && sourceRefMatchesTrack(local.online, track)) return local
   }
   return null
+}
+
+const relaxedLocalIndexCache = new WeakMap<Track[], { length: number; index: LocalMatchIndex }>()
+
+function scoreRelaxedLocalCandidate(track: Track, localTrack: Track): number {
+  // 同一歌名与歌手、同版本（Live/伴奏/Remix 等版本标记仍严格区分），但允许时长不同：
+  // 典型场景是线上音源把 4:16 的完整版误标成 2:46 短版，本机只有完整本地文件时优先本地完整音频。
+  if (!titlesCompatible(track.name || '', localTrack.name || '', track.artist, localTrack.artist)) return -1
+  if (!artistsCompatible(track.artist, localTrack.artist)) return -1
+  const td = Number(track.duration || 0)
+  const ld = Number(localTrack.duration || 0)
+  // 本机文件明显更短（如 30 秒试听片段）时不替代线上完整版
+  if (td && ld && ld + 12_000 < td) return -1
+  const diff = td && ld ? Math.abs(td - ld) : 0
+  const albumMatch =
+    !track.album || !localTrack.album || normalizeText(track.album) === normalizeText(localTrack.album)
+  let score = 1
+  if (td && ld) {
+    if (diff <= 4000) score += 4
+    else if (diff <= 15000) score += 2
+    else if (ld > td) score += 3
+  } else {
+    score += 1
+  }
+  if (albumMatch) score += 2
+  if (localTrack.lossless) score += 1
+  return score
+}
+
+function buildRelaxedLocalMatchIndex(localTracks: Track[]): LocalMatchIndex {
+  const buckets = new Map<string, Track[]>()
+  for (const localTrack of localTracks || []) {
+    if (!localTrack || localTrack.source !== 'local' || !localTrack.filePath) continue
+    for (const key of localMatchLookupKeys(localTrack.name || '')) {
+      const list = buckets.get(key)
+      if (list) {
+        if (!list.includes(localTrack)) list.push(localTrack)
+      } else buckets.set(key, [localTrack])
+    }
+  }
+  const memo = new WeakMap<Track, Track | null>()
+  return {
+    find(track: Track): Track | null {
+      if (!track || !track.name) return null
+      if (memo.has(track)) return memo.get(track) ?? null
+      const candidates = new Set<Track>()
+      for (const key of localMatchLookupKeys(track.name)) {
+        const list = buckets.get(key)
+        if (!list) continue
+        for (const candidate of list) candidates.add(candidate)
+      }
+      let best: Track | null = null
+      let bestScore = -1
+      for (const candidate of candidates) {
+        const score = scoreRelaxedLocalCandidate(track, candidate)
+        if (score > bestScore) {
+          best = candidate
+          bestScore = score
+        }
+      }
+      memo.set(track, best)
+      return best
+    }
+  }
+}
+
+/** 宽松但受控的本地匹配：歌名与歌手兼容，本机文件不能是明显更短的片段；用于完整本地音频优先于线上短版/试听版 */
+export function findCompatibleLocalTrack(track: Track | null | undefined, localTracks: Track[]): Track | null {
+  if (!track || !track.name) return null
+  const list = localTracks || []
+  const cached = relaxedLocalIndexCache.get(list)
+  const index = cached && cached.length === list.length ? cached.index : buildRelaxedLocalMatchIndex(list)
+  if (!cached || cached.length !== list.length) relaxedLocalIndexCache.set(list, { length: list.length, index })
+  return index.find(track)
+}
+
+/** 本地占位/在线曲目优先绑定本机文件：来源引用精确匹配 > 严格元数据匹配 > 受控宽松匹配 */
+export function findLocalTrackForPlaceholder(track: Track | null | undefined, localTracks: Track[]): Track | null {
+  if (!track) return null
+  if (track.source === 'local' && track.filePath) return track
+  const exact = findLocalTrackByDownloadSource(track, localTracks)
+  if (exact) return exact
+  const strict = track.name ? getLocalMatchIndex(localTracks).find(track) : null
+  if (strict) return strict
+  return findCompatibleLocalTrack(track, localTracks)
+}
+
+export function findPreferredLocalTrack(
+  track: Track | null | undefined,
+  localTracks: Track[],
+  options: { allowRelaxed?: boolean } = {}
+): Track | null {
+  if (!track) return null
+  if (track.source === 'local') return track.filePath ? track : findLocalTrackForPlaceholder(track, localTracks)
+  return (() => {
+    const exact = findLocalTrackByDownloadSource(track, localTracks)
+    if (exact) return exact
+    const strict = track.name ? getLocalMatchIndex(localTracks).find(track) : null
+    if (strict) return strict
+    return options.allowRelaxed === false ? null : findCompatibleLocalTrack(track, localTracks)
+  })()
 }
 
 /**
@@ -380,7 +551,7 @@ export function duplicateKeepPriority(track: Track, localTracks: Track[]): numbe
 export function findLocalLibraryMatch(track: Track, localTracks: Track[]): Track | null {
   if (!track || !track.name) return null
   if (track.source === 'local' && track.filePath) return track
-  const matched = getLocalMatchIndex(localTracks).find(track)
+  const matched = findLocalTrackForPlaceholder(track, localTracks)
   if (!matched) return null
   if (track.source === 'local' && matched.id === track.id) return matched
   return matched
@@ -771,7 +942,13 @@ export function isSameTrackStrong(a: Track, b: Track): boolean {
     if (a.filePath && b.filePath && a.filePath.replace(/\\/g, '/').toLowerCase() === b.filePath.replace(/\\/g, '/').toLowerCase()) {
       return true
     }
-    if (a.fileName && b.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase()) return true
+    // 只有路径相同，或至少一方没有路径时才允许按文件名判断；
+    // 不同目录下的同名文件（如各专辑的 01.mp3 / track01.flac）不是同一首歌。
+    if (a.fileName && b.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase()) {
+      const ap = a.filePath ? a.filePath.replace(/\\/g, '/').toLowerCase() : ''
+      const bp = b.filePath ? b.filePath.replace(/\\/g, '/').toLowerCase() : ''
+      if (!ap || !bp || ap === bp) return true
+    }
     if (isSwappedLocalTrack(a, b)) return true
   }
   // 兼容旧逻辑（保留繁简转换兜底）：仅按归一化歌名完全一致 + 歌手/时长容差判断

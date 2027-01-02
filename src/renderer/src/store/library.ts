@@ -573,23 +573,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (targetAddedAt > 0) favMeta[newFavKey] = { addedAt: targetAddedAt, track: targetSnapshot }
       else if (existingNewMeta) favMeta[newFavKey] = { ...existingNewMeta, track: targetSnapshot }
     } else if (onlineMatchedFavorites.length && localFavoriteCount > 0) {
-      // 本地条目已存在：旧在线条目合并进本地收藏（写移除墓碑，防止其它端自愈复活成两条）
+      // 本地条目已存在：旧在线条目折叠进本地收藏。这里只写“精确键删除”而不带 track 快照，
+      // 否则同步合并时该墓碑会按同曲镜像匹配到保留下来的本地收藏并把本地收藏一并删掉。
       for (const { fav, oldFavKey } of onlineMatchedFavorites) {
         const entry = favMeta[oldFavKey]
-        const snap = favoriteTrackSnapshot(fav)
         favMeta[oldFavKey] = {
           addedAt: entry?.addedAt || targetAddedAt || 0,
-          removedAt: now,
-          track: snap
+          removedAt: now
         }
+        void fav
       }
       if (favMeta[newFavKey] && newFavKey !== favoriteKey(alignedFavorites.find((f) => f.source === 'local') || canonicalTarget)) {
         const entry = favMeta[newFavKey]
         if (!entry.removedAt || entry.removedAt < now) {
           favMeta[newFavKey] = {
             addedAt: entry.addedAt || targetAddedAt || 0,
-            removedAt: now,
-            track: targetSnapshot
+            removedAt: now
           }
         }
       }
@@ -1401,6 +1400,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const state = get()
     const now = Date.now()
     const logicalKey = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
+    const legacyOnlineRef =
+      !newTrack.downloadSource && !oldTrack.downloadSource && oldTrack.online && sameSourceTrackRef(oldTrack.online as any, newTrack)
+        ? oldTrack.online
+        : undefined
     const replacement: Track = {
       ...newTrack,
       ...(logicalKey ? { overrideKey: logicalKey } : {}),
@@ -1408,7 +1411,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ? { downloadSource: { ...newTrack.downloadSource } }
         : oldTrack.downloadSource
           ? { downloadSource: { ...oldTrack.downloadSource } }
-          : {})
+          : legacyOnlineRef
+            ? { downloadSource: { ...legacyOnlineRef } }
+            : {})
     }
     const favorites = state.favorites.map((t) => (sameLocal(t) ? replacement : t))
     const playlists = state.playlists.map((p) => {
