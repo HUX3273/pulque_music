@@ -1245,20 +1245,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const queue = s.queue.map((t, i) =>
       i === index || (t.source === prev.source && t.id === prev.id) ? track : t
     )
-    useLibraryStore.getState().replaceTrack(prev, track)
+    const lib = useLibraryStore.getState()
+    lib.replaceTrack(prev, track)
     // 手动换源也作为云数据记录：其他端同步后同一首歌自动沿用用户选定的音源
-    useLibraryStore.getState().setSourceOverride(prev, track)
+    // 先记录音源覆盖并同步所有逻辑同曲的收藏/歌单/历史，再统一队列与当前曲目为带 overrideKey 的选定音源
+    lib.setSourceOverride(prev, track)
+    const canonical = applySourceOverride(track, useLibraryStore.getState().sourceOverrides)
+    const canonicalQueue = queue.map((t) => (t === track ? canonical : t))
     const isCurrent = s.currentIndex === index
     usePlayerStore.setState({
-      queue,
-      ...(isCurrent ? { currentTrack: track, duration: track.duration || s.duration } : {})
+      queue: canonicalQueue,
+      ...(isCurrent ? { currentTrack: canonical, duration: canonical.duration || s.duration } : {})
     })
     persistPlayer()
     if (isCurrent) {
       const resumeAt = Math.max(0, s.currentTime / 1000)
       await startTrack(index, resumeAt, false, true)
     } else {
-      toast.success('已切换音源', track.name)
+      toast.success('已切换音源', canonical.name)
     }
   },
 

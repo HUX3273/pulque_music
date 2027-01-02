@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LyricOverride, SourceOverride, SyncPayload, Track } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
-import { applySourceOverride, effectiveCoverOverrideForTrack, logicalSongKey } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, applySourceOverride, effectiveCoverOverrideForTrack, isSameLogicalSong, logicalSongKey } from '@shared/songOverrides'
 import { favoriteKey, localSyncId } from '@/lib/localSync'
 import { canonicalizeLyricOverrides, findLyricOverride } from '@/lib/lyricOverrides'
 
@@ -266,6 +266,238 @@ describe('跨端歌曲云数据（封面/歌词/音源覆盖）', () => {
     expect(state.lyricOverrides?.[kNew]?.lyric).toBe(lyric.lyric)
     expect(state.lyricOffsets?.[kNew]?.offsetMs).toBe(500)
     expect(state.coverOverrides?.[kOld]).toBeUndefined()
+  })
+
+  it('自动降级换源 → 手动换源 → 手动封面/歌词：新客户端收藏点击仍还原同一音源与元信息', () => {
+    const store = useLibraryStore.getState()
+    const poorFallback: Track = {
+      source: 'flac',
+      id: 'fallback-poor',
+      name: '夜に駆ける (Live Version)',
+      artist: ['YOASOBI'],
+      album: 'LIVE',
+      duration: 261_000,
+      pic: 'https://img.example/poor.jpg'
+    }
+    const goodSource: Track = {
+      source: 'joox',
+      id: 'good-joox',
+      name: '夜に駆ける',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 260_000,
+      pic: 'https://img.example/good.jpg'
+    }
+    // 收藏原始搜索曲目（网易云）
+    store.toggleFavorite(A)
+    // 播放失败自动降级到差音源
+    store.replaceTrack(A, poorFallback)
+    const poorWithKey = useLibraryStore.getState().favorites[0]
+    expect(poorWithKey.source).toBe('flac')
+    expect(poorWithKey.overrideKey).toBe(KEY)
+    // 用户手动换到好音源
+    store.replaceTrack(poorWithKey, goodSource)
+    store.setSourceOverride(poorWithKey, goodSource)
+    // 在好音源曲目上手动选封面、歌词
+    const goodWithKey = useLibraryStore.getState().favorites[0]
+    expect(goodWithKey.source).toBe('joox')
+    expect(goodWithKey.overrideKey).toBe(KEY)
+    store.setCoverOverride(goodWithKey, { url: cover.url, sourceLabel: cover.sourceLabel, manual: true })
+    store.setLyricOverride(goodWithKey, lyric)
+
+    const phone = useLibraryStore.getState()
+    const remote: SyncPayload = payload({
+      deviceId: 'device-phone',
+      data: {
+        favorites: phone.favorites,
+        playlists: phone.playlists,
+        history: phone.history,
+        searchHistory: phone.searchHistory,
+        settings: {},
+        lyricOverrides: phone.lyricOverrides,
+        coverOverrides: phone.coverOverrides,
+        sourceOverrides: phone.sourceOverrides,
+        lyricOffsets: phone.lyricOffsets
+      },
+      tombstones: {
+        deletedPlaylists: {},
+        favoriteMeta: phone.syncMeta.favoriteMeta || {}
+      }
+    })
+    // 新客户端首次登录：本地为空，合并云端
+    const merged = mergePayloads(payload(), remote).payload
+    const fresh = useLibraryStore.getState()
+    fresh.applySyncData({
+      favorites: merged.data.favorites,
+      playlists: merged.data.playlists,
+      history: merged.data.history,
+      searchHistory: merged.data.searchHistory,
+      syncMeta: {
+        deletedPlaylists: merged.tombstones.deletedPlaylists,
+        favoriteMeta: merged.tombstones.favoriteMeta,
+        historyRemoved: merged.tombstones.historyRemoved,
+        searchHistoryMeta: merged.tombstones.searchHistoryMeta
+      },
+      lyricOverrides: merged.data.lyricOverrides,
+      coverOverrides: merged.data.coverOverrides,
+      sourceOverrides: merged.data.sourceOverrides,
+      lyricOffsets: merged.data.lyricOffsets
+    })
+    const freshState = useLibraryStore.getState()
+    expect(freshState.favorites).toHaveLength(1)
+    const fav = freshState.favorites[0]
+    const resolved = applySourceOverride(fav, freshState.sourceOverrides)
+    expect(resolved.source).toBe('joox')
+    expect(resolved.id).toBe('good-joox')
+    expect(effectiveCoverOverrideForTrack(resolved, freshState.coverOverrides, freshState.sourceOverrides)?.url).toBe(cover.url)
+    expect(findLyricOverride(resolved, freshState.lyricOverrides, freshState.sourceOverrides)?.lyric).toBe(lyric.lyric)
+    expect(logicalSongKey(fav, freshState.sourceOverrides)).toBe(KEY)
+  })
+
+  it('收藏停留在其它音源且歌名写法不同时，也能按逻辑同曲对齐到云端手动选定的音源与封面/歌词', () => {
+    const goodSource: Track = {
+      source: 'joox',
+      id: 'good-joox',
+      name: '夜に駆ける-《未然》主题曲',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 260_000,
+      pic: 'https://img.example/good.jpg'
+    }
+    // 另一来源的收藏：歌名带括号说明，songIdentityKey 与 A/GOOD 都不同，但属于同一首原版歌
+    const otherSourceFavorite: Track = {
+      source: 'kugou',
+      id: 'other-kugou',
+      name: '夜に駆ける (日剧《未然》主题曲)',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 259_000,
+      pic: 'https://img.example/other.jpg'
+    }
+    expect(songIdentityKey(otherSourceFavorite)).not.toBe(KEY)
+    expect(isSameLogicalSong(otherSourceFavorite, A)).toBe(true)
+    expect(isSameLogicalSong(otherSourceFavorite, goodSource)).toBe(true)
+    // 同歌名但 Live 版本不同、时长也不同，不能被误判成同一首歌
+    expect(isSameLogicalSong(A, { ...A, source: 'kugou', id: 'live-version', name: '夜に駆ける (Live)', duration: 420_000 })).toBe(false)
+
+    const overrides: Record<string, SourceOverride> = {
+      [KEY]: { track: { ...goodSource, overrideKey: KEY }, updatedAt: 4000 }
+    }
+    const coverOverrides = { [KEY]: cover }
+    const lyricOverrides = { [KEY]: lyric }
+    // 新客户端云端收藏残留其它来源条目 + 云端音源覆盖
+    const remote = payload({
+      deviceId: 'device-phone',
+      data: {
+        favorites: [otherSourceFavorite],
+        playlists: [],
+        history: [],
+        searchHistory: [],
+        settings: {},
+        coverOverrides,
+        lyricOverrides,
+        sourceOverrides: overrides
+      }
+    })
+    const merged = mergePayloads(payload(), remote).payload
+    expect(merged.data.favorites).toHaveLength(1)
+    expect(merged.data.favorites[0].source).toBe('joox')
+    expect(merged.data.favorites[0].id).toBe('good-joox')
+
+    const resolved = applyLibrarySourceOverride(otherSourceFavorite, overrides)
+    expect(resolved.source).toBe('joox')
+    expect(resolved.id).toBe('good-joox')
+    expect(effectiveCoverOverrideForTrack(resolved, coverOverrides, overrides)?.url).toBe(cover.url)
+    expect(findLyricOverride(resolved, lyricOverrides, overrides)?.lyric).toBe(lyric.lyric)
+    // 即使只拿到旧收藏本身（没有 overrideKey），也能在播放前解析到同一音频
+    const played = applySourceOverride(otherSourceFavorite, overrides)
+    expect(played.source).toBe('joox')
+    expect(played.id).toBe('good-joox')
+  })
+
+  it('手机手动换源会同步对齐收藏中的所有逻辑同曲条目，并迁移旧键上的手动封面/歌词/歌词偏移', () => {
+    const original: Track = { ...A }
+    const otherVariant: Track = {
+      source: 'kugou',
+      id: 'other-kugou',
+      name: '夜に駆ける (日剧《未然》主题曲)',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 259_000,
+      pic: 'https://img.example/other.jpg'
+    }
+    const goodSource: Track = {
+      source: 'joox',
+      id: 'good-joox',
+      name: '夜に駆ける-《未然》主题曲',
+      artist: ['YOASOBI'],
+      album: 'THE BOOK',
+      duration: 260_000,
+      pic: 'https://img.example/good.jpg'
+    }
+    const otherKey = songIdentityKey(otherVariant)
+    useLibraryStore.setState({
+      favorites: [original, otherVariant],
+      playlists: [
+        {
+          id: 'pl1',
+          name: '测试歌单',
+          description: '',
+          cover: null,
+          tracks: [otherVariant],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      history: [{ id: 'h1', track: otherVariant, playedAt: 1000, playCount: 2 }],
+      syncMeta: { favoriteMeta: { [favoriteKey(original)]: { addedAt: 100 }, [favoriteKey(otherVariant)]: { addedAt: 200 } } },
+      coverOverrides: { [otherKey]: cover },
+      lyricOverrides: { [otherKey]: lyric },
+      lyricOffsets: { [otherKey]: { offsetMs: 350, updatedAt: 5000 } }
+    })
+    useLibraryStore.getState().setSourceOverride(otherVariant, goodSource)
+    const state = useLibraryStore.getState()
+    expect(state.favorites).toHaveLength(1)
+    expect(state.favorites[0].source).toBe('joox')
+    expect(state.favorites[0].id).toBe('good-joox')
+    expect(state.favorites[0].overrideKey).toBe(otherKey)
+    expect(state.playlists[0].tracks).toHaveLength(1)
+    expect(state.playlists[0].tracks[0].source).toBe('joox')
+    expect(state.history[0].track.source).toBe('joox')
+    // 旧键（手动元信息所在键）与当前逻辑键保持一致，不产生丢失/重复键
+    expect(state.coverOverrides?.[otherKey]?.url).toBe(cover.url)
+    expect(state.lyricOverrides?.[otherKey]?.lyric).toBe(lyric.lyric)
+    expect(state.lyricOffsets?.[otherKey]?.offsetMs).toBe(350)
+    expect(state.coverOverrides?.[KEY]).toBeUndefined()
+    expect(state.lyricOverrides?.[KEY]).toBeUndefined()
+    // 收藏添加时间保留较晚的一条
+    const favKey = favoriteKey(state.favorites[0])
+    expect(state.syncMeta?.favoriteMeta?.[favKey]?.addedAt).toBe(200)
+    const resolvedOriginal = applySourceOverride(original, state.sourceOverrides)
+    expect(resolvedOriginal.source).toBe('joox')
+    expect(resolvedOriginal.overrideKey).toBe(otherKey)
+    // 另一端用旧写法键（KEY）保存的封面/歌词与源端新键合并时归并到当前逻辑键
+    const merged = mergePayloads(
+      payload({ data: { favorites: [original], playlists: [], history: [], searchHistory: [], settings: {}, coverOverrides: { [KEY]: cover } } }),
+      payload({
+        deviceId: 'device-phone',
+        data: {
+          favorites: [state.favorites[0]],
+          playlists: [],
+          history: [],
+          searchHistory: [],
+          settings: {},
+          lyricOverrides: state.lyricOverrides,
+          coverOverrides: state.coverOverrides,
+          sourceOverrides: state.sourceOverrides
+        }
+      })
+    ).payload
+    expect(merged.data.favorites).toHaveLength(1)
+    expect(merged.data.favorites[0].source).toBe('joox')
+    expect(merged.data.coverOverrides?.[KEY]).toBeUndefined()
+    expect(merged.data.coverOverrides?.[otherKey]?.url).toBe(cover.url)
+    expect(merged.data.lyricOverrides?.[otherKey]?.lyric).toBe(lyric.lyric)
   })
 
   it('canonicalizeLyricOverrides 清理旧键并保留最新墓碑', () => {

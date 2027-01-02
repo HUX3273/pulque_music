@@ -31,6 +31,7 @@ import { useSettingsStore } from './settings'
 import {
   buildFavoriteMetaIndex,
   favoriteAddedTime,
+  favoriteKey,
   favoriteTrackSnapshot,
   isFavoriteAddActive,
   isFavoriteRemovalActive,
@@ -43,9 +44,8 @@ import {
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
-import { collectTracksFromSyncData, logicalSongKey } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, collectTracksFromSyncData, isSameLogicalSong, logicalSongKey } from '@shared/songOverrides'
 import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
-import { applySourceOverride } from './library'
 
 const pickSettings = pickSyncSettings
 
@@ -362,7 +362,10 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
   const lib = useLibraryStore.getState()
   const settings = useSettingsStore.getState().settings
   const meta = lib.syncMeta || {}
-  const favorites = lib.favorites.map(toSyncLocalTrack)
+  const sourceOverrides = lib.sourceOverrides || {}
+  // 上传前统一切到用户选定的云端音源：其它端收到的收藏/歌单/历史直接就是同一份音频，不再依赖本机残留条目
+  const resolveTrack = (t: Track) => applyLibrarySourceOverride(t, sourceOverrides)
+  const favorites = lib.favorites.map((t) => toSyncLocalTrack(resolveTrack(t)))
   const favoriteMeta: Record<string, FavoriteMetaEntry> = {}
   for (const [key, value] of Object.entries(meta.favoriteMeta || {})) {
     if (key.startsWith('local:') && !key.startsWith('local:sync:')) continue
@@ -374,7 +377,6 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
       if (!favoriteMeta[key]) favoriteMeta[key] = { addedAt: 0 }
     }
   }
-  const sourceOverrides = lib.sourceOverrides || {}
   // 旧版歌词覆盖键会随换音源/本地元数据修正而失效；上传前统一迁到稳定逻辑身份键
   const localTracksForOverrides = [
     ...(lib.favorites || []),
@@ -393,8 +395,8 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
     settingsMeta: meta.settingsMeta || {},
     data: {
       favorites,
-      playlists: lib.playlists.map(toSyncPlaylist),
-      history: toSyncHistory(lib.history),
+      playlists: lib.playlists.map((p) => toSyncPlaylist({ ...p, tracks: (p.tracks || []).map(resolveTrack) })),
+      history: toSyncHistory(lib.history.map((e) => ({ ...e, track: resolveTrack(e.track) }))),
       searchHistory: lib.searchHistory,
       settings: pickSettings(settings),
       lyricOverrides,
@@ -456,6 +458,58 @@ export interface MergePayloadOptions {
   ttlMs?: number
 }
 
+function remapOverrideKeysByAlias<T extends { updatedAt?: number }>(
+  map: Record<string, T> | undefined,
+  sourceAliasMap: Map<string, string>
+): Record<string, T> {
+  const out: Record<string, T> = {}
+  for (const [rawKey, value] of Object.entries(map || {})) {
+    const canonical = sourceAliasMap.get(rawKey) || rawKey
+    const existing = out[canonical]
+    if (!existing) {
+      out[canonical] = value
+      continue
+    }
+    const newer = (value.updatedAt || 0) > (existing.updatedAt || 0)
+    const tie = (value.updatedAt || 0) === (existing.updatedAt || 0)
+    const valueRemoved = Boolean((value as { removed?: boolean }).removed)
+    const existingRemoved = Boolean((existing as { removed?: boolean }).removed)
+    if (newer) out[canonical] = value
+    else if (tie) {
+      if (valueRemoved && !existingRemoved) out[canonical] = value
+      else if (valueRemoved === existingRemoved && stableSerialized(value) > stableSerialized(existing)) out[canonical] = value
+    }
+  }
+  return out
+}
+
+function buildSourceOverrideAliasMap(
+  sourceOverrides: Record<string, SourceOverride> | undefined,
+  tracks: Track[]
+): Map<string, string> {
+  const aliases = new Map<string, string>()
+  const entries = Object.entries(sourceOverrides || {})
+    .filter(([, ov]) => Boolean(ov && ov.track))
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0) || a[0].localeCompare(b[0]))
+  const add = (raw: string | null | undefined, canonical: string) => {
+    const key = String(raw || '').trim()
+    if (key && !aliases.has(key)) aliases.set(key, canonical)
+  }
+  for (const [key, ov] of entries) {
+    add(key, key)
+    add(songIdentityKey(ov.track), key)
+    add(favoriteKey(ov.track), key)
+    for (const track of tracks) {
+      if (!track) continue
+      if (isSameLogicalSong(track, ov.track) || songIdentityKey(track) === key) {
+        add(songIdentityKey(track), key)
+        add(favoriteKey(track), key)
+      }
+    }
+  }
+  return aliases
+}
+
 export function mergePayloads(
   local: SyncPayload,
   remote: SyncPayload,
@@ -498,7 +552,7 @@ export function mergePayloads(
     (value) => Boolean(value && typeof value.offsetMs === 'number')
   )
   const canonicalTrack = (track: Track): Track => {
-    const resolved = applySourceOverride(track, sourceOverrides)
+    const resolved = applyLibrarySourceOverride(track, sourceOverrides)
     // 冗余的 overrideKey（等于当前曲目自身的逻辑身份）不参与同步，避免不同端
     // 有的带字段、有的靠默认计算导致合并结果不一致（属性测试：结合律）。
     const direct = songIdentityKey(resolved)
@@ -605,7 +659,7 @@ export function mergePayloads(
       ([rk, rm]) => rk !== key && (rm.removedAt || 0) > addedAt && isSameFavoriteLoose(track, rm.track)
     )
     if (newerRemoval) continue
-    const healed = toSyncLocalTrack(track)
+    const healed = toSyncLocalTrack(canonicalTrack(track))
     const healedKey = favoriteTrackKey(healed)
     if (favMap.has(healedKey)) continue
     favMap.set(healedKey, healed)
@@ -785,7 +839,15 @@ export function mergePayloads(
     ...collectTracksFromSyncData(local.data),
     ...collectTracksFromSyncData(remote.data)
   ]
-  const lyricOverrides = canonicalizeLyricOverrides(rawLyricOverrides, lyricTracks, sourceOverrides)
+  const lyricOverridesRaw = canonicalizeLyricOverrides(rawLyricOverrides, lyricTracks, sourceOverrides)
+
+  // 多源同一首歌的封面/歌词/偏移可能分散在不同写法生成的逻辑键上（例如另一端的旧曲目名
+  // 与当前端换源后的曲目名不同）。统一把逻辑同曲的覆盖键归并到最新 sourceOverride 键，
+  // 保证任何端解析封面/歌词都能命中用户手机上调好的元信息。
+  const sourceAliasMap = buildSourceOverrideAliasMap(sourceOverrides, lyricTracks)
+  const coverOverridesOut = remapOverrideKeysByAlias(coverOverrides, sourceAliasMap)
+  const lyricOverrides = remapOverrideKeysByAlias(lyricOverridesRaw, sourceAliasMap)
+  const lyricOffsetsOut = remapOverrideKeysByAlias(lyricOffsets, sourceAliasMap)
 
   const mergedPayload: SyncPayload = {
     version: 1,
@@ -802,9 +864,9 @@ export function mergePayloads(
       searchHistory,
       settings,
       lyricOverrides,
-      coverOverrides,
+      coverOverrides: coverOverridesOut,
       sourceOverrides,
-      lyricOffsets
+      lyricOffsets: lyricOffsetsOut
     },
     tombstones: {
       deletedPlaylists,
@@ -826,11 +888,21 @@ export function mergePayloads(
 }
 
 function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
+  const data = payload.data || ({} as SyncPayload['data'])
+  const dataTracks: Track[] = [
+    ...(data.favorites || []),
+    ...(data.playlists || []).flatMap((p) => p?.tracks || []),
+    ...(data.history || []).map((e) => e?.track).filter(Boolean),
+    ...Object.values(data.sourceOverrides || {})
+      .map((ov) => ov?.track)
+      .filter(Boolean)
+  ]
+  const aliasMap = buildSourceOverrideAliasMap(data.sourceOverrides, dataTracks as Track[])
   useLibraryStore.getState().applySyncData({
-    favorites: payload.data.favorites || [],
-    playlists: payload.data.playlists || [],
-    history: payload.data.history || [],
-    searchHistory: payload.data.searchHistory || [],
+    favorites: data.favorites || [],
+    playlists: data.playlists || [],
+    history: data.history || [],
+    searchHistory: data.searchHistory || [],
     syncMeta: {
       settingsUpdatedAt: payload.settingsUpdatedAt || 0,
       settingsMeta: payload.settingsMeta || {},
@@ -841,10 +913,10 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
       searchHistoryClearedAt: payload.tombstones.searchHistoryClearedAt,
       searchHistoryMeta: payload.tombstones.searchHistoryMeta || {}
     },
-    lyricOverrides: payload.data.lyricOverrides || {},
-    coverOverrides: payload.data.coverOverrides || {},
-    sourceOverrides: payload.data.sourceOverrides || {},
-    lyricOffsets: payload.data.lyricOffsets || {}
+    lyricOverrides: remapOverrideKeysByAlias(data.lyricOverrides, aliasMap),
+    coverOverrides: remapOverrideKeysByAlias(data.coverOverrides, aliasMap),
+    sourceOverrides: data.sourceOverrides || {},
+    lyricOffsets: remapOverrideKeysByAlias(data.lyricOffsets, aliasMap)
   })
   // 字段级合并后 payload.data.settings 已包含本端与云端各自最新的设置；仅当云端有胜出键时写回，
   // 避免本地未变化时触发无意义的设置持久化与自动同步循环。

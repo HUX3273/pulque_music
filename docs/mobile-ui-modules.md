@@ -336,3 +336,24 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - 静态检查：`npm run check:static` 校验 `src/shared` 不依赖 renderer/main/mobile/Electron/Capacitor/React，扫描硬编码 GitHub/WebDAV 凭据与测试遗留 DEBUG 输出。
 - 发布单入口：`scripts/release-android.ps1 -Version 1.9.0 -VersionCode 61 -NotesFile docs/release-notes/1.9.0.txt`，凭据只从 `PQ_WEBDAV_BASE` / `PQ_WEBDAV_AUTH` / `PQ_GITHUB_PUSH` 环境变量读取；顺序执行版本校验、静态检查、typecheck、test、cap sync、Gradle release、生成含 sha256/size 的清单、curl PUT、回读 APK 哈希与清单并校验。
 - CI 模板：`ci/github-actions-ci.yml` 在 Node 20 上执行 `npm ci`、版本校验、静态检查、typecheck、test、桌面生产构建。因当前发布使用的 GitHub PAT 未授予 `workflow` 权限，模板暂存于 `ci/` 目录；具备 workflow 权限的维护者将其复制到 `.github/workflows/ci.yml` 即自动启用。
+
+## 12. 1.9.1 多源同曲跨端一致、重新搜词恢复本地歌词与长歌手布局修复
+
+### 多源同曲逻辑身份与覆盖解析（`src/shared/songOverrides.ts`、`store/library.ts`、`store/sync.ts`、`store/player.ts`）
+- 新增 `isSameLogicalSong(a, b)`：在 `sameSourceTrackRef` / `songIdentityKey` 快速命中之外，按「歌名核心+版本标记（复用 `titlesCompatible` / `titlesFuzzyCompatible`）+ 歌手交集（`artistsCompatible`）+ 时长容差（`durationWithinTolerance`）」综合判定逻辑同一首歌，并用 WeakMap 双向缓存结果避免列表渲染重复计算；Live / 伴奏 / Remix 等版本标记不同不会误合并。
+- `matchingOverrideKeys` 与 `applySourceOverride` 支持反向模糊命中：其它端收藏若仍停留在另一音源且歌名写法/歌手顺序不同（如 `Lemon (日剧《Unnatural》主题曲)`、`Lemon-《Unnatural》日剧主题曲`），也会解析到 `sourceOverrides` 里用户选定的音源并带上原逻辑 `overrideKey`；封面/歌词/歌词偏移/历史合并/歌词别名迁移沿用同一逻辑键。
+- 新增 `applyLibrarySourceOverride`：用于收藏/歌单/历史/同步载荷解析，即使云端条目残留本地占位曲目或其它音源条目，只要逻辑同曲存在手动音源覆盖，统一切换到选定音源；本地音乐页直接播放本地文件仍走原 `applySourceOverride` 不强制改源。
+- `setSourceOverride` 重写：换源时取最新逻辑键，写入 `{ track: {...newTrack, overrideKey: key}, updatedAt }`，并把收藏/歌单/历史中所有逻辑同曲条目替换为统一目标曲目（收藏去重并保留最晚加入时间与目标快照；歌单去重；历史按逻辑键合并保留最新）；旧写法键上的 `coverOverrides` / `lyricOverrides` / `lyricOffsets` 自动迁移，`favoriteMeta` 旧键删除并合并到新键。
+- `switchTrackSource`：先 `replaceTrack` + `setSourceOverride`，再用 `applySourceOverride` 得到的带 `overrideKey` 目标曲目统一播放队列与当前曲目，随后 `startTrack(..., skipLocal=true)`；手动换源后的封面/歌词/偏移全部落在同一逻辑键。
+- 同步协议增强：`buildLocalPayload` 上传前用 `applyLibrarySourceOverride` 统一收藏/歌单/历史到选定音源；`mergePayloads` 在合并 `sourceOverrides` 后通过 `buildSourceOverrideAliasMap` + `remapOverrideKeysByAlias` 把 `coverOverrides`/`lyricOverrides`/`lyricOffsets` 的旧写法键（含 legacy `source:id`）归并到最新音源覆盖键（同时间按稳定序列化决胜、歌词删除墓碑同时间优先）；`applyPayload` 应用云端数据前同样做键归并，旧云端数据首次拉取即自愈。
+- `mergePayloads` 收藏自愈事件使用 `canonicalTrack(track)` 后再生成快照，避免旧添加事件重新带回未换源条目。
+
+### 重新搜词：恢复本地歌曲自带歌词（`components/LyricMatchSheet.tsx`）
+- 本地歌曲打开重新搜词时并行读取 `readLocalLyricResourceDetailed(track, true)`（同目录 `.lrc` 优先，其次音频内嵌歌词）。
+- 新增置顶「本地歌曲自带」卡片：显示「本地原词 / 当前使用 / 可恢复」状态与真实歌词预览；无手动覆盖时默认选中，有手动覆盖时显示「可恢复」，点击卡片后底部主按钮变为「恢复本地自带歌词」。
+- 应用恢复：调用 `setLyricOverride(track, null)` 写删除墓碑并随云同步，再 `useLyricsStore.reload(track)` 强制重新读取本地歌词；无本地歌词或读取失败时展示失败原因与「重新读取」按钮，不提供无效应用。
+- 本地无内置歌词时展示「未找到本地歌词 / 读取失败」状态卡，不误导用户。
+
+### 重新搜词长歌手名不挤占时长（`LyricMatchSheet.tsx`、`styles/mobile.css`）
+- 歌曲元信息行拆为 `.lm-card-meta-main`（歌手 · 专辑，`flex:1 1 auto; min-width:0; white-space:nowrap; text-overflow:ellipsis`）与 `.lm-card-meta-duration`（`flex:0 0 auto` 等宽数字），卡片增加 `min-width:0; max-width:100%; overflow:hidden`。
+- 超长歌手/专辑名单行省略，时长始终固定显示在卡片右侧内部，页面不产生横向滚动。

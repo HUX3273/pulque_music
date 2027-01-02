@@ -110,3 +110,24 @@
 - 原生 `dumpsys gfxinfo` 多次采集（headless 模拟器 host GPU 合成）：冷启动 `am start -W` TotalTime **925–1449 ms**（预算 ≤2500ms 通过）；PSS **90.8–113.6 MB**（预算 ≤420MB 通过）；原生窗口帧 p50 18.3–25.4ms、p95 **28.75–34.11ms**（2 轮均未达到 24ms 预算）、卡顿帧占比 **2.38%–5.13%**（预算 ≤8% 通过）。
 - WebView 动画帧率（CDP rAF 直接采样，代表 WebView 内动画/滚动实际帧节奏）：首页静止 4s 采集 242 帧 / 4017ms = **60.25 fps**，最大帧间隔 **16.8ms**，>20ms 与 >34ms 帧均为 **0**；2s 复测 121 帧 / 2000ms = **60.5 fps**，最大间隔 16.8ms。结论：应用 WebView 渲染与动画保持 60fps 满帧；headless 模拟器原生 `gfxinfo` p95 受宿主机合成抖动影响未过 24ms 线，预算先作为真机门禁目标，后续真机采样继续压降。
 - 更新校验：`PulqueNativePlugin.java` 修改经 `compileReleaseJavaWithJavac` + `lintVitalRelease` + `assembleRelease` 构建成功；单元测试覆盖备份/协议/熔断/播放/预算；APK 签名与 sha256/size 校验逻辑已入包（`downloadUpdateApk` 参数与 `MobileUpdateInfo.sha256` 透传在模拟器 1.9.0 包中可用）。
+
+## 12. 1.9.1 多源跨端一致性与重新搜词修复验收
+
+### 环境与自动化
+- Android 16 模拟器 `emulator-5554`，`com.qiyin.music` **1.9.1 versionCode 62**；APK 7,641,984 bytes，sha256 `3446d63959b9a0ed0fccca79bb929dd63060ec1feb781d9e4dae9c8d4dfd9a23`。
+- `npm run typecheck`、`npm run check:static`、`npm run version:check` 通过；`npm test` **42 文件 / 257 用例全部通过**。新增 `sync-cross-device` 回归 3 例：① 自动降级→手动换源→手动封面/歌词后新客户端收藏一致；② 旧端/异端收藏停留在其它音源且歌名写法不同时仍对齐到选定音源与封面/歌词；③ 手动换源对齐收藏/歌单/历史并迁移旧键覆盖、合并时旧键封面/歌词归并到当前逻辑键。
+
+### 跨端收藏音源/封面/歌词 E2E（模拟器真实运行）
+- 构造手机端云端数据（`D:\AndroidDev\make-qa-191-payload.mjs` → 本地 QA WebDAV `/Qiyin/qa-sync.json`，passphrase `qa-sync-pass`）：`sourceOverrides["lemon|米津玄師"]` 指向选定音源 `joox:good-joox`（`Lemon-《Unnatural》日剧主题曲`，含 `overrideKey`）；`coverOverrides` 为手机手动封面（`PHONE COVER` data:image/svg+xml）；`lyricOverrides` 为手机手动歌词（「这是手机端手动选择的歌词」）；但 `favorites` 故意残留**另一来源、不同歌名写法**的条目 `kugou:other-kugou`（`Lemon (日剧《Unnatural》主题曲)`，时长 255s，无 overrideKey），模拟旧数据/异端残留场景。
+- 模拟器新客户端（已 `pm clear`）配置 custom WebDAV 后点击「立即同步」：云端合并成功（1 喜欢）；`qiyin_cache_library` 中收藏已从 `kugou:other-kugou` 规范化为 `joox:good-joox`（overrideKey `lemon|米津玄師`），`coverOverrides`/`lyricOverrides` 均归并到 `lemon|米津玄師` 且内容为手机手动封面/歌词。
+- 进入「我的 → 收藏」，列表显示 `Lemon-《Unnatural》日剧主题曲 · 米津玄師`；点击该收藏播放，迷你窗/全屏播放器封面为手机手动 data:image 封面，歌词区显示「这是手机端手动选择的歌词 / 跨端应该显示同一份歌词 / 封面也必须保持一致」，即新客户端点击收藏即可还原手机端手动音源、封面与歌词（测试环境中选定源 id 为 QA 虚构值，`playUrl` 自动兜底到 MusicFree 同曲时仍保留 `overrideKey`，封面/歌词保持一致）。
+- 手动换源对齐（store 回归测试）：收藏 original+otherVariant、歌单 otherVariant、历史 otherVariant 同时存在时调用 `setSourceOverride(otherVariant, goodSource)`：收藏合并为 1 条 `joox:good-joox`（overrideKey `otherKey`），歌单/历史同步替换为 joox，收藏添加时间取较晚 200；旧写法键 `KEY` 上的封面与源端 `otherKey` 的歌词在 `mergePayloads` 后均归并到 `otherKey`，`KEY` 键清除。
+
+### 重新搜词恢复本地歌词 E2E
+- 模拟器本地曲库导入 `PQ Test Two.wav` + 同目录 `PQ Test Two.lrc`（含“前奏很短 / 这一句歌词特别特别长… / 结束短句”）。
+- 播放本地歌曲打开「歌词设置 → 重新搜词」：顶部出现「本地歌曲自带」卡片，高亮「当前使用」并显示三行真实 LRC 预览；底部主按钮显示「恢复本地自带歌词」。
+- 先选择「本地 LRC 歌词」候选并应用：`lyricOverrides["pqtesttwo|unknown"]` 写入手动覆盖记录。
+- 重新打开重新搜词：本地卡片显示「可恢复」且不再高亮；点击本地卡片后主按钮变为「恢复本地自带歌词」，点击应用后 `lyricOverrides["pqtesttwo|unknown"]` 变为 `removed: true` 删除墓碑（随云同步），播放器歌词立即重新显示本地 LRC 行（「前奏很短…」）。验收截图 `D:\AndroidDev\v191-lyric-sheet-long-artist.png`（另存 `docs/screenshots/1.9.1-lyric-sheet-local-restore.png`）。
+
+### 长歌手名布局 E2E
+- 在重新搜词页对候选卡片注入超长歌手/专辑文本（`超长歌手名称测试`×20 + `超长专辑名称测试`×8）后测量布局：卡片右边界 394px，时长 `0:12` 右边界 380px、左边界 355px，完全位于卡片内；歌手文本容器 `scrollWidth > clientWidth` 触发省略号；`.lyric-match-sheet` 与 `.lm-scroll` 的 `scrollWidth === clientWidth === 412`，无横向溢出。截图见 `docs/screenshots/1.9.1-lyric-sheet-local-restore.png`。

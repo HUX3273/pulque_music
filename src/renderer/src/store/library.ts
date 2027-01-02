@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { applySourceOverride, effectiveCoverOverrideForTrack, logicalSongKey } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, applySourceOverride, effectiveCoverOverrideForTrack, isSameLogicalSong, logicalSongKey, sameSourceTrackRef } from '@shared/songOverrides'
 import { buildRemovedLyricOverride, canonicalizeLyricOverrides, findLyricOverride, withoutLyricOverrideAliases } from '@/lib/lyricOverrides'
 import { buildDuplicateCleanupPlan, localCleanupTrackKey } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
@@ -301,17 +301,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const sourceOverrides = d.sourceOverrides && typeof d.sourceOverrides === 'object' ? d.sourceOverrides : {}
     const favorites = dedupeSameTracksStrict(
       resolveLocalFavorites(
-        rawFavorites.map((t) => applySourceOverride(t, sourceOverrides)),
+        rawFavorites.map((t) => applyLibrarySourceOverride(t, sourceOverrides)),
         localTracks
       )
     )
     const playlists = resolvePlaylistsLocal(rawPlaylists, localTracks).map((p) => ({
       ...p,
-      tracks: p.tracks.map((t) => applySourceOverride(t, sourceOverrides))
+      tracks: p.tracks.map((t) => applyLibrarySourceOverride(t, sourceOverrides))
     }))
     const history = resolveHistoryLocal(rawHistory, localTracks).map((e) => ({
       ...e,
-      track: applySourceOverride(e.track, sourceOverrides)
+      track: applyLibrarySourceOverride(e.track, sourceOverrides)
     }))
     const allTracks = [...favorites, ...playlists.flatMap((p) => p.tracks), ...history.map((e) => e.track), ...localTracks]
     const syncMeta = d.syncMeta && typeof d.syncMeta === 'object' ? d.syncMeta : {}
@@ -488,14 +488,154 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   setSourceOverride: (oldTrack, newTrack) => {
     const state = get()
-    const key = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
-    if (!key || !newTrack) return
-    const current = { ...(state.sourceOverrides || {}) }
-    current[key] = {
-      track: { ...newTrack, overrideKey: key },
-      updatedAt: Date.now()
+    if (!oldTrack || !newTrack) return
+    const baseOverrides = state.sourceOverrides || {}
+    const key = logicalSongKey(oldTrack, baseOverrides) || songIdentityKey(oldTrack) || favoriteKey(oldTrack)
+    if (!key) return
+    const canonicalTarget: Track = { ...newTrack, overrideKey: key }
+    const now = Date.now()
+    const nextOverrides: Record<string, SourceOverride> = {
+      ...baseOverrides,
+      [key]: { track: canonicalTarget, updatedAt: now }
     }
-    set({ sourceOverrides: current })
+    const sameSong = (t: Track | null | undefined): boolean => {
+      if (!t) return false
+      if (sameSourceTrackRef(t, oldTrack) || sameSourceTrackRef(t, newTrack)) return true
+      return isSameLogicalSong(t, oldTrack) || isSameLogicalSong(t, newTrack)
+    }
+    const aliasKeys = new Set<string>()
+    const addAlias = (value: string | null | undefined) => {
+      const v = String(value || '').trim()
+      if (v && v !== key) aliasKeys.add(v)
+    }
+    addAlias((oldTrack as Track & { overrideKey?: string }).overrideKey)
+    addAlias((newTrack as Track & { overrideKey?: string }).overrideKey)
+    addAlias(songIdentityKey(oldTrack))
+    addAlias(songIdentityKey(newTrack))
+    addAlias(favoriteKey(oldTrack))
+    addAlias(favoriteKey(newTrack))
+
+    // 收藏：所有逻辑同一首歌的条目统一切到用户选定的音源，并合并收藏元数据，避免其它来源旧条目在别的端被播放
+    const favMeta = { ...((state.syncMeta || {}).favoriteMeta || {}) }
+    const newFavKey = favoriteKey(canonicalTarget)
+    const targetSnapshot = favoriteTrackSnapshot(canonicalTarget)
+    const existingNewMeta = favMeta[newFavKey]
+    let matchedFavorite = false
+    let targetAddedAt = existingNewMeta?.addedAt || 0
+    const alignedFavorites: Track[] = []
+    const seenFavKeys = new Set<string>()
+    for (const fav of state.favorites) {
+      if (!sameSong(fav)) {
+        alignedFavorites.push(fav)
+        continue
+      }
+      matchedFavorite = true
+      const oldFavKey = favoriteKey(fav)
+      addAlias(oldFavKey)
+      addAlias(songIdentityKey(fav))
+      const entry = favMeta[oldFavKey]
+      if (entry) {
+        targetAddedAt = Math.max(targetAddedAt, entry.addedAt || 0)
+        if (oldFavKey !== newFavKey) delete favMeta[oldFavKey]
+      }
+      if (!seenFavKeys.has(newFavKey)) {
+        seenFavKeys.add(newFavKey)
+        alignedFavorites.push(canonicalTarget)
+      }
+    }
+    if (matchedFavorite) {
+      if (targetAddedAt > 0) favMeta[newFavKey] = { addedAt: targetAddedAt, track: targetSnapshot }
+      else if (existingNewMeta) favMeta[newFavKey] = { ...existingNewMeta, track: targetSnapshot }
+    }
+
+    // 歌单：同一首歌的条目也统一切到选定音源并去重，播放队列/歌单跨端始终一致
+    let playlistsChanged = false
+    const alignedPlaylists = state.playlists.map((p) => {
+      let changed = false
+      const oldPics = new Set<string>()
+      const newPics = new Set<string>()
+      const mapped = (p.tracks || []).map((t) => {
+        if (!sameSong(t)) return t
+        changed = true
+        addAlias(favoriteKey(t))
+        addAlias(songIdentityKey(t))
+        if (t.pic) oldPics.add(t.pic)
+        if (canonicalTarget.pic) newPics.add(canonicalTarget.pic)
+        return canonicalTarget
+      })
+      if (!changed) return p
+      playlistsChanged = true
+      const seen = new Set<string>()
+      const tracks = mapped.filter((t) => {
+        const k = `${t.source}:${t.id}:${t.mfPlatform || ''}`
+        if (seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
+      const cover = p.cover && oldPics.has(p.cover) && !newPics.has(p.cover) ? canonicalTarget.pic || null : p.cover
+      return { ...p, tracks, cover, updatedAt: now }
+    })
+
+    // 最近播放：同一首歌替换成统一音源，按逻辑歌曲去重保留最新一条
+    let historyChanged = false
+    const historyByKey = new Map<string, HistoryEntry>()
+    const historyOrder: string[] = []
+    for (const entry of state.history) {
+      let nextEntry = entry
+      if (sameSong(entry.track)) {
+        historyChanged = true
+        addAlias(favoriteKey(entry.track))
+        addAlias(songIdentityKey(entry.track))
+        nextEntry = { ...entry, track: canonicalTarget }
+      }
+      const logical = logicalSongKey(nextEntry.track, nextOverrides) || songIdentityKey(nextEntry.track) || nextEntry.id
+      const existing = historyByKey.get(logical)
+      if (!existing) {
+        historyByKey.set(logical, nextEntry)
+        historyOrder.push(logical)
+      } else if (nextEntry.playedAt > existing.playedAt) {
+        historyByKey.set(logical, {
+          ...nextEntry,
+          playCount: Math.max(existing.playCount || 1, nextEntry.playCount || 1)
+        })
+      } else {
+        historyByKey.set(logical, {
+          ...existing,
+          playCount: Math.max(existing.playCount || 1, nextEntry.playCount || 1)
+        })
+      }
+    }
+    const alignedHistory = historyChanged ? historyOrder.map((k) => historyByKey.get(k)!).filter(Boolean) : state.history
+
+    // 封面/歌词/歌词偏移：把旧来源旧键上的手动元信息迁到当前逻辑键，换端后仍能命中
+    const migrateMap = <T extends { updatedAt?: number }>(map: Record<string, T> | undefined): Record<string, T> | undefined => {
+      if (!map) return map
+      let changed = false
+      const out: Record<string, T> = { ...map }
+      for (const alias of aliasKeys) {
+        const entry = out[alias]
+        if (!entry) continue
+        const existing = out[key]
+        if (!existing || (entry.updatedAt || 0) > (existing.updatedAt || 0)) out[key] = entry
+        delete out[alias]
+        changed = true
+      }
+      return changed ? out : map
+    }
+    const coverOverrides = migrateMap(state.coverOverrides)
+    const lyricOverrides = migrateMap(state.lyricOverrides)
+    const lyricOffsets = migrateMap(state.lyricOffsets)
+
+    set({
+      sourceOverrides: nextOverrides,
+      ...(matchedFavorite ? { favorites: alignedFavorites } : {}),
+      ...(playlistsChanged ? { playlists: alignedPlaylists } : {}),
+      ...(historyChanged ? { history: alignedHistory } : {}),
+      ...(matchedFavorite ? { syncMeta: { ...(state.syncMeta || {}), favoriteMeta: favMeta } } : {}),
+      ...(coverOverrides !== state.coverOverrides ? { coverOverrides } : {}),
+      ...(lyricOverrides !== state.lyricOverrides ? { lyricOverrides } : {}),
+      ...(lyricOffsets !== state.lyricOffsets ? { lyricOffsets } : {})
+    })
     persistNow()
   },
   setLyricOffset: (track, offsetMs) => {
@@ -1167,7 +1307,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const oldFavKey = favoriteKey(oldTrack)
     const newFavKey = favoriteKey(replacement)
     if (oldFavKey !== newFavKey && favoriteMeta[oldFavKey]) {
-      favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+      favoriteMeta[newFavKey] = { ...favoriteMeta[oldFavKey], track: favoriteTrackSnapshot(replacement) }
       delete favoriteMeta[oldFavKey]
     }
     const lyricOverrides = { ...(state.lyricOverrides || {}) }
@@ -1336,7 +1476,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   applySyncData: (data) => {
     const localTracks = get().localTracks
     const sourceOverrides = data.sourceOverrides || get().sourceOverrides || {}
-    const mapTrack = (t: Track) => applySourceOverride(t, sourceOverrides)
+    const mapTrack = (t: Track) => applyLibrarySourceOverride(t, sourceOverrides)
     const favorites = dedupeSameTracksStrict(
       resolveLocalFavorites(
         data.favorites.map(mapTrack),

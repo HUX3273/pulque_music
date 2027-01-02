@@ -27054,6 +27054,10 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   position: relative;
   display: block;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   text-align: left;
   padding: 13px 13px 12px;
   border-radius: 20px;
@@ -27223,13 +27227,81 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   text-overflow: ellipsis;
 }
 .lm-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   margin-top: 3px;
   font-size: 11.5px;
   line-height: 1.4;
   color: rgba(255, 255, 255, 0.44);
+  overflow: hidden;
+}
+.lm-card-meta-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lm-card-meta-duration {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.5);
+}
+.lm-local-builtin {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.lm-local-builtin-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 13px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.lm-local-builtin-state.is-loading {
+  justify-content: flex-start;
+}
+.lm-local-builtin-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.lm-local-builtin-copy strong {
+  font-size: 13px;
+  font-weight: 650;
+  color: #fff;
+}
+.lm-local-builtin-copy > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.lm-card-local {
+  border-color: rgba(255, 210, 106, 0.16);
+  background: linear-gradient(135deg, rgba(255, 210, 106, 0.075) 0%, rgba(255, 255, 255, 0.025) 58%, rgba(255, 255, 255, 0.015) 100%);
+}
+.lm-card-local.active {
+  border-color: rgba(255, 210, 106, 0.55);
+  background: linear-gradient(135deg, rgba(255, 210, 106, 0.15) 0%, rgba(255, 210, 106, 0.05) 52%, rgba(255, 255, 255, 0.02) 100%);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 210, 106, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 .lm-preview {
   margin-top: 10px;

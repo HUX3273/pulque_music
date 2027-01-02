@@ -7,6 +7,7 @@ import type {
   UserPlaylist
 } from './types'
 import { effectiveCoverOverride, songIdentityKey } from './cover'
+import { artistsCompatible, durationWithinTolerance, titlesCompatible, titlesFuzzyCompatible } from './localCleanup'
 
 /**
  * 跨端歌曲云数据（音源覆盖 / 封面覆盖 / 歌词覆盖 / 歌词偏移）的统一身份解析。
@@ -19,6 +20,48 @@ import { effectiveCoverOverride, songIdentityKey } from './cover'
  * overrideKey（也兼容旧数据通过 sourceOverrides 反向匹配），所有覆盖数据都以
  * 这个逻辑身份为第一优先级查找。
  */
+
+/**
+ * 多源音乐里同一首歌在不同平台的歌名写法、歌手顺序、括号说明常不同（如
+ * 「Lemon」与「Lemon-《Unnatural》日剧主题曲」）。判断「逻辑同一首歌」时必须同时
+ * 约束歌名核心、版本标记、歌手交集和时长，避免误伤 Live/伴奏/Remix 等不同版本。
+ */
+const logicalSongCache = new WeakMap<object, WeakMap<object, boolean>>()
+
+export function isSameLogicalSong(a: Track | null | undefined, b: Track | null | undefined): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  if (sameSourceTrackRef(a, b)) return true
+  const cached = logicalSongCache.get(a)?.get(b)
+  if (cached !== undefined) return cached
+  let result = false
+  const ak = songIdentityKey(a)
+  const bk = songIdentityKey(b)
+  if (ak && bk && ak === bk) {
+    result = true
+  } else {
+    const aName = String(a.name || '').trim()
+    const bName = String(b.name || '').trim()
+    if (aName && bName && artistsCompatible(a.artist, b.artist) && durationWithinTolerance(a.duration, b.duration)) {
+      result =
+        titlesCompatible(aName, bName, a.artist, b.artist) ||
+        titlesFuzzyCompatible(aName, bName, a.artist, b.artist)
+    }
+  }
+  let mapA = logicalSongCache.get(a)
+  if (!mapA) {
+    mapA = new WeakMap()
+    logicalSongCache.set(a, mapA)
+  }
+  mapA.set(b, result)
+  let mapB = logicalSongCache.get(b)
+  if (!mapB) {
+    mapB = new WeakMap()
+    logicalSongCache.set(b, mapB)
+  }
+  mapB.set(a, result)
+  return result
+}
 
 export function sameSourceTrackRef(a: Track | null | undefined, b: Track | null | undefined): boolean {
   if (!a || !b) return false
@@ -37,12 +80,30 @@ function directOverrideKey(track: Track | null | undefined): string {
 
 function matchingOverrideKeys(track: Track, sourceOverrides: Record<string, SourceOverride> | undefined): string[] {
   const out: string[] = []
-  if (!track || track.source === 'local' || !sourceOverrides) return out
+  if (!track || !sourceOverrides) return out
+  const fuzzy: string[] = []
   for (const [key, ov] of Object.entries(sourceOverrides)) {
     if (!key || !ov?.track) continue
     if (sameSourceTrackRef(ov.track, track)) out.push(key)
+    else if (isSameLogicalSong(track, ov.track)) fuzzy.push(key)
+  }
+  for (const key of fuzzy) {
+    if (!out.includes(key)) out.push(key)
   }
   return out
+}
+
+function newestOverrideKey(keys: string[], sourceOverrides: Record<string, SourceOverride>): string {
+  let bestKey = ''
+  let bestAt = -1
+  for (const key of keys) {
+    const at = sourceOverrides[key]?.updatedAt || 0
+    if (!bestKey || at > bestAt || (at === bestAt && key.localeCompare(bestKey) < 0)) {
+      bestKey = key
+      bestAt = at
+    }
+  }
+  return bestKey
 }
 
 /** 这首歌在覆盖数据中的逻辑键（优先已绑定的 overrideKey，其次反向匹配用户选择的音源，最后为 songIdentityKey） */
@@ -53,16 +114,9 @@ export function logicalSongKey(track: Track | null | undefined, sourceOverrides?
   const direct = songIdentityKey(track)
   if (track.source === 'local' || !sourceOverrides) return direct
   if (sourceOverrides[direct]?.track) return direct
-  let bestKey = ''
-  let bestAt = -1
-  for (const key of matchingOverrideKeys(track, sourceOverrides)) {
-    const at = sourceOverrides[key]?.updatedAt || 0
-    if (!bestKey || at > bestAt) {
-      bestKey = key
-      bestAt = at
-    }
-  }
-  return bestKey || direct
+  const matched = matchingOverrideKeys(track, sourceOverrides)
+  if (!matched.length) return direct
+  return newestOverrideKey(matched, sourceOverrides) || direct
 }
 
 /** 依次尝试的逻辑键：当前逻辑身份、原始 songIdentityKey、源音源主曲的身份键，以及反向命中的覆盖键 */
@@ -91,9 +145,26 @@ export function songOverrideKeys(track: Track | null | undefined, sourceOverride
   return keys
 }
 
-/** 应用跨端手动音源覆盖（本地曲目不覆盖；返回的曲目带 overrideKey 以免换源后丢失原歌身份） */
+/** 应用跨端手动音源覆盖（返回的曲目带 overrideKey 以免换源后丢失原歌身份） */
 export function applySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
-  if (!track || track.source === 'local' || !overrides) return track
+  return applySourceOverrideInternal(track, overrides, false)
+}
+
+/**
+ * 曲库（收藏/歌单/历史）解析专用：即使云端收藏里残留的是本地占位曲目或其它音源条目，
+ * 只要用户为逻辑同一首歌手动选过音源，也统一切换到选定音源；本地音乐页播放本地文件不经过这里。
+ */
+export function applyLibrarySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
+  return applySourceOverrideInternal(track, overrides, true)
+}
+
+function applySourceOverrideInternal(
+  track: Track,
+  overrides: Record<string, SourceOverride> | undefined,
+  allowLocal: boolean
+): Track {
+  if (!track || !overrides) return track
+  if (track.source === 'local' && !allowLocal) return track
   const stored = String((track as Track & { overrideKey?: string }).overrideKey || '').trim()
   const direct = songIdentityKey(track)
   let key = stored || direct
@@ -103,19 +174,28 @@ export function applySourceOverride(track: Track, overrides: Record<string, Sour
     ov = overrides[direct]
   }
   if (!ov?.track) {
-    const reverse = matchingOverrideKeys(track, overrides)[0]
+    const reverseKeys = matchingOverrideKeys(track, overrides)
+    const reverse = newestOverrideKey(reverseKeys, overrides)
     if (reverse) {
       const rev = overrides[reverse]
       if (rev?.track && sameSourceTrackRef(rev.track, track)) {
         return stored === reverse ? track : { ...track, overrideKey: reverse }
       }
+      // 其它端的收藏可能停留在另一个音源且歌名写法略有差异：按逻辑同一首歌匹配到用户选定音源
+      if (rev?.track && isSameLogicalSong(track, rev.track)) {
+        return { ...rev.track, overrideKey: reverse }
+      }
     }
     return track
   }
-  if (ov.track.source === 'local') return track
+  if (ov.track.source === 'local' && !allowLocal) return track
   if (sameSourceTrackRef(ov.track, track)) {
     return stored === key ? track : { ...track, overrideKey: key }
   }
+  if (isSameLogicalSong(track, ov.track) || songIdentityKey(track) === key || stored === key) {
+    return { ...ov.track, overrideKey: key }
+  }
+  // 旧逻辑：直接 songIdentityKey 命中 key 时沿用用户选定的音源
   return { ...ov.track, overrideKey: key }
 }
 

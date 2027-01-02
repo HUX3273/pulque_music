@@ -8,6 +8,7 @@ import { useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { findLyricOverride } from '@/lib/lyricOverrides'
 import { collectLyricCandidates } from '@/lib/lyricMatch'
+import { readLocalLyricResourceDetailed } from '@/lib/localResources'
 import { parseLyrics } from '@/lib/lrc'
 import {
   countTranslatedLines,
@@ -27,6 +28,8 @@ const CREDIT_RE =
   /^(作词|作曲|编曲|制作人|混音|母带|词|曲|OP|SP|出品|监制|录音|吉他|贝斯|鼓|和声|统筹|发行|策划|营销|封面|文案)\s*[:：]/
 
 type FilterKey = 'all' | 'translated' | 'original'
+
+const LOCAL_BUILTIN_ID = '__local_builtin_lyric__'
 
 interface PreviewRow {
   text: string
@@ -108,13 +111,50 @@ export function LyricMatchSheet() {
   const [selectedId, setSelectedId] = useState('')
   const [filter, setFilter] = useState<FilterKey>('all')
   const [aiStates, setAiStates] = useState<Record<string, AiState>>({})
+  const [localBuiltin, setLocalBuiltin] = useState<{ loading: boolean; raw: string; failed: boolean; error?: string }>({
+    loading: false,
+    raw: '',
+    failed: false
+  })
   const runIdRef = useRef(0)
   const userPickedRef = useRef(false)
   const aiJobsRef = useRef<Map<string, AbortController>>(new Map())
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const backdropRef = useRef<HTMLDivElement | null>(null)
   const trackKey = track ? `${track.source}:${track.id}` : ''
+  const trackFilePath = track?.source === 'local' ? String(track.filePath || '') : ''
   const override = findLyricOverride(track, overrides, sourceOverrides)
+
+  const loadLocalBuiltin = useCallback(
+    (fresh = true) => {
+      const target = useAppStore.getState().lyricMatchTrack
+      if (!target || target.source !== 'local' || !target.filePath) {
+        setLocalBuiltin({ loading: false, raw: '', failed: false })
+        return
+      }
+      setLocalBuiltin((prev) => ({ ...prev, loading: true, error: undefined }))
+      readLocalLyricResourceDetailed(target, fresh)
+        .then((res) => {
+          const current = useAppStore.getState().lyricMatchTrack
+          if (!current || current.source !== 'local' || current.filePath !== target.filePath) return
+          setLocalBuiltin({ loading: false, raw: res.raw || '', failed: res.failed, error: res.error })
+        })
+        .catch((err) => {
+          const current = useAppStore.getState().lyricMatchTrack
+          if (!current || current.source !== 'local' || current.filePath !== target.filePath) return
+          setLocalBuiltin({ loading: false, raw: '', failed: true, error: String((err as any)?.message || err) })
+        })
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!track || track.source !== 'local' || !track.filePath) {
+      setLocalBuiltin({ loading: false, raw: '', failed: false })
+      return
+    }
+    loadLocalBuiltin(true)
+  }, [trackKey, trackFilePath, loadLocalBuiltin])
 
   const abortAllAi = useCallback(() => {
     aiJobsRef.current.forEach((controller) => controller.abort())
@@ -207,24 +247,36 @@ export function LyricMatchSheet() {
   )
 
   useEffect(() => {
-    if (!candidates.length) {
-      setSelectedId('')
-      return
-    }
     const visible =
       filter === 'all'
         ? candidates
         : candidates.filter((candidate) =>
             filter === 'translated' ? sourceTranslated(candidate) : !sourceTranslated(candidate)
           )
+    const localSelectable = Boolean(track && track.source === 'local' && track.filePath && localBuiltin.raw && !localBuiltin.loading)
     setSelectedId((prev) => {
-      if (userPickedRef.current && prev && visible.some((candidate) => candidate.id === prev)) return prev
+      if (userPickedRef.current && prev) {
+        if (prev === LOCAL_BUILTIN_ID) return localSelectable ? prev : visible[0]?.id || ''
+        if (visible.some((candidate) => candidate.id === prev)) return prev
+      }
       if (override?.candidateId && visible.some((candidate) => candidate.id === override.candidateId)) {
         return override.candidateId
       }
-      return visible[0]?.id || ''
+      // 本地歌曲没有手动歌词覆盖时，默认选中歌曲自带歌词，用户可一键选择后恢复
+      if (localSelectable && !override) return LOCAL_BUILTIN_ID
+      return visible[0]?.id || (localSelectable ? LOCAL_BUILTIN_ID : '')
     })
-  }, [candidates, filter, override?.candidateId, override?.tlyric, override?.aiTranslation, sourceTranslated])
+  }, [
+    candidates,
+    filter,
+    override?.candidateId,
+    override?.tlyric,
+    override?.aiTranslation,
+    sourceTranslated,
+    localBuiltin.loading,
+    localBuiltin.raw,
+    track
+  ])
 
   const counts = useMemo(() => {
     let translated = 0
@@ -258,6 +310,12 @@ export function LyricMatchSheet() {
   const selected = useMemo(
     () => candidates.find((candidate) => candidate.id === selectedId) || null,
     [candidates, selectedId]
+  )
+  const localBuiltinSelected = selectedId === LOCAL_BUILTIN_ID
+  const localBuiltinAvailable = Boolean(track && track.source === 'local' && track.filePath && localBuiltin.raw && !localBuiltin.loading)
+  const localBuiltinPreview = useMemo(
+    () => (track && localBuiltin.raw ? buildPreview(localBuiltin.raw, '', track, false) : []),
+    [track, localBuiltin.raw]
   )
 
   const selectedSourceTranslated = selected ? sourceTranslated(selected) : false
@@ -300,6 +358,27 @@ export function LyricMatchSheet() {
   const selectCandidate = (candidateId: string) => {
     userPickedRef.current = true
     setSelectedId(candidateId)
+  }
+
+  const selectLocalBuiltin = () => {
+    userPickedRef.current = true
+    setSelectedId(LOCAL_BUILTIN_ID)
+  }
+
+  const restoreLocalBuiltin = () => {
+    if (!track || track.source !== 'local' || !track.filePath) return
+    if (!localBuiltinAvailable) {
+      toast.error('没有找到本地歌词', '同目录 .lrc 或音频内嵌歌词均不可用')
+      return
+    }
+    // 清空手动歌词覆盖（写删除墓碑并随云同步），强制重新读取同目录 .lrc / 内嵌歌词
+    useLibraryStore.getState().setLyricOverride(track, null)
+    void useLyricsStore
+      .getState()
+      .reload(track)
+      .catch(() => undefined)
+    toast.success('已恢复本地歌曲自带歌词', '已清除手动歌词并随云同步')
+    closeSheet()
   }
 
   const startAiTranslate = (candidateId: string, force = false) => {
@@ -358,6 +437,10 @@ export function LyricMatchSheet() {
   }
 
   const applySelected = () => {
+    if (localBuiltinSelected) {
+      restoreLocalBuiltin()
+      return
+    }
     if (!selected) return
     const effective = effectiveTlyricFor(selected)
     const useAi = effective.ai && Boolean(effective.tlyric)
@@ -388,13 +471,15 @@ export function LyricMatchSheet() {
 
   const artistText = (track.artist || []).join(' / ') || '未知歌手'
   const albumText = track.album && track.album !== '未知专辑' ? ` · ${track.album}` : ''
-  const applyLabel = selectedAiDone
-    ? selectedAiIsFallback
-      ? '应用歌词 + 中文翻译'
-      : '应用歌词 + AI 翻译'
-    : selectedSourceTranslated
-      ? '应用含翻译歌词'
-      : '使用这首歌词'
+  const applyLabel = localBuiltinSelected
+    ? '恢复本地自带歌词'
+    : selectedAiDone
+      ? selectedAiIsFallback
+        ? '应用歌词 + 中文翻译'
+        : '应用歌词 + AI 翻译'
+      : selectedSourceTranslated
+        ? '应用含翻译歌词'
+        : '使用这首歌词'
   const filterItems: { key: FilterKey; label: string; count: number }[] = [
     { key: 'all', label: '全部', count: counts.all },
     { key: 'translated', label: '含翻译', count: counts.translated },
@@ -454,6 +539,68 @@ export function LyricMatchSheet() {
         </div>
 
         <div className="lm-scroll">
+          {track.source === 'local' && track.filePath && (
+            <div className="lm-local-builtin">
+              {localBuiltin.loading ? (
+                <div className="lm-local-builtin-state is-loading" role="status" aria-live="polite">
+                  <QqLoading compact label="正在读取本地歌曲自带歌词…" />
+                </div>
+              ) : localBuiltin.raw ? (
+                <button
+                  type="button"
+                  className={`lm-card lm-card-local${localBuiltinSelected ? ' active' : ''}`}
+                  onClick={selectLocalBuiltin}
+                  aria-pressed={localBuiltinSelected}
+                >
+                  <span className={`lm-radio${localBuiltinSelected ? ' on' : ''}`} aria-hidden="true">
+                    {localBuiltinSelected ? <Check size={14} /> : null}
+                  </span>
+                  <div className="lm-card-top">
+                    <span className="lm-source local">本地歌曲自带</span>
+                    <span className="lm-badge is-translated">
+                      <FileText size={11} />
+                      本地原词
+                    </span>
+                    {!override && (
+                      <span className="lm-current-chip">
+                        <Check size={11} />
+                        当前使用
+                      </span>
+                    )}
+                    {override && <span className="lm-badge is-original">可恢复</span>}
+                  </div>
+                  <div className="lm-card-title">{track.name}</div>
+                  <div className="lm-card-meta">
+                    <span className="lm-card-meta-main">同目录 LRC / 音频内嵌歌词 · 不依赖网络</span>
+                  </div>
+                  <div className="lm-preview">
+                    {localBuiltinPreview.length ? (
+                      localBuiltinPreview.map((row, index) => (
+                        <div className="lm-preview-row" key={index}>
+                          <span className="lm-preview-line">{row.text}</span>
+                        </div>
+                      ))
+                    ) : (
+                      <em>本地歌词预览不可用，应用后将重新解析</em>
+                    )}
+                  </div>
+                </button>
+              ) : (
+                <div className="lm-local-builtin-state is-empty">
+                  <div className="lm-local-builtin-copy">
+                    <span className="lm-source local">本地歌曲自带</span>
+                    <strong>{localBuiltin.failed ? '读取本地歌词失败' : '未找到本地歌词'}</strong>
+                    <span>{localBuiltin.failed ? localBuiltin.error || '请检查文件权限后重试' : '同目录没有同名 .lrc，音频也未内嵌歌词'}</span>
+                  </div>
+                  <button type="button" className="lm-state-retry" onClick={() => loadLocalBuiltin(true)}>
+                    <RefreshCw size={14} />
+                    重新读取
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {candidates.length > 0 && (
             <div className="lm-toolbar">
               <div className="lm-summary">
@@ -581,13 +728,17 @@ export function LyricMatchSheet() {
                     </div>
                     <div className="lm-card-title">{candidate.title}</div>
                     <div className="lm-card-meta">
-                      {[
-                        candidate.artist || '未知歌手',
-                        candidate.album && candidate.album !== '未知专辑' ? candidate.album : '',
-                        candidate.duration ? formatDuration(candidate.duration) : ''
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                      <span className="lm-card-meta-main" title={[candidate.artist || '未知歌手', candidate.album && candidate.album !== '未知专辑' ? candidate.album : ''].filter(Boolean).join(' · ')}>
+                        {[
+                          candidate.artist || '未知歌手',
+                          candidate.album && candidate.album !== '未知专辑' ? candidate.album : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      {candidate.duration ? (
+                        <span className="lm-card-meta-duration">{formatDuration(candidate.duration)}</span>
+                      ) : null}
                     </div>
                     <div className="lm-preview">
                       {preview.length ? (
@@ -691,10 +842,10 @@ export function LyricMatchSheet() {
             type="button"
             className="lm-btn primary"
             onClick={applySelected}
-            disabled={!selected || selectedAiLoading}
+            disabled={localBuiltinSelected ? !localBuiltinAvailable : !selected || selectedAiLoading}
           >
             <Check size={16} />
-            {selectedAiLoading ? 'AI 翻译中…' : applyLabel}
+            {localBuiltinSelected ? applyLabel : selectedAiLoading ? 'AI 翻译中…' : applyLabel}
           </button>
         </div>
       </div>
