@@ -5,6 +5,8 @@ import type {
   CloudMusicAudioResult,
   CloudMusicCoverResult,
   CloudMusicManifestView,
+  CloudMusicUploadNotificationState,
+  CloudMusicUploadProgressEvent,
   CloudMusicUploadRequest,
   CloudMusicUploadResult,
   CoverCandidate,
@@ -200,6 +202,11 @@ const api = {
       ipcRenderer.invoke('cloudMusic:manifest', options) as Promise<CloudMusicManifestView>,
     uploadTrack: (request: CloudMusicUploadRequest) =>
       ipcRenderer.invoke('cloudMusic:uploadTrack', request) as Promise<CloudMusicUploadResult>,
+    cancelUpload: (requestId?: string) => ipcRenderer.invoke('cloudMusic:cancelUpload', requestId) as Promise<boolean>,
+    onUploadProgress: (cb: (event: CloudMusicUploadProgressEvent) => void) =>
+      on<CloudMusicUploadProgressEvent>('cloudMusic:uploadProgress', cb),
+    notifyUploadState: (state: CloudMusicUploadNotificationState) =>
+      ipcRenderer.invoke('cloudMusic:notifyUploadState', state) as Promise<boolean>,
     ensureAudio: (entryId: string) => ipcRenderer.invoke('cloudMusic:ensureAudio', entryId) as Promise<CloudMusicAudioResult>,
     cover: (entryId: string) => ipcRenderer.invoke('cloudMusic:cover', entryId) as Promise<CloudMusicCoverResult>,
     deleteEntry: (entryId: string) => ipcRenderer.invoke('cloudMusic:deleteEntry', entryId) as Promise<CloudMusicManifestView>,

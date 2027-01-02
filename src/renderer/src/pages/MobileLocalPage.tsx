@@ -7,6 +7,7 @@ import { useDownloadsStore } from '@/store/downloads'
 import { useCloudMusicStore } from '@/store/cloudMusic'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
+import { cloudUploadPercent, formatCloudUploadSummary } from '@/lib/cloudUploadUx'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { Cover } from '@/components/Cover'
@@ -68,6 +69,42 @@ function trackKey(t: Track): string {
   return `${t.source}:${t.id}`
 }
 
+function LocalCloudUploadBar() {
+  const upload = useCloudMusicStore((s) => s.upload)
+  if (!(upload.active || upload.done > 0 || upload.paused > 0)) return null
+  const pct = cloudUploadPercent(upload)
+  return (
+    <div className="qq-cloud-upload-bar">
+      {upload.active ? <QqCloudSync size={16} className="spin" /> : <QqCloudCheck size={16} />}
+      <span>
+        {upload.active
+          ? `正在上传 ${Math.min(upload.done + 1, upload.total)} / ${upload.total}`
+          : upload.paused > 0
+            ? `上传已暂停：成功 ${Math.max(0, upload.done - upload.failed)} 首 · 剩余 ${upload.paused} 首未上传`
+            : `云端上传完成：成功 ${Math.max(0, upload.done - upload.failed)} 首${upload.failed ? ` · 失败 ${upload.failed} 首` : ''}`}
+      </span>
+      <div className="bar">
+        <span style={{ width: `${pct}%` }} />
+      </div>
+      <strong>
+        {upload.active && upload.currentTotalBytes > 0
+          ? `${formatBytes(upload.currentUploadedBytes)} / ${formatBytes(upload.currentTotalBytes)}`
+          : `${pct}%`}
+      </strong>
+      {upload.active && (
+        <button
+          type="button"
+          className="qq-cloud-upload-cancel"
+          disabled={upload.cancelling}
+          onClick={() => useCloudMusicStore.getState().cancelUpload().catch(() => undefined)}
+        >
+          {upload.cancelling ? '取消中…' : '取消'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function MobileLocalPage() {
   const navigate = useAppStore((s) => s.navigate)
   const back = useAppStore((s) => s.back)
@@ -93,7 +130,7 @@ export function MobileLocalPage() {
   const cloudIndex = useCloudMusicStore((s) => s.index)
   const cloudIsAdmin = useCloudMusicStore((s) => s.isAdmin)
   const cloudAvailable = useCloudMusicStore((s) => s.available)
-  const cloudUpload = useCloudMusicStore((s) => s.upload)
+  const cloudUploadActive = useCloudMusicStore((s) => s.upload.active)
 
   const [scanning, setScanning] = useState(false)
   const [pendingDeleteKeys, setPendingDeleteKeys] = useState<Set<string>>(() => new Set())
@@ -410,25 +447,17 @@ export function MobileLocalPage() {
       toast.warning('仅管理员可上传', '当前云账号没有自建云端曲库上传权限')
       return
     }
-    if (cloudUpload.active) {
+    if (cloudUploadActive) {
       toast.info('正在上传中', '请等待当前上传任务完成')
       return
     }
     try {
       const summary = await useCloudMusicStore.getState().uploadTracks(targets)
-      if (summary.failed > 0) {
-        toast.warning(
-          `上传完成：成功 ${summary.uploaded + summary.deduped} 首`,
-          `失败 ${summary.failed} 首${summary.errors[0] ? `：${summary.errors[0]}` : ''}`
-        )
-        if (options?.exitAfter && summary.failed < targets.length) exitSelection()
-      } else {
-        toast.success(
-          '已上传到自建云端曲库',
-          `新上传 ${summary.uploaded} 首${summary.deduped ? ` · 已存在 ${summary.deduped} 首` : ''} · 跨端播放将优先使用云端音源`
-        )
-        if (options?.exitAfter) exitSelection()
-      }
+      const notice = formatCloudUploadSummary(summary)
+      if (notice.level === 'success') toast.success(notice.title, notice.body)
+      else if (notice.level === 'info') toast.info(notice.title, notice.body)
+      else toast.warning(notice.title, notice.body)
+      if (options?.exitAfter && summary.failed === 0 && summary.paused === 0) exitSelection()
     } catch (err) {
       toast.error('上传到云端曲库失败', safeError(err))
     }
@@ -548,9 +577,8 @@ export function MobileLocalPage() {
           ? [
               {
                 id: 'cloud-upload',
-                label: cloudIndex?.find(track) ? '已在自建云端曲库' : '上传到自建云端曲库',
+                label: cloudIndex?.find(track) ? '检查并更新云端音源（同内容自动去重）' : '上传到自建云端曲库',
                 icon: <QqCloudUpload size={16} />,
-                disabled: Boolean(cloudIndex?.find(track)),
                 onClick: () => uploadTracksToCloud([track]).catch(() => undefined)
               }
             ]
@@ -744,20 +772,7 @@ export function MobileLocalPage() {
         </div>
       </div>
 
-      {(cloudUpload.active || cloudUpload.done > 0) && (
-        <div className="qq-cloud-upload-bar">
-          {cloudUpload.active ? <QqCloudSync size={16} className="spin" /> : <QqCloudCheck size={16} />}
-          <span>
-            {cloudUpload.active
-              ? `正在上传 ${Math.min(cloudUpload.done + 1, cloudUpload.total)} / ${cloudUpload.total}${cloudUpload.currentName ? ` · ${cloudUpload.currentName}` : ''}`
-              : `云端上传完成：成功 ${cloudUpload.done - cloudUpload.failed} 首${cloudUpload.failed ? ` · 失败 ${cloudUpload.failed} 首` : ''}`}
-          </span>
-          <div className="bar">
-            <span style={{ width: `${cloudUpload.total ? Math.round((cloudUpload.done / cloudUpload.total) * 100) : 0}%` }} />
-          </div>
-          <strong>{cloudUpload.total ? Math.round((cloudUpload.done / cloudUpload.total) * 100) : 0}%</strong>
-        </div>
-      )}
+      <LocalCloudUploadBar />
 
       {(matchingCovers || matchProgress) && (
         <div className="qq-local-cover-progress">
@@ -782,9 +797,9 @@ export function MobileLocalPage() {
               <button
                 type="button"
                 onClick={() => uploadTracksToCloud(selectedTracks, { exitAfter: true }).catch(() => undefined)}
-                disabled={!selectedTracks.length || cloudUpload.active}
+                disabled={!selectedTracks.length || cloudUploadActive}
               >
-                {cloudUpload.active ? '上传中…' : '上传云端'}
+                {cloudUploadActive ? '上传中…' : '上传云端'}
               </button>
             )}
             <button type="button" className="danger" onClick={batchDelete} disabled={!selectedTracks.length}>删除</button>

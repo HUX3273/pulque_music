@@ -165,7 +165,7 @@ export function FullPlayer() {
         </button>
         <div className="full-top-title">
           正在播放
-          {currentTrack && <span> · {sourceLabel(currentTrack.source)}</span>}
+          {currentTrack && <span> · {currentTrack.cloudSource ? '云端' : sourceLabel(currentTrack.source)}</span>}
         </div>
         <div className="full-top-actions">
           <button
@@ -211,7 +211,7 @@ export function FullPlayer() {
                 <p>{currentTrack.artist.join(' / ') || '未知歌手'}</p>
                 <span>
                   {currentTrack.album || '未知专辑'}
-                  {playSource ? ` · ${playSource.quality}` : ''}
+                  {playSource ? ` · ${currentTrack?.cloudSource && playSource.quality === '本地' ? '云端' : playSource.quality}` : ''}
                 </span>
               </div>
               <div className="full-actions">

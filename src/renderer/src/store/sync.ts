@@ -2089,7 +2089,7 @@ export async function refreshCloudFromRemote(options?: { force?: boolean }): Pro
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   const force = Boolean(options?.force)
   const now = Date.now()
-  if (!force && now - lastCloudRefreshAt < 1500) return
+  if (!force && now - lastCloudRefreshAt < 15_000) return
   if (force && now - lastCloudRefreshStartedAt < 300) return
   if (cloudRefreshInFlight) {
     if (!cloudRefreshQueued) cloudRefreshQueued = { force }

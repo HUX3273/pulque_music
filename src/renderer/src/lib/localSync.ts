@@ -114,8 +114,9 @@ export function toSyncLocalTrack(track: Track): Track {
   if (track.source !== 'local') return track
   const cloudRemotePic =
     track.cloud && typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : ''
+  const { cloudSource: _runtimeCloudSource, ...rest } = track
   return {
-    ...track,
+    ...rest,
     id: localSyncId(track),
     filePath: undefined,
     pic: cloudRemotePic || track.downloadSource?.pic || track.online?.pic || null,
@@ -1301,7 +1302,7 @@ export function buildFavoriteLookup(favorites: Track[]): FavoriteLookup {
     keys.add(`${fav.source}:${fav.id}`)
     if (fav.source === 'local') {
       keys.add(localSyncId(fav))
-      if (fav.fileName) keys.add(`local-file:${fav.fileName.toLowerCase()}`)
+      if (fav.fileName) keys.add(`local-file:${favoriteNameKey(fav)}\u0000${fav.fileName.toLowerCase()}`)
       if (fav.online?.source && fav.online.id) keys.add(`${fav.online.source}:${String(fav.online.id)}`)
     }
     const nameKey = favoriteNameKey(fav)
@@ -1318,7 +1319,7 @@ export function isFavoriteInLookup(lookup: FavoriteLookup, track: Track | null |
   if (lookup.keys.has(`${track.source}:${track.id}`)) return true
   if (track.source === 'local') {
     if (lookup.keys.has(localSyncId(track))) return true
-    if (track.fileName && lookup.keys.has(`local-file:${track.fileName.toLowerCase()}`)) return true
+    if (track.fileName && lookup.keys.has(`local-file:${favoriteNameKey(track)}\u0000${track.fileName.toLowerCase()}`)) return true
   }
   if (track.online?.source && track.online.id && lookup.keys.has(`${track.online.source}:${String(track.online.id)}`)) {
     return true

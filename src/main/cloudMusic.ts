@@ -18,6 +18,8 @@ import type {
   SyncCoverBlobRef
 } from '@shared/types'
 import {
+  CLOUD_MUSIC_CAPACITY_BYTES,
+  CLOUD_MUSIC_MAX_ENTRIES,
   cloudMusicCoverPath,
   cloudMusicEntryId,
   cloudMusicManifestRelativePath,
@@ -25,6 +27,7 @@ import {
   collectCloudAliases,
   emptyCloudMusicManifest,
   mergeCloudMusicEntry,
+  totalCloudMusicBytes,
   validateCloudMusicManifest
 } from '@shared/cloudMusic'
 import { cloudAccountDir } from '@shared/cloudAccounts'
@@ -117,10 +120,12 @@ async function streamPutEncrypted(
   headers: Record<string, string>,
   sourcePath: string,
   cipher: crypto.CipherGCM,
-  contentLength: number
+  contentLength: number,
+  options?: { signal?: AbortSignal; onProgress?: (uploadedBytes: number, totalBytes: number) => void }
 ): Promise<{ status: number; etag: string; body: string }> {
   const target = new URL(urlStr)
   const mod = target.protocol === 'https:' ? https : http
+  const plainTotal = Math.max(0, contentLength - 16)
   return await new Promise((resolve, reject) => {
     const req = mod.request(
       target,
@@ -129,7 +134,8 @@ async function streamPutEncrypted(
         headers: {
           ...headers,
           'Content-Length': String(contentLength)
-        }
+        },
+        ...(options?.signal ? { signal: options.signal } : {})
       },
       (res) => {
         const chunks: Buffer[] = []
@@ -158,6 +164,7 @@ async function streamPutEncrypted(
           if (out && out.length) {
             if (!req.write(out)) await once(req, 'drain')
           }
+          options?.onProgress?.(total, plainTotal)
         }
         const tail = cipher.final()
         if (tail && tail.length) req.write(tail)
@@ -212,6 +219,7 @@ export class CloudMusicService {
   private memoryCache: CachedManifest | null = null
   private coverCache = new Map<string, string>()
   private audioInFlight = new Map<string, Promise<CloudMusicAudioResult>>()
+  private activeUploads = new Map<string, { controller: AbortController; cancelled: boolean }>()
 
   constructor(private store: JsonStore, private sync: SyncService) {}
 
@@ -492,7 +500,10 @@ export class CloudMusicService {
     throw new Error('云端曲库清单并发更新冲突，请稍后重试')
   }
 
-  async uploadTrack(request: CloudMusicUploadRequest): Promise<CloudMusicUploadResult> {
+  async uploadTrack(
+    request: CloudMusicUploadRequest,
+    onProgress?: (evt: { requestId: string; uploadedBytes: number; totalBytes: number }) => void
+  ): Promise<CloudMusicUploadResult> {
     const session = this.session()
     if (!session.isAdmin) throw new Error('仅管理员云账号可以上传云端曲库（当前账号没有上传权限）')
     const track = request?.track
@@ -502,118 +513,178 @@ export class CloudMusicService {
     const syncId = String(request.syncId || '').trim()
     if (!syncId) throw new Error('缺少曲目同步身份，无法上传')
     const aliases = [...new Set([...(request.aliases || []), ...collectCloudAliases(track, syncId)].map((s) => String(s || '').trim()).filter((s) => s && s.length <= 320))].slice(0, 64)
+    const requestId = String(request.requestId || '').trim()
+    const uploadState = requestId ? { controller: new AbortController(), cancelled: false } : null
+    if (requestId && uploadState) this.activeUploads.set(requestId, uploadState)
+    const isCancelled = () => Boolean(uploadState && (uploadState.cancelled || uploadState.controller.signal.aborted))
+    try {
+      if (isCancelled()) throw new Error('上传已取消')
+      const remote = await this.fetchManifestRemote(session)
+      const { sha256: contentHash, size: plainSize } = await hashFileStreaming(track.filePath)
+      if (!/^[a-f0-9]{64}$/.test(contentHash) || !plainSize) throw new Error('读取本地音频文件失败，无法计算内容哈希')
+      if (isCancelled()) throw new Error('上传已取消')
 
-    const remote = await this.fetchManifestRemote(session)
-    const { sha256: contentHash, size: plainSize } = await hashFileStreaming(track.filePath)
-    if (!/^[a-f0-9]{64}$/.test(contentHash) || !plainSize) throw new Error('读取本地音频文件失败，无法计算内容哈希')
+      const existing = remote.manifest.entries.find((e) => e.contentHash === contentHash)
+      if (existing) {
+        const cover = existing.cover || (await this.ensureCoverBlob(session, request.coverDataUrl))
+        const existingRemotePic =
+          (typeof request.picUrl === 'string' && /^https?:\/\//i.test(request.picUrl) ? request.picUrl : null) ||
+          (typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : null)
+        const nextEntry: CloudMusicEntry = {
+          ...existing,
+          ...(cover && !existing.cover ? { cover } : {}),
+          ...(!existing.pic && existingRemotePic ? { pic: existingRemotePic } : {}),
+          aliases: [...new Set([...(existing.aliases || []), ...aliases])].slice(0, 64),
+          updatedAt: Date.now()
+        }
+        const saved = await this.updateManifestWithEntry(session, remote, nextEntry)
+        const finalEntry = saved.manifest.entries.find((e) => e.contentHash === contentHash) || nextEntry
+        return {
+          ok: true,
+          entry: finalEntry,
+          deduped: true,
+          uploadedBytes: 0,
+          manifestRevision: saved.manifest.revision,
+          updatedAt: saved.manifest.updatedAt
+        }
+      }
 
-    const existing = remote.manifest.entries.find((e) => e.contentHash === contentHash)
-    if (existing) {
-      const cover = existing.cover || (await this.ensureCoverBlob(session, request.coverDataUrl))
-      const existingRemotePic =
+      if (remote.manifest.entries.length >= CLOUD_MUSIC_MAX_ENTRIES) {
+        throw new Error(`云端曲库条目已达上限（${CLOUD_MUSIC_MAX_ENTRIES} 首），请先清理不用的云端曲目`)
+      }
+      if (totalCloudMusicBytes(remote.manifest.entries) + plainSize > CLOUD_MUSIC_CAPACITY_BYTES) {
+        throw new Error('云端曲库空间不足（80GB 配额已用尽），请先删除部分云端曲目')
+      }
+
+      const ext = extOfAudio(track)
+      const mime = request.mime || mimeForExt(ext)
+      const master = crypto.createHash('sha256').update(`pq-cloud-music-master-v1:${session.passphrase}`, 'utf8').digest()
+      const rawKey = crypto.randomBytes(32)
+      const iv = crypto.randomBytes(12)
+      const wrapped = wrapKey(master, rawKey)
+      const objectPath = cloudMusicObjectPath(contentHash)
+      const relativeRoot = `${session.accountDir}/${objectPath}`
+      await this.ensureParent(session, relativeRoot)
+      const objectUrl = joinCloudUrl(session.baseUrl, relativeRoot)
+      let uploaded = false
+      let lastError: any = null
+      let lastProgressAt = 0
+      for (let attempt = 0; attempt < 3 && !uploaded; attempt++) {
+        try {
+          if (isCancelled()) throw new Error('上传已取消')
+          const cipher = crypto.createCipheriv('aes-256-gcm', rawKey, iv)
+          const res = await streamPutEncrypted(
+            objectUrl,
+            { Authorization: session.auth, 'Content-Type': mime },
+            track.filePath,
+            cipher,
+            plainSize + 16,
+            {
+              signal: uploadState?.controller.signal,
+              onProgress: (uploadedBytes, totalBytes) => {
+                if (!requestId || !onProgress) return
+                const now = Date.now()
+                if (uploadedBytes >= totalBytes || now - lastProgressAt >= 120) {
+                  lastProgressAt = now
+                  onProgress({ requestId, uploadedBytes, totalBytes })
+                }
+              }
+            }
+          )
+          if (res.status >= 200 && res.status < 300) {
+            const verify = await this.cloudFetch(objectUrl, { method: 'HEAD', headers: { Authorization: session.auth } }, 10_000)
+            const remoteLen = Number(verify.headers.get('content-length') || 0)
+            if (verify.status !== 200 || (remoteLen > 0 && remoteLen !== plainSize + 16)) {
+              throw new Error('云端音频完整性校验失败：服务器接收大小不一致')
+            }
+            uploaded = true
+            break
+          }
+          if (res.status === 401 || res.status === 403) throw new Error('云端曲库写入凭据无效或无写入权限')
+          lastError = new Error(`HTTP ${res.status}${res.body ? `：${res.body.slice(0, 100)}` : ''}`)
+        } catch (err: any) {
+          lastError = err
+          if (isCancelled()) throw new Error('上传已取消')
+          if (String(err?.message || '').includes('凭据') || String(err?.message || '').includes('权限') || String(err?.message || '').includes('取消')) break
+        }
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
+      }
+      if (!uploaded) throw new Error(`云端音频上传失败：${lastError?.message || lastError || '未知错误'}`)
+      if (isCancelled()) throw new Error('上传已取消')
+
+      const cover = await this.ensureCoverBlob(session, request.coverDataUrl)
+      const now = Date.now()
+      const filename =
+        String(request.fileName || track.fileName || path.basename(track.filePath || '') || '').trim() || `${track.name || 'audio'}.${ext}`
+      const remotePic =
         (typeof request.picUrl === 'string' && /^https?:\/\//i.test(request.picUrl) ? request.picUrl : null) ||
         (typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : null)
-      const nextEntry: CloudMusicEntry = {
-        ...existing,
-        ...(cover && !existing.cover ? { cover } : {}),
-        ...(!existing.pic && existingRemotePic ? { pic: existingRemotePic } : {}),
-        aliases: [...new Set([...(existing.aliases || []), ...aliases])].slice(0, 64),
-        updatedAt: Date.now()
+      const entry: CloudMusicEntry = {
+        id: cloudMusicEntryId(contentHash),
+        contentHash,
+        objectPath,
+        enc: {
+          alg: 'AES-256-GCM',
+          keyWrapped: wrapped.keyWrapped,
+          keyIv: wrapped.keyIv,
+          iv: iv.toString('base64'),
+          plainSize,
+          encSize: plainSize + 16
+        },
+        name: String(track.name || filename).trim().slice(0, 300) || '未知歌曲',
+        artist: (track.artist || []).map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12),
+        album: String(track.album || '').trim().slice(0, 300),
+        duration: Number(track.duration || 0) || 0,
+        format: ext,
+        ...(Number(track.bitrate || 0) > 0 ? { bitrate: Number(track.bitrate) } : {}),
+        ...(Number(track.sampleRate || 0) > 0 ? { sampleRate: Number(track.sampleRate) } : {}),
+        ...(typeof track.lossless === 'boolean' ? { lossless: track.lossless } : {}),
+        size: plainSize,
+        ...(remotePic ? { pic: remotePic } : { pic: null }),
+        ...(cover ? { cover } : {}),
+        fileName: filename,
+        syncId,
+        aliases,
+        uploadedAt: now,
+        ...(session.deviceId ? { uploadedBy: session.deviceId } : {}),
+        updatedAt: now
       }
-      const saved = await this.updateManifestWithEntry(session, remote, nextEntry)
-      const finalEntry = saved.manifest.entries.find((e) => e.contentHash === contentHash) || nextEntry
+      const saved = await this.updateManifestWithEntry(session, remote, entry)
       return {
         ok: true,
-        entry: finalEntry,
-        deduped: true,
-        uploadedBytes: 0,
+        entry: saved.manifest.entries.find((e) => e.contentHash === contentHash) || entry,
+        deduped: false,
+        uploadedBytes: plainSize,
         manifestRevision: saved.manifest.revision,
         updatedAt: saved.manifest.updatedAt
       }
+    } finally {
+      if (requestId) this.activeUploads.delete(requestId)
     }
+  }
 
-    const ext = extOfAudio(track)
-    const mime = request.mime || mimeForExt(ext)
-    const master = crypto.createHash('sha256').update(`pq-cloud-music-master-v1:${session.passphrase}`, 'utf8').digest()
-    const rawKey = crypto.randomBytes(32)
-    const iv = crypto.randomBytes(12)
-    const wrapped = wrapKey(master, rawKey)
-    const objectPath = cloudMusicObjectPath(contentHash)
-    const relativeRoot = `${session.accountDir}/${objectPath}`
-    await this.ensureParent(session, relativeRoot)
-    const objectUrl = joinCloudUrl(session.baseUrl, relativeRoot)
-    let uploaded = false
-    let lastError: any = null
-    for (let attempt = 0; attempt < 3 && !uploaded; attempt++) {
-      try {
-        const cipher = crypto.createCipheriv('aes-256-gcm', rawKey, iv)
-        const res = await streamPutEncrypted(
-          objectUrl,
-          { Authorization: session.auth, 'Content-Type': mime },
-          track.filePath,
-          cipher,
-          plainSize + 16
-        )
-        if (res.status >= 200 && res.status < 300) {
-          uploaded = true
-          break
+  cancelUpload(requestId?: string): boolean {
+    const id = String(requestId || '').trim()
+    if (!id) {
+      for (const state of this.activeUploads.values()) {
+        state.cancelled = true
+        try {
+          state.controller.abort()
+        } catch {
+          // ignore
         }
-        if (res.status === 401 || res.status === 403) throw new Error('云端曲库写入凭据无效或无写入权限')
-        lastError = new Error(`HTTP ${res.status}${res.body ? `：${res.body.slice(0, 100)}` : ''}`)
-      } catch (err: any) {
-        lastError = err
-        if (String(err?.message || '').includes('凭据') || String(err?.message || '').includes('权限')) break
       }
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)))
+      return this.activeUploads.size > 0
     }
-    if (!uploaded) throw new Error(`云端音频上传失败：${lastError?.message || lastError || '未知错误'}`)
-
-    const cover = await this.ensureCoverBlob(session, request.coverDataUrl)
-    const now = Date.now()
-    const filename =
-      String(request.fileName || track.fileName || path.basename(track.filePath || '') || '').trim() || `${track.name || 'audio'}.${ext}`
-    const remotePic =
-      (typeof request.picUrl === 'string' && /^https?:\/\//i.test(request.picUrl) ? request.picUrl : null) ||
-      (typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : null)
-    const entry: CloudMusicEntry = {
-      id: cloudMusicEntryId(contentHash),
-      contentHash,
-      objectPath,
-      enc: {
-        alg: 'AES-256-GCM',
-        keyWrapped: wrapped.keyWrapped,
-        keyIv: wrapped.keyIv,
-        iv: iv.toString('base64'),
-        plainSize,
-        encSize: plainSize + 16
-      },
-      name: String(track.name || filename).trim().slice(0, 300) || '未知歌曲',
-      artist: (track.artist || []).map((a) => String(a || '').trim()).filter(Boolean).slice(0, 12),
-      album: String(track.album || '').trim().slice(0, 300),
-      duration: Number(track.duration || 0) || 0,
-      format: ext,
-      ...(Number(track.bitrate || 0) > 0 ? { bitrate: Number(track.bitrate) } : {}),
-      ...(Number(track.sampleRate || 0) > 0 ? { sampleRate: Number(track.sampleRate) } : {}),
-      ...(typeof track.lossless === 'boolean' ? { lossless: track.lossless } : {}),
-      size: plainSize,
-      ...(remotePic ? { pic: remotePic } : { pic: null }),
-      ...(cover ? { cover } : {}),
-      fileName: filename,
-      syncId,
-      aliases,
-      uploadedAt: now,
-      ...(session.deviceId ? { uploadedBy: session.deviceId } : {}),
-      updatedAt: now
+    const state = this.activeUploads.get(id)
+    if (!state) return false
+    state.cancelled = true
+    try {
+      state.controller.abort()
+    } catch {
+      // ignore
     }
-    const saved = await this.updateManifestWithEntry(session, remote, entry)
-    return {
-      ok: true,
-      entry: saved.manifest.entries.find((e) => e.contentHash === contentHash) || entry,
-      deduped: false,
-      uploadedBytes: plainSize,
-      manifestRevision: saved.manifest.revision,
-      updatedAt: saved.manifest.updatedAt
-    }
+    return true
   }
 
   private cacheDir(): string {

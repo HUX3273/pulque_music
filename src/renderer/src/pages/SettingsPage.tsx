@@ -477,7 +477,7 @@ export function SettingsPage() {
                     value={settings.downloadConcurrency}
                     onChange={(e) => update({ downloadConcurrency: Number(e.target.value) })}
                   >
-                    {[1, 2, 3, 4].map((n) => (
+                    {[1, 2, 3, 4, 5].map((n) => (
                       <option key={n} value={n}>
                         {n} 个任务
                       </option>

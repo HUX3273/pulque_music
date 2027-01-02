@@ -1626,8 +1626,10 @@ export function MobileFullPlayer() {
     openArtistRef.current(0).catch(() => undefined)
   }, [])
 
-  const qualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
-  const sourceText = currentTrack ? sourceLabel(currentTrack.source) : ''
+  const cloudSourceActive = Boolean(currentTrack?.cloudSource && currentTrack.cloud?.entryId)
+  const rawQualityLabel = playSource?.quality || (currentTrack?.lossless ? '无损' : '')
+  const qualityLabel = cloudSourceActive && rawQualityLabel === '本地' ? '' : rawQualityLabel
+  const sourceText = cloudSourceActive ? '云端' : currentTrack ? sourceLabel(currentTrack.source) : ''
   const listenCount = Math.max(favoriteCount || 0, currentTrack?.popularity || 0)
   const tagList = Array.from(
     new Set(
@@ -1636,6 +1638,7 @@ export function MobileFullPlayer() {
         qualityLabel,
         currentTrack?.lossless ? '无损' : '',
         currentTrack?.fee && currentTrack.fee !== 0 ? 'VIP' : '',
+        cloudSourceActive ? '云端' : '',
         sourceText
       ].filter(Boolean)
     )

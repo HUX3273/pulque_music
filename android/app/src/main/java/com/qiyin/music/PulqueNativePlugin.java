@@ -2,6 +2,10 @@ package com.qiyin.music;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -123,6 +127,11 @@ public class PulqueNativePlugin extends Plugin {
     // 前端就会一直显示“排队中”。这里改用 OkHttp 流式下载，进度和失败原因完全由应用掌控。
     private static final ConcurrentHashMap<Long, DirectDownload> directDownloads = new ConcurrentHashMap<>();
     private static final ExecutorService downloadExecutor = Executors.newCachedThreadPool();
+    /** 云端哈希/上传/下载独立线程池：避免长时间占用 Capacitor 单插件线程阻塞其它原生桥调用 */
+    private static final ExecutorService cloudTransferExecutor = Executors.newFixedThreadPool(3);
+    private static final ConcurrentHashMap<String, okhttp3.Call> cloudUploadCalls = new ConcurrentHashMap<>();
+    private static final String TRANSFER_CHANNEL_ID = "qiyin_transfers";
+    private static final int CLOUD_UPLOAD_NOTIFICATION_ID = 4301;
     private static final AtomicLong directIdGen = new AtomicLong(-1);
     private static final OkHttpClient downloadHttpClient = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -212,6 +221,122 @@ public class PulqueNativePlugin extends Plugin {
                 }
             }
         });
+    }
+
+    private void ensureTransferChannel(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(TRANSFER_CHANNEL_ID) == null) {
+            NotificationChannel channel = new NotificationChannel(
+                    TRANSFER_CHANNEL_ID,
+                    "上传与下载进度",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("云端曲库上传与本地音乐下载进度");
+            channel.setShowBadge(false);
+            nm.createNotificationChannel(channel);
+        }
+    }
+
+    private void postTransferNotification(
+            int id,
+            String title,
+            String text,
+            int progressPercent,
+            boolean indeterminate,
+            boolean ongoing
+    ) {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            ensureTransferChannel(nm);
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent content = PendingIntent.getActivity(ctx, id, open, flags);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(ctx, TRANSFER_CHANNEL_ID)
+                    : new Notification.Builder(ctx);
+            builder.setSmallIcon(R.drawable.ic_stat_music)
+                    .setContentTitle(title == null ? "" : title)
+                    .setContentText(text == null ? "" : text)
+                    .setContentIntent(content)
+                    .setOngoing(ongoing)
+                    .setOnlyAlertOnce(true)
+                    .setAutoCancel(!ongoing)
+                    .setShowWhen(false)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(Notification.CATEGORY_PROGRESS);
+            if (indeterminate) {
+                builder.setProgress(0, 0, true);
+            } else if (progressPercent >= 0) {
+                builder.setProgress(100, Math.max(0, Math.min(100, progressPercent)), false);
+            }
+            nm.notify(id, builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void cancelTransferNotification(int id) {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(id);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int directDownloadNotificationId(long id) {
+        return 4500 + (int) (Math.abs(id) % 400);
+    }
+
+    private static void emitCloudUploadProgress(final String requestId, final long uploaded, final long total) {
+        if (requestId == null || requestId.isEmpty()) return;
+        final PulqueNativePlugin plugin = pluginRef;
+        if (plugin == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSObject data = new JSObject();
+                    data.put("requestId", requestId);
+                    data.put("uploadedBytes", uploaded);
+                    data.put("totalBytes", total);
+                    plugin.notifyListeners("cloudUploadProgress", data);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void updateTransferNotification(PluginCall call) {
+        try {
+            int id = call.getInt("id", CLOUD_UPLOAD_NOTIFICATION_ID);
+            String title = call.getString("title", "");
+            String text = call.getString("text", "");
+            Double progressObj = call.getDouble("progress", -1.0);
+            int progress = progressObj == null ? -1 : (int) Math.round(progressObj);
+            boolean indeterminate = Boolean.TRUE.equals(call.getBoolean("indeterminate", false));
+            boolean ongoing = !Boolean.FALSE.equals(call.getBoolean("ongoing", true));
+            postTransferNotification(id, title, text, progress, indeterminate, ongoing);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("更新传输通知失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void clearTransferNotification(PluginCall call) {
+        try {
+            int id = call.getInt("id", CLOUD_UPLOAD_NOTIFICATION_ID);
+            cancelTransferNotification(id);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("清除传输通知失败：" + e.getMessage());
+        }
     }
 
     @Override
@@ -588,8 +713,10 @@ public class PulqueNativePlugin extends Plugin {
     private void runDirectDownload(final DirectDownload d) {
         File tmp = new File(d.privatePath + ".part");
         okhttp3.Response response = null;
+        final int notificationId = directDownloadNotificationId(d.id);
         try {
             d.status = "running";
+            postTransferNotification(notificationId, "正在下载音乐", d.fileName, 0, true, true);
             Request.Builder rb = new Request.Builder()
                     .url(d.url)
                     .header("User-Agent", UA)
@@ -613,12 +740,19 @@ public class PulqueNativePlugin extends Plugin {
             FileOutputStream output = new FileOutputStream(tmp);
             byte[] buffer = new byte[65536];
             long received = 0;
+            long lastNotifyAt = 0L;
             int n;
             while ((n = input.read(buffer)) != -1) {
                 if (d.cancelled) throw new java.io.IOException("cancelled");
                 output.write(buffer, 0, n);
                 received += n;
                 d.received = received;
+                long now = System.currentTimeMillis();
+                if (now - lastNotifyAt >= 400L) {
+                    lastNotifyAt = now;
+                    int pct = d.total > 0 ? (int) Math.min(99L, (received * 100L) / d.total) : -1;
+                    postTransferNotification(notificationId, "正在下载音乐", d.fileName, pct, d.total <= 0, true);
+                }
             }
             output.flush();
             output.close();
@@ -643,6 +777,7 @@ public class PulqueNativePlugin extends Plugin {
             d.localPath = target.getAbsolutePath();
             d.localUri = Uri.fromFile(target).toString();
             d.status = "successful";
+            postTransferNotification(notificationId, "音乐下载完成", d.fileName, 100, false, false);
         } catch (Exception e) {
             try { if (response != null) response.close(); } catch (Exception ignored) {}
             try { tmp.delete(); } catch (Exception ignored) {}
@@ -650,11 +785,13 @@ public class PulqueNativePlugin extends Plugin {
                 d.status = "failed";
                 d.reason = 1001;
                 d.error = "已取消";
+                cancelTransferNotification(notificationId);
             } else {
                 d.status = "failed";
                 // 1004 属于前端定义的可换新地址重试的原因码
                 d.reason = 1004;
                 d.error = e.getMessage() == null ? "下载失败" : e.getMessage();
+                postTransferNotification(notificationId, "音乐下载失败", d.fileName + " · " + d.error, -1, false, false);
             }
         } finally {
             try { if (response != null) response.close(); } catch (Exception ignored) {}
@@ -760,6 +897,7 @@ public class PulqueNativePlugin extends Plugin {
                     DirectDownload d = directDownloads.get(id);
                     if (d != null) {
                         d.cancelled = true;
+                        cancelTransferNotification(directDownloadNotificationId(id));
                         try {
                             if (d.httpCall != null) d.httpCall.cancel();
                         } catch (Exception ignored) {
@@ -2916,12 +3054,10 @@ public class PulqueNativePlugin extends Plugin {
             int timeoutMs = timeoutMsRaw == null ? 20000 : Math.max(3000, Math.min(120000, timeoutMsRaw));
             int connectTimeoutMs = Math.min(15000, timeoutMs);
             int writeTimeoutMs = Math.min(30000, timeoutMs);
-            OkHttpClient client = new OkHttpClient.Builder()
+            OkHttpClient client = cloudTransferHttpClient.newBuilder()
                     .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                     .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                     .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
                     .build();
             Request.Builder rb = new Request.Builder().url(url);
             String contentType = "application/json; charset=utf-8";
@@ -2995,7 +3131,11 @@ public class PulqueNativePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void cloudHashAudioFile(PluginCall call) {
+    public void cloudHashAudioFile(final PluginCall call) {
+        cloudTransferExecutor.execute(() -> cloudHashAudioFileInternal(call));
+    }
+
+    private void cloudHashAudioFileInternal(final PluginCall call) {
         InputStream in = null;
         try {
             String path = call.getString("path");
@@ -3031,20 +3171,29 @@ public class PulqueNativePlugin extends Plugin {
         return sb.toString();
     }
 
+    private static final OkHttpClient cloudTransferHttpClient = new OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
+
     private OkHttpClient cloudHttpClient(long callTimeoutMs) {
-        OkHttpClient.Builder b = new OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(180, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .followSslRedirects(true);
-        if (callTimeoutMs > 0) b.callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS);
-        return b.build();
+        // 复用同一个连接池/Dispatcher，避免每次上传或下载都新建线程池与连接池造成卡顿和资源泄漏
+        if (callTimeoutMs <= 0) return cloudTransferHttpClient;
+        return cloudTransferHttpClient.newBuilder()
+                .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+                .build();
     }
 
     @PluginMethod
-    public void cloudUploadAudioFile(PluginCall call) {
+    public void cloudUploadAudioFile(final PluginCall call) {
+        cloudTransferExecutor.execute(() -> cloudUploadAudioFileInternal(call));
+    }
+
+    private void cloudUploadAudioFileInternal(final PluginCall call) {
         InputStream in = null;
         try {
             final String url = call.getString("url");
@@ -3053,6 +3202,7 @@ public class PulqueNativePlugin extends Plugin {
             final String keyB64 = call.getString("keyB64");
             final String ivB64 = call.getString("ivB64");
             final String mime = call.getString("mime", "application/octet-stream");
+            final String requestId = call.getString("requestId", "");
             final Double expectedSizeObj = call.getDouble("expectedSize", 0.0);
             final long expectedSize = expectedSizeObj == null ? 0L : expectedSizeObj.longValue();
             JSObject headers = call.getObject("headers");
@@ -3092,17 +3242,25 @@ public class PulqueNativePlugin extends Plugin {
                 public void writeTo(BufferedSink sink) throws IOException {
                     InputStream stream = null;
                     long total = 0;
+                    long lastProgressAt = 0L;
                     try {
                         stream = openCloudAudioSource(sourcePath, sourceUri);
+                        emitCloudUploadProgress(requestId, 0L, expectedSize);
                         // OkHttp 在连接失败时可能重试 writeTo，每次都必须使用全新的 Cipher 状态
                         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
                         byte[] buf = new byte[64 * 1024];
+                        byte[] outBuf = new byte[64 * 1024 + 64];
                         int n;
                         while ((n = stream.read(buf)) > 0) {
-                            byte[] out = cipher.update(buf, 0, n);
-                            if (out != null && out.length > 0) sink.write(out);
+                            int outLen = cipher.update(buf, 0, n, outBuf, 0);
+                            if (outLen > 0) sink.write(outBuf, 0, outLen);
                             total += n;
+                            long now = System.currentTimeMillis();
+                            if (total >= expectedSize || now - lastProgressAt >= 240L) {
+                                lastProgressAt = now;
+                                emitCloudUploadProgress(requestId, total, expectedSize);
+                            }
                         }
                         if (total != expectedSize) {
                             throw new IOException("本地音频在上传过程中发生变化（大小不一致）");
@@ -3110,6 +3268,7 @@ public class PulqueNativePlugin extends Plugin {
                         byte[] tail = cipher.doFinal();
                         if (tail != null && tail.length > 0) sink.write(tail);
                         sink.flush();
+                        emitCloudUploadProgress(requestId, total, expectedSize);
                     } catch (java.security.GeneralSecurityException e) {
                         throw new IOException("本地音频加密失败: " + e.getMessage());
                     } finally {
@@ -3132,7 +3291,20 @@ public class PulqueNativePlugin extends Plugin {
                 }
             }
             OkHttpClient client = cloudHttpClient(0);
-            Response response = client.newCall(rb.build()).execute();
+            okhttp3.Call httpCall = client.newCall(rb.build());
+            if (requestId != null && !requestId.isEmpty()) cloudUploadCalls.put(requestId, httpCall);
+            Response response = null;
+            try {
+                response = httpCall.execute();
+            } catch (Exception execErr) {
+                if (httpCall.isCanceled()) {
+                    call.reject("上传已取消");
+                    return;
+                }
+                throw execErr;
+            } finally {
+                if (requestId != null && !requestId.isEmpty()) cloudUploadCalls.remove(requestId, httpCall);
+            }
             int status = response.code();
             String etag = response.header("ETag");
             String errText = "";
@@ -3155,12 +3327,36 @@ public class PulqueNativePlugin extends Plugin {
             ret.put("errorText", errText);
             call.resolve(ret);
         } catch (Exception e) {
-            call.reject("云端音频上传失败：" + e.getMessage());
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.toLowerCase().contains("cancel") || msg.contains("取消")) {
+                call.reject("上传已取消");
+            } else {
+                call.reject("云端音频上传失败：" + e.getMessage());
+            }
         } finally {
             if (in != null) {
                 try { in.close(); } catch (Exception ignored) {}
             }
         }
+    }
+
+    @PluginMethod
+    public void cloudCancelUpload(PluginCall call) {
+        boolean cancelled = false;
+        try {
+            String requestId = call.getString("requestId");
+            if (requestId != null && !requestId.isEmpty()) {
+                okhttp3.Call active = cloudUploadCalls.get(requestId);
+                if (active != null) {
+                    active.cancel();
+                    cancelled = true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("cancelled", cancelled);
+        call.resolve(ret);
     }
 
     private void pruneCloudAudioCache(File dir, String keepHash) {
@@ -3199,7 +3395,11 @@ public class PulqueNativePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void cloudDownloadAudioFile(PluginCall call) {
+    public void cloudDownloadAudioFile(final PluginCall call) {
+        cloudTransferExecutor.execute(() -> cloudDownloadAudioFileInternal(call));
+    }
+
+    private void cloudDownloadAudioFileInternal(final PluginCall call) {
         try {
             final String url = call.getString("url");
             final String keyB64 = call.getString("keyB64");

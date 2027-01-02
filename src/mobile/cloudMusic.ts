@@ -11,8 +11,10 @@ import type {
   Track
 } from '@shared/types'
 import {
+  CLOUD_MUSIC_CAPACITY_BYTES,
   CLOUD_MUSIC_DIR,
   CLOUD_MUSIC_MANIFEST_RELATIVE_PATH,
+  CLOUD_MUSIC_MAX_ENTRIES,
   cloudMusicCoverPath,
   cloudMusicEntryId,
   cloudMusicManifestRelativePath,
@@ -20,6 +22,7 @@ import {
   collectCloudAliases,
   emptyCloudMusicManifest,
   mergeCloudMusicEntry,
+  totalCloudMusicBytes,
   validateCloudMusicManifest
 } from '@shared/cloudMusic'
 import {
@@ -58,6 +61,7 @@ interface CachedManifest {
 let memoryCache: CachedManifest | null = null
 const coverDataCache = new Map<string, string>()
 const audioInFlight = new Map<string, Promise<CloudMusicAudioResult>>()
+const cancelledUploads = new Set<string>()
 
 function cacheKey(accountId: string): string {
   return CACHE_PREFIX + accountId
@@ -406,6 +410,11 @@ export const mobileCloudMusic = {
     }
     const syncId = String(request.syncId || '').trim()
     if (!syncId) throw new Error('缺少曲目同步身份，无法上传')
+    const requestId = String(request.requestId || '').trim()
+    if (requestId && cancelledUploads.has(requestId)) {
+      cancelledUploads.delete(requestId)
+      throw new Error('上传已取消')
+    }
     const aliases = clampAliases([...(request.aliases || []), ...collectCloudAliases(track, syncId)])
 
     const remote = await fetchManifestRemote(session)
@@ -413,6 +422,10 @@ export const mobileCloudMusic = {
     const contentHash = String(hashRes?.sha256 || '').toLowerCase()
     const plainSize = Number(hashRes?.size || 0)
     if (!/^[a-f0-9]{64}$/.test(contentHash) || !plainSize) throw new Error('读取本地音频文件失败，无法计算内容哈希')
+    if (requestId && cancelledUploads.has(requestId)) {
+      cancelledUploads.delete(requestId)
+      throw new Error('上传已取消')
+    }
 
     const existing = remote.manifest.entries.find((e) => e.contentHash === contentHash)
     if (existing) {
@@ -440,6 +453,13 @@ export const mobileCloudMusic = {
       }
     }
 
+    if (remote.manifest.entries.length >= CLOUD_MUSIC_MAX_ENTRIES) {
+      throw new Error(`云端曲库条目已达上限（${CLOUD_MUSIC_MAX_ENTRIES} 首），请先清理不用的云端曲目`)
+    }
+    if (totalCloudMusicBytes(remote.manifest.entries) + plainSize > CLOUD_MUSIC_CAPACITY_BYTES) {
+      throw new Error('云端曲库空间不足（80GB 配额已用尽），请先删除部分云端曲目')
+    }
+
     const ext = audioExtension(track)
     const mime = request.mime || mimeForExt(ext)
     const master = await getMasterKey(session.passphrase)
@@ -456,6 +476,10 @@ export const mobileCloudMusic = {
     let lastError: any = null
     for (let attempt = 0; attempt < 3 && !uploaded; attempt++) {
       try {
+        if (requestId && cancelledUploads.has(requestId)) {
+          cancelledUploads.delete(requestId)
+          throw new Error('上传已取消')
+        }
         const res = await PulqueNative.cloudUploadAudioFile({
           url: objectUrl,
           headers: requestHeaders(session, { Authorization: session.auth }),
@@ -464,9 +488,20 @@ export const mobileCloudMusic = {
           keyB64,
           ivB64,
           expectedSize: plainSize,
-          mime
+          mime,
+          ...(requestId ? { requestId } : {})
         })
         if (res.status >= 200 && res.status < 300) {
+          // 写入清单前确认服务端对象完整落盘，避免返回 2xx 但内容被截断时向所有端传播坏条目
+          const verify = await davRequest(objectUrl, {
+            method: 'HEAD',
+            headers: requestHeaders(session),
+            timeout: 10_000
+          })
+          const remoteLen = Number(verify.contentLength || 0)
+          if (verify.status !== 200 || (remoteLen > 0 && remoteLen !== plainSize + 16)) {
+            throw new Error('云端音频完整性校验失败：服务器接收大小不一致')
+          }
           uploaded = true
           break
         }
@@ -474,11 +509,15 @@ export const mobileCloudMusic = {
         lastError = new Error(`HTTP ${res.status}${res.errorText ? `：${res.errorText.slice(0, 100)}` : ''}`)
       } catch (err: any) {
         lastError = err
-        if (String(err?.message || '').includes('凭据') || String(err?.message || '').includes('权限')) break
+        if (String(err?.message || '').includes('凭据') || String(err?.message || '').includes('权限') || String(err?.message || '').includes('取消')) break
       }
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)))
     }
     if (!uploaded) throw new Error(`云端音频上传失败：${lastError?.message || lastError || '未知错误'}`)
+    if (requestId && cancelledUploads.has(requestId)) {
+      cancelledUploads.delete(requestId)
+      throw new Error('上传已取消')
+    }
 
     const cover = await ensureCoverBlob(session, request.coverDataUrl)
     const now = Date.now()
@@ -643,6 +682,19 @@ export const mobileCloudMusic = {
       return await PulqueNative.clearCloudAudioCache()
     } catch {
       return { ok: false }
+    }
+  },
+
+  /** 取消正在进行的云端上传（字节级尽可能立即中断；哈希/等待阶段会在下一个检查点停止） */
+  async cancelUpload(requestId?: string): Promise<boolean> {
+    const id = String(requestId || '').trim()
+    if (!id) return false
+    cancelledUploads.add(id)
+    try {
+      const res = await (PulqueNative as any).cloudCancelUpload?.({ requestId: id })
+      return Boolean(res?.cancelled)
+    } catch {
+      return false
     }
   },
 

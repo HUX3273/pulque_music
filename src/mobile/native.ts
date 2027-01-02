@@ -92,7 +92,19 @@ export interface PulqueNativePlugin {
     ivB64: string
     expectedSize: number
     mime?: string
+    requestId?: string
   }): Promise<{ status: number; etag?: string; plainSize: number; encryptedSize: number; errorText?: string }>
+  cloudCancelUpload(options: { requestId: string }): Promise<{ cancelled: boolean }>
+  updateTransferNotification(options: {
+    id?: number
+    title: string
+    text?: string
+    progress?: number
+    total?: number
+    ongoing?: boolean
+    indeterminate?: boolean
+  }): Promise<void>
+  clearTransferNotification(options: { id?: number }): Promise<void>
   cloudDownloadAudioFile(options: {
     url: string
     headers?: Record<string, string>

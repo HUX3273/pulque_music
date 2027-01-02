@@ -33,6 +33,8 @@ export const CLOUD_MUSIC_MANIFEST_RELATIVE_PATH = 'music/manifest.json'
 export const CLOUD_MUSIC_CONTENT_HASH_RE = /^[a-f0-9]{64}$/
 export const CLOUD_MUSIC_ENTRY_ID_RE = /^cm_[a-f0-9]{24}$/
 export const CLOUD_MUSIC_MAX_ENTRIES = 20_000
+/** 自建 WebDAV 云端曲库配额（80GB） */
+export const CLOUD_MUSIC_CAPACITY_BYTES = 80 * 1024 * 1024 * 1024
 
 export function cloudMusicManifestRelativePath(): string {
   return CLOUD_MUSIC_MANIFEST_RELATIVE_PATH
@@ -437,6 +439,8 @@ export class CloudMusicIndex {
   private readonly byMeta = new Map<string, CloudMusicEntry>()
   private readonly byNameArtist = new Map<string, IndexedEntry[]>()
   private readonly byTitle = new Map<string, IndexedEntry[]>()
+  private readonly bySong = new Map<string, IndexedEntry[]>()
+  private readonly byFile = new Map<string, IndexedEntry[]>()
   private readonly byBigram = new Map<string, number[]>()
   private readonly cache = new Map<string, CloudMusicEntry | null>()
 
@@ -461,6 +465,20 @@ export class CloudMusicIndex {
       const titleList = this.byTitle.get(titleNorm)
       if (titleList) titleList.push(item)
       else if (titleNorm) this.byTitle.set(titleNorm, [item])
+      const sidForIndex = songIdentityKey(entry)
+      if (sidForIndex) {
+        const sidList = this.bySong.get(sidForIndex)
+        if (sidList) sidList.push(item)
+        else this.bySong.set(sidForIndex, [item])
+      }
+      if (entry.fileName) {
+        const fileKey = normalizeCloudText(entry.fileName)
+        if (fileKey) {
+          const fileList = this.byFile.get(fileKey)
+          if (fileList) fileList.push(item)
+          else this.byFile.set(fileKey, [item])
+        }
+      }
       for (const gram of new Set(titleBigrams(titleNorm))) {
         const posting = this.byBigram.get(gram)
         if (posting) posting.push(idx)
@@ -497,6 +515,53 @@ export class CloudMusicIndex {
     return this.byHash.get(String(hash || '').trim().toLowerCase()) || null
   }
 
+  /**
+   * 仅封面/展示字段变化的轻量原位替换：不重建别名表、标题/歌手索引与 bigram 倒排，
+   * 避免云端曲库加载封面时反复 O(n) 重建索引拖慢主线程。
+   */
+  patchEntry(updated: CloudMusicEntry): boolean {
+    const old = this.byId.get(updated.id)
+    if (!old) return false
+    this.byId.set(updated.id, updated)
+    this.byHash.set(updated.contentHash, updated)
+    this.bySyncId.set(updated.syncId, updated)
+    for (const item of this.indexed) {
+      if (item.entry === old) item.entry = updated
+    }
+    const listIdx = this.entries.indexOf(old)
+    if (listIdx >= 0) this.entries[listIdx] = updated
+    for (const [key, value] of this.byAlias) {
+      if (value === old) this.byAlias.set(key, updated)
+    }
+    for (const [key, value] of this.byMeta) {
+      if (value === old) this.byMeta.set(key, updated)
+    }
+    for (const [key, value] of this.byNameArtist) {
+      for (const item of value) {
+        if (item.entry === old) item.entry = updated
+      }
+      void key
+    }
+    for (const [key, value] of this.byTitle) {
+      for (const item of value) {
+        if (item.entry === old) item.entry = updated
+      }
+      void key
+    }
+    for (const list of this.bySong.values()) {
+      for (const item of list) {
+        if (item.entry === old) item.entry = updated
+      }
+    }
+    for (const list of this.byFile.values()) {
+      for (const item of list) {
+        if (item.entry === old) item.entry = updated
+      }
+    }
+    this.cache.clear()
+    return true
+  }
+
   find(track: Track | null | undefined, options?: CloudMusicFindOptions): CloudMusicEntry | null {
     if (!track || typeof track !== 'object') return null
     const cacheKey = `${track.cloud?.entryId || ''}|${track.cloud?.contentHash || ''}|${track.source}:${track.id}|${track.name}|${(track.artist || []).join('/')}|${track.duration || 0}|${track.album || ''}|${track.overrideKey || ''}|${cloudSourceTrackAlias(track)}|${cloudSourceRefAlias(track.downloadSource)}|${cloudSourceRefAlias(track.online)}|${track.fileName || ''}|f${options?.allowFuzzy === false ? 0 : 1}:${options?.minFuzzyScore ?? ''}`
@@ -517,18 +582,22 @@ export class CloudMusicIndex {
       // 明确绑定了已不存在的云端条目：不再模糊匹配到另一首歌，交由旧逻辑兜底
       return null
     }
+    // 强别名（syncId / 来源 ref / meta 等）直接命中；na:/song:/file: 只作为弱线索放到后面做
+    // 歌手、歌名、时长联合校验，避免同名歌曲（例如多首 Superstar）仅凭文件名/弱别名误配到另一首云端音源。
     for (const alias of collectCloudLookupAliases(track)) {
+      if (alias.startsWith('na:') || alias.startsWith('song:') || alias.startsWith('file:')) continue
       const hit = this.byAlias.get(alias)
       if (!hit) continue
-      // 歌名+歌手、文件名、song: 身份均不含时长；同名不同版本（录音室/Live/TV Size）必须继续按时长消歧，
-      // 不能因为弱别名直接返回清单里先出现的版本。
-      const weakAlias = alias.startsWith('na:') || alias.startsWith('song:') || alias.startsWith('file:')
-      if (weakAlias && !durationWithinTolerance(track.duration, hit.duration)) continue
       return hit
     }
     const metaKey = cloudMetaKey(track)
     const exactMeta = this.byMeta.get(metaKey)
-    if (exactMeta) return exactMeta
+    if (exactMeta && durationWithinTolerance(track.duration, exactMeta.duration)) return exactMeta
+    const songId = songIdentityKey(track)
+    if (songId) {
+      const fromSong = this.pickCompatible(this.bySong.get(songId), track)
+      if (fromSong) return fromSong
+    }
     const na = cloudNameArtistKey(track)
     if (na && na !== '|') {
       const candidates = this.byNameArtist.get(na)
@@ -566,10 +635,47 @@ export class CloudMusicIndex {
       const durationBonus = track.duration && item.entry.duration
         ? Math.max(0, 1 - Math.abs(track.duration - item.entry.duration) / Math.max(track.duration, item.entry.duration))
         : 0.5
-      const score = similarity + durationBonus * 0.08
+      const artistBonus = this.artistExactScore(track, item.entry) * 0.04
+      const score = similarity + durationBonus * 0.08 + artistBonus
       if (!best || score > best.score) best = { entry: item.entry, score }
     }
-    return best ? best.entry : null
+    if (best) return best.entry
+
+    // 最后才尝试文件名别名：必须同时通过歌手兼容 + 歌名兼容 + 时长容差，防止同名文件误导到别首歌
+    if (track.fileName) {
+      const fileKey = normalizeCloudText(track.fileName)
+      const fileCandidates = fileKey ? this.byFile.get(fileKey) : undefined
+      if (fileCandidates?.length) {
+        let fileBest: { item: IndexedEntry; artistScore: number; diff: number } | null = null
+        for (const item of fileCandidates) {
+          const entry = item.entry
+          if (!durationWithinTolerance(track.duration, entry.duration)) continue
+          if (!artistsCompatible(track.artist, entry.artist)) continue
+          if (track.name && !titlesCompatible(track.name, entry.name, track.artist, entry.artist)) continue
+          const artistScore = this.artistExactScore(track, entry)
+          const diff =
+            track.duration && entry.duration
+              ? Math.abs(track.duration - entry.duration)
+              : Number.MAX_SAFE_INTEGER / 2
+          if (
+            !fileBest ||
+            artistScore > fileBest.artistScore ||
+            (artistScore === fileBest.artistScore && diff < fileBest.diff)
+          ) {
+            fileBest = { item, artistScore, diff }
+          }
+        }
+        if (fileBest) return fileBest.item.entry
+      }
+    }
+    return null
+  }
+
+  private artistExactScore(track: Track, entry: CloudMusicEntry): number {
+    const a = cloudArtistKey(track.artist)
+    const b = cloudArtistKey(entry.artist)
+    if (!a || !b || a === '未知歌手' || b === '未知歌手') return 0
+    return a === b ? 2 : 1
   }
 
   private pickByDuration(candidates: IndexedEntry[] | undefined, track: Track): IndexedEntry | null {
@@ -589,18 +695,25 @@ export class CloudMusicIndex {
 
   private pickCompatible(candidates: IndexedEntry[] | undefined, track: Track): CloudMusicEntry | null {
     if (!candidates?.length) return null
-    let best: { entry: CloudMusicEntry; diff: number } | null = null
+    let best: { item: IndexedEntry; artistScore: number; diff: number } | null = null
     for (const item of candidates) {
       if (!durationWithinTolerance(track.duration, item.entry.duration)) continue
       if (!artistsCompatible(track.artist, item.entry.artist)) continue
       if (!titlesCompatible(track.name || '', item.entry.name, track.artist, item.entry.artist)) continue
+      const artistScore = this.artistExactScore(track, item.entry)
       const diff =
         track.duration && item.entry.duration
           ? Math.abs(track.duration - item.entry.duration)
           : Number.MAX_SAFE_INTEGER / 2
-      if (!best || diff < best.diff) best = { entry: item.entry, diff }
+      if (
+        !best ||
+        artistScore > best.artistScore ||
+        (artistScore === best.artistScore && diff < best.diff)
+      ) {
+        best = { item, artistScore, diff }
+      }
     }
-    return best ? best.entry : null
+    return best ? best.item.entry : null
   }
 }
 

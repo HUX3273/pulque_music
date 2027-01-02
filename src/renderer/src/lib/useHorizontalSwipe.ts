@@ -67,17 +67,12 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
       if (ignore && target && target.closest(ignore)) return
       const t = e.touches[0]
       if (optsRef.current.minStartX && t.clientX < optsRef.current.minStartX) return
-      if (resetTimer) {
-        window.clearTimeout(resetTimer)
-        resetTimer = 0
-      }
+      // 竖向滚动是列表里最高频的手势：touchstart 阶段不读布局（clientWidth）、不写 willChange/transition，
+      // 只有真正锁定为横向滑动时才做一次测量并启用合成层，避免每次上下滚动都触发整页重排/建层。
       start = { x: t.clientX, y: t.clientY, t: Date.now() }
       locked = null
       dx = 0
       samples = [{ x: t.clientX, t: Date.now() }]
-      measure()
-      el.style.transition = 'none'
-      el.style.willChange = 'transform, opacity'
     }
 
     const onMove = (e: TouchEvent) => {
@@ -92,8 +87,16 @@ export function useHorizontalSwipe<T extends HTMLElement>(ref: RefObject<T | nul
         if (locked === 'v') {
           start = null
           dx = 0
-          reset()
           return
+        }
+        if (locked === 'h') {
+          if (resetTimer) {
+            window.clearTimeout(resetTimer)
+            resetTimer = 0
+          }
+          measure()
+          el.style.transition = 'none'
+          el.style.willChange = 'transform, opacity'
         }
       }
       if (locked !== 'h') return

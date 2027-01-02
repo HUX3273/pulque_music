@@ -334,7 +334,7 @@ async function pumpQueue(): Promise<void> {
   try {
     await loadTasks()
     const settings = await readSettings()
-    const limit = Math.max(1, Math.min(4, Number(settings?.downloadConcurrency || 2)))
+    const limit = Math.max(1, Math.min(5, Number(settings?.downloadConcurrency || 5)))
     let active = tasks.filter(isSlotActive).length
     const now = Date.now()
     const waiting = tasks

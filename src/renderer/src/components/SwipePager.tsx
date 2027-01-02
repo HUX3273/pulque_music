@@ -362,7 +362,7 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       return false
     }
 
-    const acceptableStart = (t: Touch): Element | null => {
+    const acceptableStart = (t: { clientX: number; clientY: number }): Element | null => {
       if (!viewport.isConnected) return null
       const rect = viewport.getBoundingClientRect()
       if (rect.width < 20 || rect.height < 1) return null
@@ -392,9 +392,11 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
 
     const onStart = (e: TouchEvent) => {
       if (e.touches.length !== 1) return
+      // 离屏/被覆盖的根页分页器仍有文档级监听，先做零布局的 aria-hidden 快速剪枝；
+      // 命中测试（getBoundingClientRect / elementFromPoint / 滚动祖先探测）延迟到确认横向滑动后再做，
+      // 让上下滚动列表时每次触摸都不再触发同步布局计算。
+      if (!viewport.isConnected || viewport.closest('[aria-hidden="true"]')) return
       const t = e.touches[0]
-      const hit = acceptableStart(t)
-      if (!hit) return
       start = { x: t.clientX, y: t.clientY, t: Date.now() }
       locked = null
       pendingDx = 0
@@ -408,8 +410,9 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
       if (!start) return
       const t = e.touches[0]
       if (!t) return
-      const mx = t.clientX - start.x
-      const my = t.clientY - start.y
+      const st = start
+      const mx = t.clientX - st.x
+      const my = t.clientY - st.y
       if (!locked) {
         if (Math.abs(mx) < 8 && Math.abs(my) < 8) return
         locked = Math.abs(mx) >= Math.abs(my) * 1.15 ? 'h' : 'v'
@@ -418,6 +421,12 @@ export function SwipePager({ index, count, onIndexChange, onProgress, ignoreSele
           return
         }
         if (locked === 'h') {
+          const hit = acceptableStart({ clientX: st.x, clientY: st.y })
+          if (!hit) {
+            start = null
+            locked = null
+            return
+          }
           draggingRef.current = true
           viewport.classList.add('is-dragging')
           beginSlide(indexRef.current)

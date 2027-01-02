@@ -150,14 +150,23 @@ export const VirtualList = forwardRef(function VirtualListInner<T>(
     const sc = getScroller()
     if (!el) return
     let raf = 0
+    const isHidden = () => {
+      const cur = containerRef.current
+      if (!cur || !cur.isConnected) return true
+      return Boolean(cur.closest('[aria-hidden="true"]'))
+    }
     const schedule = () => {
       if (raf) return
       raf = window.requestAnimationFrame(() => {
         raf = 0
+        // 离屏常驻根页（首页/我的）里的窗口列表也会收到共享滚动容器的 scroll 事件；
+        // 离屏时不计算窗口/不触发 React 更新，避免切到子页面滚动时后台仍在渲染另一张列表。
+        if (isHidden()) return
         computeRange()
       })
     }
     const remeasure = () => {
+      if (isHidden()) return
       syncMetrics()
       schedule()
     }

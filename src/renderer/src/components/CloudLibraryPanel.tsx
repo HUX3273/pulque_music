@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CloudMusicEntry, Track } from '@shared/types'
+import { CLOUD_MUSIC_CAPACITY_BYTES } from '@shared/cloudMusic'
 import { useAppStore } from '@/store/app'
 import { useCloudMusicStore } from '@/store/cloudMusic'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
+import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDateTime, formatDuration, safeError } from '@/lib/utils'
+import { cloudUploadPercent, formatCloudUploadSummary } from '@/lib/cloudUploadUx'
 import { Cover } from '@/components/Cover'
+import { VirtualList } from '@/components/VirtualList'
 import {
   QqCloud,
   QqCloudCache,
@@ -115,6 +119,53 @@ function CloudEntryRow({
   )
 }
 
+/** 单独订阅上传进度，避免每 180ms 的字节进度让整个云端曲库列表重渲染 */
+function CloudUploadProgressPanel() {
+  const upload = useCloudMusicStore((s) => s.upload)
+  if (!(upload.active || upload.done > 0 || upload.paused > 0)) return null
+  const uploadPct = cloudUploadPercent(upload)
+  return (
+    <div className={`cl-upload-progress${upload.active ? ' active' : ''}`}>
+      <div className="cl-upload-progress-head">
+        <span>
+          {upload.active
+            ? `正在上传 ${Math.min(upload.done + 1, upload.total)} / ${upload.total} · ${upload.currentName || '准备中'}`
+            : upload.paused > 0
+              ? `上传已暂停：成功 ${Math.max(0, upload.done - upload.failed)} 首 · 剩余 ${upload.paused} 首未上传`
+              : `上传完成：成功 ${Math.max(0, upload.done - upload.failed)} 首${upload.failed ? ` · 失败 ${upload.failed} 首` : ''}`}
+        </span>
+        <div className="cl-upload-head-right">
+          <strong>{uploadPct}%</strong>
+          {upload.active && (
+            <button
+              type="button"
+              className="cl-upload-cancel"
+              disabled={upload.cancelling}
+              onClick={() => useCloudMusicStore.getState().cancelUpload().catch(() => undefined)}
+            >
+              {upload.cancelling ? '取消中…' : '取消上传'}
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="cl-progress-bar">
+        <span style={{ width: `${uploadPct}%` }} />
+      </div>
+      <div className="cl-upload-progress-sub">
+        {upload.active && upload.currentTotalBytes > 0 ? (
+          <span>
+            当前 {formatBytes(upload.currentUploadedBytes)} / {formatBytes(upload.currentTotalBytes)}
+            {upload.uploadedBytes > 0 ? ` · 已上传 ${formatBytes(upload.uploadedBytes)}` : ''}
+          </span>
+        ) : (
+          <span>已上传 {formatBytes(upload.uploadedBytes)}</span>
+        )}
+        {upload.errors.length > 0 && <span className="err">{upload.errors[upload.errors.length - 1]}</span>}
+      </div>
+    </div>
+  )
+}
+
 export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' | 'desktop' }) {
   const navigate = useAppStore((s) => s.navigate)
   const openLogin = useAppStore((s) => s.openLogin)
@@ -134,17 +185,24 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
   const source = useCloudMusicStore((s) => s.source)
   const error = useCloudMusicStore((s) => s.error)
   const cacheStats = useCloudMusicStore((s) => s.cacheStats)
-  const upload = useCloudMusicStore((s) => s.upload)
+  const uploadActive = useCloudMusicStore((s) => s.upload.active)
   const index = useCloudMusicStore((s) => s.index)
+  const wifiOnly = useSettingsStore((s) => s.settings.cloudUploadWifiOnly !== false)
+  const updateSettings = useSettingsStore((s) => s.update)
 
   const [query, setQuery] = useState('')
-  const [visibleLimit, setVisibleLimit] = useState(80)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
   const [selectedLocal, setSelectedLocal] = useState<Set<string>>(() => new Set())
   const [busyEntry, setBusyEntry] = useState('')
   const [clearingCache, setClearingCache] = useState(false)
   const mountedRef = useRef(true)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const pickerListRef = useRef<HTMLDivElement | null>(null)
+  const cloudListScroller = useCallback(() => {
+    return panelRef.current?.closest('.mobile-main, .main-area, .page-wrap') as HTMLElement | null
+  }, [])
+  const pickerScroller = useCallback(() => pickerListRef.current, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -167,11 +225,6 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
     })
   }, [entries, query])
 
-  useEffect(() => {
-    setVisibleLimit(80)
-  }, [query])
-
-  const visibleEntries = useMemo(() => filteredEntries.slice(0, visibleLimit), [filteredEntries, visibleLimit])
   const localCandidates = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase()
     const withPath = localTracks.filter((t) => Boolean(t.filePath))
@@ -198,9 +251,13 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
     })
   }, [localTracks, selectedLocal])
 
-  const uploadPct = upload.total > 0 ? Math.round((upload.done / upload.total) * 100) : 0
-  const capacityBytes = 80 * 1024 * 1024 * 1024
+  const capacityBytes = CLOUD_MUSIC_CAPACITY_BYTES
   const capacityPct = Math.min(100, capacityBytes > 0 ? (totalBytes / capacityBytes) * 100 : 0)
+  const isUploaded = (track: Track) => Boolean(track.cloud?.entryId || index?.find(track))
+  const unuploadedVisible = useMemo(
+    () => visibleCandidates.filter((t) => !Boolean(t.cloud?.entryId || index?.find(t))),
+    [visibleCandidates, index]
+  )
 
   const refreshAll = async () => {
     await useCloudMusicStore.getState().refresh({ revalidate: true }).catch(() => undefined)
@@ -218,11 +275,11 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
   }
 
   const selectAllVisible = () => {
+    const selectableKeys = unuploadedVisible.map((t) => `${t.source}:${t.id}`)
     setSelectedLocal((prev) => {
       const next = new Set(prev)
-      const allSelected = visibleCandidates.length > 0 && visibleCandidates.every((t) => next.has(`${t.source}:${t.id}`))
-      visibleCandidates.forEach((t) => {
-        const key = `${t.source}:${t.id}`
+      const allSelected = selectableKeys.length > 0 && selectableKeys.every((key) => next.has(key))
+      selectableKeys.forEach((key) => {
         if (allSelected) next.delete(key)
         else next.add(key)
       })
@@ -231,25 +288,20 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
   }
 
   const startUpload = async () => {
-    if (!selectedTracks.length || upload.active) return
+    if (!selectedTracks.length || uploadActive) return
     if (!isAdmin) {
       toast.warning('仅管理员可上传', '当前云账号没有云端曲库上传权限')
       return
     }
     try {
       const summary = await useCloudMusicStore.getState().uploadTracks(selectedTracks)
-      if (summary.failed > 0) {
-        toast.warning(
-          `上传完成：成功 ${summary.uploaded + summary.deduped} 首`,
-          `失败 ${summary.failed} 首${summary.errors[0] ? `：${summary.errors[0]}` : ''}`
-        )
-      } else {
-        toast.success(
-          '已上传到自建云端曲库',
-          `新上传 ${summary.uploaded} 首${summary.deduped ? ` · 已存在 ${summary.deduped} 首` : ''} · 跨端播放将优先使用云端音源`
-        )
+      const notice = formatCloudUploadSummary(summary)
+      if (notice.level === 'success') toast.success(notice.title, notice.body)
+      else if (notice.level === 'info') toast.info(notice.title, notice.body)
+      else toast.warning(notice.title, notice.body)
+      if (summary.uploaded + summary.deduped + summary.paused + summary.failed > 0 && summary.failed === 0 && summary.paused === 0) {
+        if (mountedRef.current) setSelectedLocal(new Set())
       }
-      if (mountedRef.current) setSelectedLocal(new Set())
       await useCloudMusicStore.getState().refreshCacheStats()
     } catch (err) {
       toast.error('上传到云端曲库失败', safeError(err))
@@ -288,7 +340,7 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
 
   const clearCache = async () => {
     if (clearingCache) return
-    if (upload.active) {
+    if (useCloudMusicStore.getState().upload.active) {
       toast.info('上传进行中', '请等待上传完成后再清理缓存')
       return
     }
@@ -312,7 +364,7 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
     source === 'cache' ? '本地缓存' : source === 'remote' ? '云端最新' : source === 'empty' ? '空曲库' : ''
 
   return (
-    <div className={`cl-panel cl-${variant}`}>
+    <div ref={panelRef} className={`cl-panel cl-${variant}`}>
       {!available && !loading ? (
         <section className="cl-card cl-unavailable">
           <div className="cl-unavailable-ic">
@@ -417,31 +469,30 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                   type="button"
                   className="cl-btn"
                   onClick={() => setPickerOpen((v) => !v)}
-                  disabled={upload.active}
+                  disabled={uploadActive}
                 >
                   {pickerOpen ? '收起歌曲选择' : selectedTracks.length ? `继续选择（已选 ${selectedTracks.length}）` : '选择本地歌曲'}
                 </button>
               </div>
 
-              {(upload.active || upload.done > 0) && (
-                <div className={`cl-upload-progress${upload.active ? ' active' : ''}`}>
-                  <div className="cl-upload-progress-head">
-                    <span>
-                      {upload.active
-                        ? `正在上传 ${Math.min(upload.done + 1, upload.total)} / ${upload.total} · ${upload.currentName || '准备中'}`
-                        : `上传完成：成功 ${upload.done - upload.failed} 首${upload.failed ? ` · 失败 ${upload.failed} 首` : ''}`}
-                    </span>
-                    <strong>{uploadPct}%</strong>
-                  </div>
-                  <div className="cl-progress-bar">
-                    <span style={{ width: `${uploadPct}%` }} />
-                  </div>
-                  <div className="cl-upload-progress-sub">
-                    <span>已上传 {formatBytes(upload.uploadedBytes)}</span>
-                    {upload.errors.length > 0 && <span className="err">{upload.errors[upload.errors.length - 1]}</span>}
-                  </div>
+              <div className="cl-upload-policy">
+                <div>
+                  <strong>仅 Wi-Fi 上传</strong>
+                  <span>{wifiOnly ? '默认开启 · 移动网络下自动暂停，不消耗流量' : '已关闭 · 移动网络下也会继续上传，请注意流量消耗'}</span>
                 </div>
-              )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={wifiOnly}
+                  aria-label="仅 Wi-Fi 上传"
+                  className={`cl-switch${wifiOnly ? ' on' : ''}`}
+                  onClick={() => updateSettings({ cloudUploadWifiOnly: !wifiOnly })}
+                >
+                  <span />
+                </button>
+              </div>
+
+              <CloudUploadProgressPanel />
 
               {pickerOpen && (
                 <div className="cl-picker">
@@ -459,10 +510,12 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                         </button>
                       )}
                     </div>
-                    <button type="button" className="cl-text-btn" onClick={selectAllVisible} disabled={!visibleCandidates.length}>
-                      {visibleCandidates.length > 0 && visibleCandidates.every((t) => selectedLocal.has(`${t.source}:${t.id}`))
-                        ? '取消全选'
-                        : '全选当前列表'}
+                    <button type="button" className="cl-text-btn" onClick={selectAllVisible} disabled={!unuploadedVisible.length}>
+                      {unuploadedVisible.length === 0
+                        ? '当前列表已全部上传'
+                        : unuploadedVisible.every((t) => selectedLocal.has(`${t.source}:${t.id}`))
+                          ? '取消全选'
+                          : `全选未上传（${unuploadedVisible.length}）`}
                     </button>
                   </div>
                   {localTracks.length === 0 ? (
@@ -479,37 +532,44 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                       <span>没有匹配的本地歌曲</span>
                     </div>
                   ) : (
-                    <div className="cl-picker-list">
-                      {visibleCandidates.map((track) => {
-                        const key = `${track.source}:${track.id}`
-                        const checked = selectedLocal.has(key)
-                        const uploaded = Boolean(track.cloud?.entryId || index?.find(track))
-                        return (
-                          <button
-                            type="button"
-                            key={key}
-                            className={`cl-pick-row${checked ? ' checked' : ''}`}
-                            onClick={() => toggleLocal(track)}
-                          >
-                            <span className={`cl-check${checked ? ' on' : ''}`}>{checked ? '✓' : ''}</span>
-                            <div className="cl-pick-cover">
-                              <Cover src={track.pic} seed={track.name} track={track} />
-                            </div>
-                            <div className="cl-pick-main">
-                              <strong>{track.name}</strong>
-                              <span>
-                                {(track.artist || []).join(' / ') || '未知歌手'}
-                                {track.size ? ` · ${formatBytes(track.size)}` : ''}
-                              </span>
-                            </div>
-                            {uploaded && (
-                              <em className="cl-uploaded-tag">
-                                <QqCloudCheck size={13} /> 已上传
-                              </em>
-                            )}
-                          </button>
-                        )
-                      })}
+                    <div className="cl-picker-list" ref={pickerListRef}>
+                      <VirtualList
+                        items={visibleCandidates}
+                        estimateRowHeight={57}
+                        overscan={3}
+                        scroller={pickerScroller}
+                        keyOf={(track) => `${track.source}:${track.id}`}
+                        renderItem={(track) => {
+                          const key = `${track.source}:${track.id}`
+                          const checked = selectedLocal.has(key)
+                          const uploaded = isUploaded(track)
+                          return (
+                            <button
+                              type="button"
+                              key={key}
+                              className={`cl-pick-row${checked ? ' checked' : ''}`}
+                              onClick={() => toggleLocal(track)}
+                            >
+                              <span className={`cl-check${checked ? ' on' : ''}`}>{checked ? '✓' : ''}</span>
+                              <div className="cl-pick-cover">
+                                <Cover src={track.pic} seed={track.name} track={track} />
+                              </div>
+                              <div className="cl-pick-main">
+                                <strong>{track.name}</strong>
+                                <span>
+                                  {(track.artist || []).join(' / ') || '未知歌手'}
+                                  {track.size ? ` · ${formatBytes(track.size)}` : ''}
+                                </span>
+                              </div>
+                              {uploaded && (
+                                <em className="cl-uploaded-tag">
+                                  <QqCloudCheck size={13} /> 已上传
+                                </em>
+                              )}
+                            </button>
+                          )
+                        }}
+                      />
                       {localCandidates.length > visibleCandidates.length && (
                         <div className="cl-picker-more">
                           还有 {localCandidates.length - visibleCandidates.length} 首，请输入关键词缩小范围
@@ -518,14 +578,19 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                     </div>
                   )}
                   <div className="cl-picker-foot">
-                    <span>已选 {selectedTracks.length} 首</span>
+                    <span>
+                      已选 {selectedTracks.length} 首
+                      {selectedTracks.reduce((sum, t) => sum + Number(t.size || 0), 0) > 0
+                        ? ` · 约 ${formatBytes(selectedTracks.reduce((sum, t) => sum + Number(t.size || 0), 0))}`
+                        : ''}
+                    </span>
                     <button
                       type="button"
                       className="cl-btn primary"
-                      disabled={!selectedTracks.length || upload.active}
+                      disabled={!selectedTracks.length || uploadActive}
                       onClick={startUpload}
                     >
-                      {upload.active ? (
+                      {uploadActive ? (
                         <>
                           <QqCloudSync size={16} className="spin" /> 正在上传…
                         </>
@@ -583,8 +648,14 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                 </span>
               </div>
             ) : (
-              <div className="cl-list">
-                {visibleEntries.map((entry) => (
+              <VirtualList
+                items={filteredEntries}
+                className="cl-list"
+                estimateRowHeight={variant === 'mobile' ? 88 : 76}
+                overscan={4}
+                scroller={cloudListScroller}
+                keyOf={(entry) => entry.id}
+                renderItem={(entry) => (
                   <CloudEntryRow
                     key={entry.id}
                     entry={entry}
@@ -593,17 +664,8 @@ export function CloudLibraryPanel({ variant = 'desktop' }: { variant?: 'mobile' 
                     onPlay={() => playEntry(entry)}
                     onDelete={() => deleteEntry(entry).catch(() => undefined)}
                   />
-                ))}
-                {filteredEntries.length > visibleEntries.length && (
-                  <button
-                    type="button"
-                    className="cl-load-more"
-                    onClick={() => setVisibleLimit((n) => n + 80)}
-                  >
-                    加载更多（剩余 {filteredEntries.length - visibleEntries.length} 首）
-                  </button>
                 )}
-              </div>
+              />
             )}
           </section>
         </>

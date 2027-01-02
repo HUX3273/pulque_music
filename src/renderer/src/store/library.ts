@@ -68,7 +68,8 @@ interface LibraryState extends LibraryData {
   dedupePlaylist: (playlistId: string, indices?: number[]) => number
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
   /** 绑定/更新云端曲库资源：把本地曲目、收藏、歌单、历史全部切到稳定的 cloud 引用 */
-  bindCloudTrack: (oldTrack: Track, entry: CloudMusicEntry) => void
+  bindCloudTrack: (oldTrack: Track, entry: CloudMusicEntry, options?: { deferPersist?: boolean }) => void
+  bindCloudTracks: (pairs: Array<{ track: Track; entry: CloudMusicEntry }>, options?: { deferPersist?: boolean }) => void
   resolveLocalPlaceholder: (oldTrack: Track, localTrack: Track) => boolean
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
   /** 手动换源下载新资源替换旧本地文件后，把旧本地文件的曲目引用迁移到扫描入库的新本地曲目 */
@@ -1396,7 +1397,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     schedulePersist()
     return true
   },
-  bindCloudTrack: (oldTrack, entry) => {
+  bindCloudTrack: (oldTrack, entry, options) => {
     if (!oldTrack || !entry) return
     const state = get()
     const oldSyncId = localSyncId(oldTrack)
@@ -1486,8 +1487,156 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       syncMeta: { ...meta, favoriteMeta },
       lyricOverrides
     })
-    schedulePersist()
-    requestCloudAutoSync?.()
+    if (!options?.deferPersist) {
+      schedulePersist()
+      requestCloudAutoSync?.()
+    }
+  },
+  bindCloudTracks: (pairs, options) => {
+    if (!pairs?.length) return
+    type Binding = {
+      oldTrack: Track
+      entry: CloudMusicEntry
+      cloudRef: NonNullable<Track['cloud']>
+      oldSyncId: string
+    }
+    const bindings: Binding[] = pairs.map(({ track, entry }) => ({
+      oldTrack: track,
+      entry,
+      cloudRef: { entryId: entry.id, contentHash: entry.contentHash, syncId: entry.syncId },
+      oldSyncId: localSyncId(track)
+    }))
+    const byEntryId = new Map<string, Binding>()
+    const bySyncId = new Map<string, Binding>()
+    const byFilePath = new Map<string, Binding>()
+    const byTrackId = new Map<string, Binding>()
+    for (const b of bindings) {
+      byEntryId.set(b.entry.id, b)
+      bySyncId.set(b.entry.syncId, b)
+      if (b.oldSyncId) bySyncId.set(b.oldSyncId, b)
+      const oldPath = b.oldTrack.source === 'local' ? b.oldTrack.filePath : ''
+      if (oldPath) byFilePath.set(oldPath, b)
+      if (b.oldTrack.source === 'local' && b.oldTrack.id) byTrackId.set(b.oldTrack.id, b)
+    }
+    const findBinding = (t: Track): Binding | null => {
+      if (!t || t.source !== 'local') return null
+      if (t.cloud?.entryId) {
+        const hit = byEntryId.get(t.cloud.entryId)
+        if (hit) return hit
+      }
+      if (t.cloud?.syncId) {
+        const hit = bySyncId.get(t.cloud.syncId)
+        if (hit) return hit
+      }
+      const sid = localSyncId(t)
+      if (sid) {
+        const hit = bySyncId.get(sid)
+        if (hit) return hit
+      }
+      if (t.filePath) {
+        const hit = byFilePath.get(t.filePath)
+        if (hit) return hit
+      }
+      if (t.id && !t.cloud?.entryId && !t.cloud?.syncId) {
+        const hit = byTrackId.get(t.id)
+        if (hit) return hit
+      }
+      return null
+    }
+    const state = get()
+    const buildBound = (t: Track, b: Binding): Track => {
+      const { oldTrack, entry, cloudRef } = b
+      const filePath =
+        t.filePath || (oldTrack.source === 'local' && oldTrack.filePath ? oldTrack.filePath : undefined)
+      const baseForMaterialize: Track = {
+        ...t,
+        cloud: cloudRef,
+        ...(t.overrideKey || oldTrack.overrideKey ? { overrideKey: t.overrideKey || oldTrack.overrideKey } : {}),
+        ...(t.manualCoverUrl || oldTrack.manualCoverUrl
+          ? { manualCoverUrl: t.manualCoverUrl || oldTrack.manualCoverUrl }
+          : {}),
+        ...(t.online || oldTrack.online ? { online: t.online || oldTrack.online } : {}),
+        ...(t.downloadSource || oldTrack.downloadSource
+          ? { downloadSource: t.downloadSource || oldTrack.downloadSource }
+          : {})
+      }
+      const materialized = materializeCloudTrack(entry, baseForMaterialize, {
+        filePath,
+        ...(t.pic && isLocalCoverUrl(t.pic) ? { pic: t.pic } : {})
+      })
+      return {
+        ...materialized,
+        filePath,
+        ...(t.overrideKey || oldTrack.overrideKey ? { overrideKey: t.overrideKey || oldTrack.overrideKey } : {}),
+        ...(t.manualCoverUrl || oldTrack.manualCoverUrl
+          ? { manualCoverUrl: t.manualCoverUrl || oldTrack.manualCoverUrl }
+          : {}),
+        ...(t.pic && isLocalCoverUrl(t.pic) && filePath ? { pic: t.pic } : {})
+      }
+    }
+    const nextLocalTracks = state.localTracks.map((t) => {
+      const b = findBinding(t)
+      if (!b) return t
+      return {
+        ...t,
+        cloud: { ...(t.cloud || {}), ...b.cloudRef },
+        ...(t.fileName ? {} : { fileName: b.entry.fileName || t.fileName })
+      }
+    })
+    const boundFavCache = new Map<Track, Track>()
+    const boundFav = (t: Track): Track => {
+      const b = findBinding(t)
+      if (!b) return t
+      const old = boundFavCache.get(t)
+      if (old) return old
+      const next = buildBound(t, b)
+      boundFavCache.set(t, next)
+      return next
+    }
+    const favorites = state.favorites.map(boundFav)
+    const playlists = state.playlists.map((p) => {
+      let changed = false
+      const tracks = p.tracks.map((t) => {
+        const b = findBinding(t)
+        if (!b) return t
+        changed = true
+        return buildBound(t, b)
+      })
+      return changed ? { ...p, updatedAt: Date.now(), tracks } : p
+    })
+    const history = state.history.map((h) => {
+      const b = findBinding(h.track)
+      return b ? { ...h, track: buildBound(h.track, b) } : h
+    })
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const lyricOverrides = { ...(state.lyricOverrides || {}) }
+    for (const b of bindings) {
+      const oldFavKey = favoriteKey(b.oldTrack)
+      const fromTrack = b.oldTrack.source === 'local' ? b.oldTrack : { ...b.oldTrack, source: 'local' as const }
+      const newFavKey = favoriteKey(buildBound(fromTrack, b))
+      if (oldFavKey === newFavKey) continue
+      if (favoriteMeta[oldFavKey]) {
+        favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+        delete favoriteMeta[oldFavKey]
+      }
+      if (lyricOverrides[oldFavKey]) {
+        lyricOverrides[newFavKey] = lyricOverrides[oldFavKey]
+        delete lyricOverrides[oldFavKey]
+      }
+    }
+    set({
+      localTracks: nextLocalTracks,
+      favorites,
+      playlists,
+      history,
+      syncMeta: { ...meta, favoriteMeta },
+      lyricOverrides
+    })
+    if (!options?.deferPersist) {
+      schedulePersist()
+      requestCloudAutoSync?.()
+    }
   },
   replaceLocalTrack: (oldTrack, newTrack) => {
     if (oldTrack.source !== 'local' || newTrack.source === 'local') return

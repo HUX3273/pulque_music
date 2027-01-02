@@ -113,7 +113,7 @@ function defaultSettings(): Settings {
     downloadDir: path.join(app.getPath('music'), 'PQ音乐'),
     defaultQuality: 320,
     playQuality: 320,
-    downloadConcurrency: 2,
+    downloadConcurrency: 5,
     embedCover: true,
     embedLyrics: true,
     saveLrcFile: false,
@@ -924,7 +924,32 @@ function registerIpc(): void {
     return result
   })
   ipcMain.handle('cloudMusic:manifest', (_event, options?: any) => cloudMusicService.manifest(options || {}))
-  ipcMain.handle('cloudMusic:uploadTrack', (_event, request: any) => cloudMusicService.uploadTrack(request))
+  ipcMain.handle('cloudMusic:uploadTrack', (event, request: any) =>
+    cloudMusicService.uploadTrack(request, (evt) => {
+      try {
+        if (!event.sender.isDestroyed()) event.sender.send('cloudMusic:uploadProgress', evt)
+      } catch {
+        // ignore
+      }
+    })
+  )
+  ipcMain.handle('cloudMusic:cancelUpload', (_event, requestId?: string) => cloudMusicService.cancelUpload(requestId))
+  ipcMain.handle('cloudMusic:notifyUploadState', (event, state: any) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      if (win && !win.isDestroyed()) {
+        if (state?.active) {
+          const pct = Math.max(0.01, Math.min(1, Number(state.percent || 0) / 100))
+          win.setProgressBar(pct)
+        } else {
+          win.setProgressBar(-1)
+        }
+      }
+    } catch {
+      // ignore taskbar progress errors
+    }
+    return true
+  })
   ipcMain.handle('cloudMusic:ensureAudio', (_event, entryId: string) => cloudMusicService.ensureAudio(entryId))
   ipcMain.handle('cloudMusic:cover', (_event, entryId: string) => cloudMusicService.cover(entryId))
   ipcMain.handle('cloudMusic:deleteEntry', (_event, entryId: string) => cloudMusicService.deleteEntry(entryId))

@@ -562,9 +562,65 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   let track: Track = requestedTrack
   let cloudResolved = false
   let cloudWarning = ''
-  // 自建云端曲库最高优先级：命中云端条目时默认直接走云端音源（手动换源且晚于上传的显式覆盖除外），
+  let localFirstResolved = false
+  // 本地歌曲最高优先级：只要本机存在该本地文件（含收藏/歌单/同步占位在本机解析出的文件），
+  // 就直接使用本地资源，绝不先走自建云端或线上音源；仅当本机确实没有文件时才回退云端/线上。
+  if (requestedTrack.source === 'local' && !skipLocal) {
+    if (requestedTrack.filePath) {
+      localFirstResolved = true
+    } else {
+      const latestLib = useLibraryStore.getState()
+      const localMatch = findPreferredLocalTrack(requestedTrack, latestLib.localTracks || [])
+      if (localMatch?.filePath) {
+        // 曲库收藏/歌单/历史里对应的占位条目同步替换为真实本地文件；即使当前队列条目不在曲库集合里也照常播放本地文件
+        latestLib.resolveLocalPlaceholder(requestedTrack, localMatch)
+        const resolvedLocal = inheritMissingSourceMeta(localMatch, requestedTrack)
+        track = resolvedLocal
+        localFirstResolved = true
+        const resolvedQueue = [...usePlayerStore.getState().queue]
+        resolvedQueue[index] = resolvedLocal
+        usePlayerStore.setState({
+          queue: resolvedQueue,
+          currentTrack: resolvedLocal,
+          duration: resolvedLocal.duration || 0,
+          isLoading: true,
+          isPlaying: false,
+          error: null,
+          playSource: null
+        })
+        persistPlayer()
+      }
+    }
+  }
+  // 在线收藏/歌单曲目只要本机有完整本地文件，也必须先播放本地资源，不能先走自建云端音源。
+  if (!localFirstResolved && requestedTrack.source !== 'local' && !skipLocal && !forceRefresh) {
+    const preferLocal = useSettingsStore.getState().settings.preferLocal !== false
+    const earlyLocalMatch = preferLocal
+      ? findPreferredLocalTrack(requestedTrack, useLibraryStore.getState().localTracks || [])
+      : null
+    if (earlyLocalMatch?.filePath) {
+      const resolvedLocal = refreshLocalTrackFromLibrary(earlyLocalMatch)
+      track = resolvedLocal
+      localFirstResolved = true
+      const cur = usePlayerStore.getState()
+      const queue = [...cur.queue]
+      queue[index] = resolvedLocal
+      usePlayerStore.setState({
+        queue,
+        currentTrack: resolvedLocal,
+        duration: resolvedLocal.duration || cur.duration || 0,
+        isLoading: true,
+        isPlaying: false,
+        error: null,
+        playSource: null
+      })
+      persistPlayer()
+    }
+  }
+  // 云端兜底：仅在线曲目或本机确实没有本地文件的本地占位曲目才走自建云端曲库；
+  // 命中云端条目时默认直接走云端音源（手动换源且晚于上传的显式覆盖除外），
   // 在旧的 sourceOverrides/downloadSource/在线匹配之前解析，彻底避免跨端漂移到低质音源或误报仅原设备可用。
-  if (!skipLocal) {
+  if (!localFirstResolved && (requestedTrack.source === 'local' || !skipLocal)) {
     const cloudStore = useCloudMusicStore.getState()
     const cloudEntry: CloudMusicEntry | null = cloudStore.entryForTrack(requestedTrack)
     if (cloudEntry && !hasNewerManualSourceOverride(requestedTrack, cloudEntry.uploadedAt, sourceOverrides)) {
@@ -608,9 +664,13 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
       }
     }
   }
+  if (skipLocal && requestedTrack.source === 'local' && !cloudResolved) {
+    failPlayback(cloudWarning ? `自建云端音源获取失败：${cloudWarning}` : '本地音频文件不可用，且没有可用的云端音源')
+    return
+  }
   if (!cloudResolved) {
     // 每次起播都从云同步后的最新音源覆盖解析一次：历史列表/持久化队列/搜索缓存里的曲目快照可能早于云端数据。
-    track = applySourceOverride(requestedTrack, sourceOverrides)
+    track = applySourceOverride(track, sourceOverrides)
     if (!track.overrideKey) {
       const logical = logicalSongKey(track, sourceOverrides)
       if (logical && logical !== songIdentityKey(track)) track = { ...track, overrideKey: logical }
@@ -623,24 +683,6 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     }
   }
 
-  if (track.source === 'local' && !track.filePath) {
-    const latestLib = useLibraryStore.getState()
-    const overrides = latestLib.sourceOverrides
-    const logical = logicalSongKey(track, overrides) || songIdentityKey(track)
-    // 先尝试绑定本机已有的同一首歌文件（downloadSource 精确匹配 → 严格元数据 → 受控宽松匹配）：
-    // 本机有本地资源时绝不先去解析线上音源，避免会员 30 秒试听或挑到 2:46 短版。
-    const localMatch = findPreferredLocalTrack(track, latestLib.localTracks || [])
-    if (localMatch?.filePath) {
-      // 曲库收藏/歌单/历史里对应的占位条目同步替换为真实本地文件；即使当前队列条目不在曲库集合里也照常播放本地文件
-      latestLib.resolveLocalPlaceholder(track, localMatch)
-      const resolvedLocal = inheritMissingSourceMeta(localMatch, track)
-      const queue = [...usePlayerStore.getState().queue]
-      queue[index] = resolvedLocal
-      track = resolvedLocal
-      usePlayerStore.setState({ queue, currentTrack: resolvedLocal, duration: resolvedLocal.duration || 0 })
-      persistPlayer()
-    }
-  }
   if (track.source === 'local' && !track.filePath) {
     const latestLib = useLibraryStore.getState()
     const overrides = latestLib.sourceOverrides
@@ -1583,6 +1625,11 @@ async function handleAudioError(message: string): Promise<void> {
     }
   }
   if (!lastForceRefresh && s.currentTrack) {
+    // 本地文件可能已被移动/删除或暂时不可读：有自建云端音频时回退云端播放，避免本地文件失效就完全播不了
+    if (s.currentTrack.source === 'local' && s.currentTrack.cloud?.entryId) {
+      await startTrack(s.currentIndex, s.currentTime / 1000, true, true)
+      return
+    }
     await startTrack(s.currentIndex, s.currentTime / 1000, true)
     return
   }

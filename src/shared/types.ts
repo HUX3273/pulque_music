@@ -103,6 +103,22 @@ export interface CloudMusicUploadRequest {
   fileName?: string;
   deviceId?: string;
   mime?: string;
+  /** 单次上传请求标识，用于字节级进度事件与取消当前传输 */
+  requestId?: string;
+}
+
+export interface CloudMusicUploadProgressEvent {
+  requestId: string;
+  uploadedBytes: number;
+  totalBytes: number;
+}
+
+export interface CloudMusicUploadNotificationState {
+  active: boolean;
+  paused?: boolean;
+  completed?: boolean;
+  percent: number;
+  text: string;
 }
 
 export interface CloudMusicUploadResult {
@@ -175,6 +191,8 @@ export interface Track {
   downloadSource?: TrackSourceRef;
   /** 已上传到自建云端曲库后的稳定引用；有该字段时默认优先走自建云端音源 */
   cloud?: CloudMusicRef;
+  /** 仅运行时标记：本次播放实际使用的是自建云端缓存音频（本地优先播放本地文件时不置位，不参与云同步） */
+  cloudSource?: boolean;
 }
 
 export interface OnlinePlaylist {
@@ -498,6 +516,8 @@ export interface Settings {
   aiBaseUrl?: string;
   aiApiKey?: string;
   aiModel?: string;
+  /** 仅 Wi-Fi/有线网络下允许上传本地音乐到自建云端曲库（默认开启，仅本机生效） */
+  cloudUploadWifiOnly?: boolean;
 }
 
 export interface HistoryEntry {

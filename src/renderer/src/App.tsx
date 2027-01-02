@@ -8,6 +8,7 @@ import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResourc
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore, refreshCloudFromRemote } from '@/store/sync'
 import { useCloudMusicStore } from '@/store/cloudMusic'
+import { CloudUploadDock } from '@/components/CloudUploadDock'
 import { lyricKey, flushPersistedLyrics, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
@@ -641,14 +642,27 @@ export default function App() {
     // 避免用户停留在旧页面看到过时的收藏数量或清空前的旧列表。
     // 放在空闲回调里执行，避免云端校准的序列化/解密工作与切页点击动画抢同一帧主线程。
     if (useSyncStore.getState().syncing) return
+    // 仅曲库/收藏/历史等对云端数据敏感的页面需要切页轻量校准；设置/搜索等页面不反复触发网络/序列化
+    const syncSensitivePages = new Set([
+      'home',
+      'library',
+      'liked',
+      'local',
+      'cloud-library',
+      'playlists',
+      'history',
+      'playlist',
+      'user-playlist'
+    ])
+    if (!syncSensitivePages.has(page.name)) return
     let cancelled = false
     let timeoutId: number | undefined
     let idleId: number | undefined
     const run = () => {
-      if (!cancelled) {
-        refreshCloudFromRemote().catch(() => undefined)
-        useCloudMusicStore.getState().revalidate()
-      }
+      if (cancelled) return
+      if (useCloudMusicStore.getState().upload.active) return
+      refreshCloudFromRemote().catch(() => undefined)
+      useCloudMusicStore.getState().revalidate()
     }
     const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
     if (typeof ric === 'function') {
@@ -676,6 +690,8 @@ export default function App() {
       // 云同步合并回写本地数据时不能再反向排一次自动同步，否则会陷入“拉取→apply→8 秒后再拉取”的流量死循环。
       // 同步期间的用户改动由 writeLibrary 触发的自动同步 + finalize 的未同步指纹检测兜底追平。
       if (useSyncStore.getState().syncing) return
+      // 云端批量上传进行中：每首绑定都会改动收藏/歌单/历史，不能边传边触发云同步抢主线程
+      if (useCloudMusicStore.getState().upload.active) return
       if (
         state.favorites !== prev.favorites ||
         state.playlists !== prev.playlists ||
@@ -1317,7 +1333,14 @@ export default function App() {
                     rootScrollRef.current[kind] = e.currentTarget.scrollTop
                   }}
                   className={`mobile-page-wrap pq-route-enter qq-wrap qq-root-page qq-root-${kind}`}
-                  style={active ? undefined : { transform: 'translate3d(-100%, 0, 0)' }}
+                  style={
+                    active
+                      ? undefined
+                      : {
+                          transform: 'translate3d(-100%, 0, 0)',
+                          contentVisibility: 'hidden'
+                        }
+                  }
                   aria-hidden={!active}
                 >
                   <Suspense fallback={<div className="pq-route-loading"><QqLoading compact label="正在载入…" /></div>}>
@@ -1339,6 +1362,7 @@ export default function App() {
         </main>
         {!hideMini && <MobileMiniPlayer />}
         {!isQqSubpage && !isSearchPage && <MobileNav />}
+        <CloudUploadDock />
         {fullPlayerOpen && (
           <Suspense fallback={null}>
             <MobileFullPlayer />
@@ -1370,6 +1394,7 @@ export default function App() {
         </div>
         <PlayerBar />
         <MobileNav />
+        <CloudUploadDock />
         <FullPlayer />
       <ContextMenu />
       <DownloadQualityModal />

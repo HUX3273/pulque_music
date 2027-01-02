@@ -4,9 +4,29 @@
  * 动态导入 sync store，避免和 library store 形成循环依赖。
  */
 let timer: number | null = null
+let suppressed = false
+let pendingAfterSuppress = false
+
+/**
+ * 云端批量上传期间暂停自动云同步触发：上传每一首都会更新曲库绑定，
+ * 若每首都触发云同步会把序列化/加密/网络叠加到上传主线程上，造成明显卡顿。
+ * 上传结束（或取消/失败）后自动补排一次同步。
+ */
+export function setCloudAutoSyncSuppressed(value: boolean): void {
+  if (suppressed === value) return
+  suppressed = value
+  if (!value && pendingAfterSuppress) {
+    pendingAfterSuppress = false
+    requestCloudAutoSync(500)
+  }
+}
 
 export function requestCloudAutoSync(delay = 300): void {
   if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return
+  if (suppressed) {
+    pendingAfterSuppress = true
+    return
+  }
   if (timer) window.clearTimeout(timer)
   timer = window.setTimeout(() => {
     timer = null

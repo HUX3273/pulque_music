@@ -7,7 +7,9 @@ let usePlayerStore: typeof import('@/store/player').usePlayerStore
 let useLibraryStore: typeof import('@/store/library').useLibraryStore
 let useSettingsStore: typeof import('@/store/settings').useSettingsStore
 let audioEngine: typeof import('@/lib/audio').audioEngine
+let useCloudMusicStore: typeof import('@/store/cloudMusic').useCloudMusicStore
 let playUrlMock: ReturnType<typeof vi.fn>
+let cloudEnsureAudioMock: ReturnType<typeof vi.fn>
 let searchFastMock: ReturnType<typeof vi.fn>
 let searchMock: ReturnType<typeof vi.fn>
 
@@ -55,6 +57,7 @@ beforeAll(async () => {
     quality: '标准',
     expiresAt: Date.now() + 60_000
   }))
+  cloudEnsureAudioMock = vi.fn(async () => ({ ok: true, path: '/cache/cloud-audio.pqm' }))
   searchFastMock = vi.fn(async () => ({ items: [], hasMore: false }))
   searchMock = vi.fn(async () => ({ items: [], hasMore: false }))
   ;(globalThis as any).localStorage = localStorageMock
@@ -67,7 +70,8 @@ beforeAll(async () => {
         search: searchMock,
         prefetch: vi.fn(async () => undefined)
       },
-      playback: { stop: vi.fn(async () => undefined) }
+      playback: { stop: vi.fn(async () => undefined) },
+      cloudMusic: { ensureAudio: cloudEnsureAudioMock, cover: vi.fn(async () => null) }
     },
     localStorage: localStorageMock,
     setTimeout: globalThis.setTimeout.bind(globalThis),
@@ -82,6 +86,7 @@ beforeAll(async () => {
   ;({ useLibraryStore } = await import('@/store/library'))
   ;({ useSettingsStore } = await import('@/store/settings'))
   audioEngine = (await import('@/lib/audio')).audioEngine
+  ;({ useCloudMusicStore } = await import('@/store/cloudMusic'))
   vi.spyOn(audioEngine, 'load').mockResolvedValue(undefined)
 })
 
@@ -127,8 +132,10 @@ const localVipFull: Track = {
 beforeEach(() => {
   storage.clear()
   playUrlMock.mockClear()
+  cloudEnsureAudioMock.mockClear()
   searchFastMock.mockClear()
   searchMock.mockClear()
+  useCloudMusicStore.setState({ entries: [], index: null as any, ready: false } as any)
   useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, preferLocal: true } } as any)
   useLibraryStore.setState({
     favorites: [],
@@ -197,6 +204,43 @@ describe('1.9.5 本地完整音频优先（避免 VIP 试听/短版）', () => {
     expect(state.currentTrack?.filePath).toBe(localFull.filePath)
     expect(useLibraryStore.getState().favorites[0].source).toBe('local')
     expect(useLibraryStore.getState().favorites[0].filePath).toBe(localFull.filePath)
+    expect(playUrlMock.mock.calls[0][0].source).toBe('local')
+  })
+
+  it('已绑定云端曲库的本地歌曲仍优先播放本机文件，而不是云端音频缓存', async () => {
+    const cloudEntry = {
+      id: 'cm_local-bound',
+      contentHash: 'f'.repeat(64),
+      objectPath: 'music/objects/local-bound.pqm',
+      enc: { alg: 'AES-256-GCM' as const, keyWrapped: '', keyIv: '', iv: '', plainSize: 1, encSize: 17 },
+      name: localFull.name,
+      artist: localFull.artist,
+      album: localFull.album,
+      duration: localFull.duration,
+      size: 1,
+      syncId: 'local:sync:bound-to-cloud',
+      uploadedAt: 1000,
+      updatedAt: 1000
+    }
+    const boundLocal: Track = {
+      ...localFull,
+      cloud: { entryId: cloudEntry.id, contentHash: cloudEntry.contentHash, syncId: cloudEntry.syncId }
+    }
+    useLibraryStore.setState({ localTracks: [boundLocal] } as any)
+    useCloudMusicStore.setState({
+      entries: [cloudEntry] as any,
+      index: {
+        byEntryId: (id: string) => (id === cloudEntry.id ? cloudEntry : null),
+        byContentHash: (hash: string) => (hash === cloudEntry.contentHash ? cloudEntry : null),
+        find: () => cloudEntry
+      } as any,
+      ready: true
+    } as any)
+    await usePlayerStore.getState().playTrack(boundLocal, [boundLocal])
+    const state = usePlayerStore.getState()
+    expect(state.currentTrack?.source).toBe('local')
+    expect(state.currentTrack?.filePath).toBe(localFull.filePath)
+    expect(cloudEnsureAudioMock).not.toHaveBeenCalled()
     expect(playUrlMock.mock.calls[0][0].source).toBe('local')
   })
 

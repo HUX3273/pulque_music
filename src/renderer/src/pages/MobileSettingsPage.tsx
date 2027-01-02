@@ -717,12 +717,12 @@ export function MobileSettingsPage({ initialSub }: { initialSub?: 'profile' } = 
               title: '同时下载数量',
               subtitle: '同时进行的下载任务数，网络较慢时建议降低',
               value: String(settings.downloadConcurrency),
-              options: [1, 2, 3, 4].map((n) => ({
+              options: [1, 2, 3, 4, 5].map((n) => ({
                 value: String(n),
                 label: `${n} 个任务`,
-                desc: n === 1 ? '逐首下载，最省流量' : n === 2 ? '均衡模式，推荐' : n === 3 ? '快速下载' : '最快，可能占用较多带宽'
+                desc: n === 1 ? '逐首下载，最省流量' : n === 2 ? '均衡模式' : n === 3 ? '快速下载' : n === 4 ? '更快，适合稳定网络' : 'QQ音乐默认并发，最快'
               })),
-              onPick: (value) => update({ downloadConcurrency: Number(value) || 2 })
+              onPick: (value) => update({ downloadConcurrency: Number(value) || 5 })
             })
           }
         />

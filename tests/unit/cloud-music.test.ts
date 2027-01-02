@@ -164,6 +164,41 @@ describe('云端曲库匹配索引', () => {
     expect(idx2.find(studio)?.syncId).toBe(entryB.syncId)
   })
 
+  it('同名不同歌手共享文件名时，不被 file: 弱别名误导到另一首云端音源（Superstar 场景）', () => {
+    const entryByOther = makeEntry({
+      contentHash: 'd'.repeat(64),
+      name: 'Superstar',
+      artist: ['Mandy Moore'],
+      album: 'Cover Album',
+      duration: 229000,
+      fileName: 'Superstar.flac',
+      syncId: 'cloud-superstar-mandy'
+    })
+    const entryByTarget = makeEntry({
+      contentHash: 'e'.repeat(64),
+      name: 'Superstar',
+      artist: ['Jamelia'],
+      album: 'Thank You',
+      duration: 215000,
+      fileName: 'Superstar.flac',
+      syncId: 'cloud-superstar-jamelia'
+    })
+    const idx = new CloudMusicIndex(makeManifest([entryByOther, entryByTarget]))
+    const target: Track = {
+      id: 'netease-superstar',
+      name: 'Superstar',
+      artist: ['Jamelia'],
+      album: 'Thank You',
+      duration: 216000,
+      fileName: 'Superstar.flac',
+      source: 'netease'
+    }
+    expect(idx.find(target)?.syncId).toBe(entryByTarget.syncId)
+    // 云端只有其他歌手的 Superstar 时也不能靠同名文件误配
+    const onlyOther = new CloudMusicIndex(makeManifest([entryByOther]))
+    expect(onlyOther.find(target)).toBeNull()
+  })
+
   it('模糊匹配要求标题相似且歌手/时长兼容，不跨歌手或跨时长误匹配', () => {
     const fuzzy: Track = {
       id: 'n2',

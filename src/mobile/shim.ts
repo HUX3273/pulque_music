@@ -111,11 +111,19 @@ function readMirror(ns: string): any {
   }
 }
 
-function writeMirror(ns: string, value: unknown): void {
+function writeMirrorJson(ns: string, json: string): boolean {
   try {
-    localStorage.setItem(`qiyin_cache_${ns}`, JSON.stringify(value))
+    localStorage.setItem(`qiyin_cache_${ns}`, json)
+    return true
   } catch {
-    // localStorage 配额不足时退回 Capacitor Preferences
+    // localStorage 配额不足时不能保留旧的同步镜像，否则下一次启动会优先读到旧数据，
+    // 导致刚收藏的本地歌曲、刚改的设置等“过一会/重启后丢失”。删除旧镜像，让启动回退到 Preferences 权威数据。
+    try {
+      localStorage.removeItem(`qiyin_cache_${ns}`)
+    } catch {
+      // ignore
+    }
+    return false
   }
 }
 
@@ -134,7 +142,7 @@ async function readStore(ns: string): Promise<any> {
   try {
     const { value } = await Preferences.get({ key: `qiyin_${ns}` })
     const parsed = value ? JSON.parse(value) : null
-    if (parsed !== null) writeMirror(ns, parsed)
+    if (parsed !== null) writeMirrorJson(ns, JSON.stringify(parsed))
     return ns === 'settings' ? normalizeSettings(parsed) : parsed
   } catch {
     return ns === 'settings' ? normalizeSettings(null) : null
@@ -142,10 +150,24 @@ async function readStore(ns: string): Promise<any> {
 }
 
 async function writeStore(ns: string, value: unknown): Promise<boolean> {
-  writeMirror(ns, value)
+  // 大曲库快照只序列化一次：localStorage 镜像与 Preferences 共用同一份 JSON，避免每次保存双倍主线程开销
+  const json = JSON.stringify(value)
+  writeMirrorJson(ns, json)
   if (ns === 'settings') applySettingsToApi(value)
-  await Preferences.set({ key: `qiyin_${ns}`, value: JSON.stringify(value) })
+  await Preferences.set({ key: `qiyin_${ns}`, value: json })
   return true
+}
+
+// 同一存储命名空间的写入串行化，避免快速连续更新时较早的异步写后完成覆盖较新的状态
+const storeWriteChains = new Map<string, Promise<boolean>>()
+function enqueueStoreWrite(ns: string, value: unknown): Promise<boolean> {
+  const prev = storeWriteChains.get(ns) || Promise.resolve(true)
+  const next = prev.catch(() => false).then(() => writeStore(ns, value))
+  storeWriteChains.set(ns, next)
+  next.finally(() => {
+    if (storeWriteChains.get(ns) === next) storeWriteChains.delete(ns)
+  }).catch(() => undefined)
+  return next
 }
 
 async function applyStatusBar(theme: string): Promise<void> {
@@ -309,7 +331,7 @@ export function installMobileShim(): void {
     },
     store: {
       get: readStore,
-      set: writeStore
+      set: (ns: string, value: unknown) => enqueueStoreWrite(ns, value)
     },
     ai: {
       chat: async (options: {
@@ -762,11 +784,47 @@ export function installMobileShim(): void {
     cloudMusic: {
       manifest: (options?: { revalidate?: boolean; force?: boolean }) => mobileCloudMusic.manifest(options),
       uploadTrack: (request: any) => mobileCloudMusic.uploadTrack(request),
+      cancelUpload: (requestId?: string) => mobileCloudMusic.cancelUpload(requestId),
       ensureAudio: (entryId: string) => mobileCloudMusic.ensureAudio(entryId),
       cover: (entryId: string) => mobileCloudMusic.cover(entryId),
       deleteEntry: (entryId: string) => mobileCloudMusic.deleteEntry(entryId),
       cacheStats: () => mobileCloudMusic.cacheStats(),
-      clearCache: () => mobileCloudMusic.clearCache()
+      clearCache: () => mobileCloudMusic.clearCache(),
+      onUploadProgress: (cb: (event: any) => void) => {
+        let disposed = false
+        let handle: any = null
+        PulqueNative.addListener('cloudUploadProgress', (data: any) => {
+          if (!disposed) cb(data)
+        })
+          .then((h: any) => {
+            if (disposed) h?.remove?.()
+            else handle = h
+          })
+          .catch(() => undefined)
+        return () => {
+          disposed = true
+          try {
+            handle?.remove?.()
+          } catch {
+            // ignore
+          }
+        }
+      },
+      notifyUploadState: async (state: any) => {
+        try {
+          await (PulqueNative as any).updateTransferNotification?.({
+            id: 4301,
+            title: state.active ? '正在上传到自建云端曲库' : state.paused ? '云端上传已暂停' : '云端上传完成',
+            text: state.text || '',
+            progress: state.active ? Number(state.percent || 0) : 100,
+            total: 100,
+            ongoing: Boolean(state.active),
+            indeterminate: false
+          })
+        } catch {
+          // ignore notification errors
+        }
+      }
     },
     backup: {
       export: async (data: BackupData) => {

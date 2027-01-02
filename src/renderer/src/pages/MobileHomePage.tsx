@@ -762,7 +762,7 @@ export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
       locked = null
       lastDx = 0
       pendingDx = 0
-      dragWidth = viewport.clientWidth || window.innerWidth || 412
+      dragWidth = 0
     }
 
     const onMove = (e: TouchEvent) => {
@@ -775,6 +775,7 @@ export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
         if (Math.abs(dx) >= Math.abs(dy) * 1.12) {
           locked = 'h'
+          dragWidth = viewport.clientWidth || window.innerWidth || 412
           // 确认是横向滑动后再挂载相邻页，避免普通纵向滚动也提前挂载整屏刷歌
           ensureMounted(indexRef.current - 1)
           ensureMounted(indexRef.current + 1)
@@ -811,9 +812,14 @@ export function MobileHomePage({ active = true }: { active?: boolean } = {}) {
         // 这时用起止坐标判断是否构成一次横向翻页，避免“滑了但没反应”。
         const ct = endEvent?.changedTouches?.[0]
         if (commit && ct) {
-          const width = viewport.clientWidth || window.innerWidth || 412
           const dx = ct.clientX - st.x
           const dy = ct.clientY - st.y
+          if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.35) {
+            locked = null
+            lastDx = 0
+            return
+          }
+          const width = viewport.clientWidth || window.innerWidth || 412
           const dt = Math.max(1, Date.now() - st.t)
           const isFlip = Math.abs(dx) >= Math.max(48, width * 0.22) && Math.abs(dx) > Math.abs(dy) * 1.35 && dt < 1500
           if (isFlip) {

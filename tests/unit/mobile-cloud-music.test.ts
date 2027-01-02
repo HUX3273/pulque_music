@@ -22,9 +22,13 @@ vi.mock('@capacitor/preferences', () => ({
 
 const files = new Map<string, Buffer>()
 const remote = new Map<string, string>()
+const objectSizes = new Map<string, number>()
 const objectsEnc = new Map<string, { cipher: Buffer; iv: Buffer; plainHash: string }>()
 let remoteEtagSeq = 1
 let forceConflictOnce = false
+let forceWrongObjectHeadSize = false
+let hashDelayMs = 0
+let uploadInvokeCount = 0
 let davCalls: Array<{ url: string; method: string; headers?: Record<string, string> }> = []
 const DOWNLOAD_CACHE_DIR = '/data/user/0/com.qiyin.music/files/cloud-music-cache'
 const BASE = 'https://cloud.test/'
@@ -62,7 +66,17 @@ async function fakeDav(url: string, opts: any = {}): Promise<any> {
       if (!remote.has(path)) return { status: 404, text: '' }
       return { status: 200, text: '', etag: `"m-${remoteEtagSeq}"`, contentLength: String(remote.get(path)!.length) }
     }
-    return remote.has(path) ? { status: 200, text: '' } : { status: 404, text: '' }
+    return remote.has(path)
+      ? {
+          status: 200,
+          text: '',
+          contentLength: forceWrongObjectHeadSize
+            ? String((objectSizes.get(path) || 0) - 1)
+            : objectSizes.has(path)
+              ? String(objectSizes.get(path))
+              : undefined
+        }
+      : { status: 404, text: '' }
   }
   if (method === 'GET') {
     if (!remote.has(path)) return { status: 404, text: '' }
@@ -119,11 +133,13 @@ vi.mock('../../src/mobile/sync', async (importOriginal) => {
 vi.mock('../../src/mobile/native', () => ({
   PulqueNative: {
     async cloudHashAudioFile({ path }: { path?: string }) {
+      if (hashDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, hashDelayMs))
       const buf = files.get(String(path))
       if (!buf) throw new Error('missing file')
       return { sha256: cryptoNode.createHash('sha256').update(buf).digest('hex'), size: buf.length }
     },
     async cloudUploadAudioFile(opts: any) {
+      uploadInvokeCount++
       const plain = files.get(String(opts.sourcePath))
       if (!plain) throw new Error('missing source')
       const key = b64ToBuf(opts.keyB64)
@@ -133,6 +149,7 @@ vi.mock('../../src/mobile/native', () => ({
       const tag = cipher.getAuthTag()
       objectsEnc.set(opts.url, { cipher: Buffer.concat([encrypted, tag]), iv, plainHash: cryptoNode.createHash('sha256').update(plain).digest('hex') })
       remote.set(pathOf(opts.url), 'encrypted-object')
+      objectSizes.set(pathOf(opts.url), encrypted.length + tag.length)
       return { status: 201, etag: '"obj"', plainSize: plain.length, encryptedSize: plain.length + 16, errorText: '' }
     },
     async cloudDownloadAudioFile(opts: any) {
@@ -153,6 +170,15 @@ vi.mock('../../src/mobile/native', () => ({
     },
     async cloudAudioCacheStats() {
       return { count: 0, bytes: 0 }
+    },
+    async cloudCancelUpload() {
+      return { cancelled: true }
+    },
+    async updateTransferNotification() {
+      return undefined
+    },
+    async clearTransferNotification() {
+      return undefined
     }
   }
 }))
@@ -192,11 +218,15 @@ describe('移动端自建云端曲库服务', () => {
   beforeEach(async () => {
     files.clear()
     remote.clear()
+    objectSizes.clear()
     objectsEnc.clear()
     prefStore.clear()
     davCalls = []
     remoteEtagSeq = 1
     forceConflictOnce = false
+    forceWrongObjectHeadSize = false
+    hashDelayMs = 0
+    uploadInvokeCount = 0
     files.set('/music/test.wav', Buffer.from('PQ-CLOUD-TEST-AUDIO-DATA-'.repeat(150) + 'END'))
     mobileCloudMusic = (await import('../../src/mobile/cloudMusic')).mobileCloudMusic
     mobileCloudMusic.resetMemoryCache()
@@ -311,6 +341,28 @@ describe('移动端自建云端曲库服务', () => {
     expect(manifest.entries).toHaveLength(0)
     const stats = await mobileCloudMusic.cacheStats()
     expect(stats).toEqual({ count: 0, bytes: 0 })
+  })
+
+  it('上传前的哈希阶段收到取消请求会立即终止，不启动音频上传也不写清单', async () => {
+    hashDelayMs = 80
+    const task = mobileCloudMusic.uploadTrack({
+      track: makeTrack(),
+      syncId: 'sync-cancel',
+      requestId: 'req-cancel-1'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    const cancelled = await mobileCloudMusic.cancelUpload('req-cancel-1')
+    expect(cancelled).toBe(true)
+    await expect(task).rejects.toThrow(/上传已取消/)
+    expect(uploadInvokeCount).toBe(0)
+    expect(remote.has(MANIFEST_PATH)).toBe(false)
+  })
+
+  it('服务端返回 2xx 但对象大小校验不通过时不会写入坏清单', async () => {
+    forceWrongObjectHeadSize = true
+    await expect(mobileCloudMusic.uploadTrack({ track: makeTrack(), syncId: 'sync-bad-size' })).rejects.toThrow(/完整性校验失败|上传失败/)
+    expect(uploadInvokeCount).toBe(3)
+    expect(remote.has(MANIFEST_PATH)).toBe(false)
   })
 
   it('非管理员禁止上传与删除', async () => {

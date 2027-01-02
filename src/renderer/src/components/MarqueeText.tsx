@@ -1,5 +1,44 @@
 import { useEffect, useRef } from 'react'
 
+// 全应用共享的 ResizeObserver / IntersectionObserver：
+// 列表与首页可能同时挂载几十个跑马灯文本，逐实例创建观察器会让滚动时 computeIntersections O(n) 卡顿。
+const marqueeResizeCallbacks = new WeakMap<Element, () => void>()
+let sharedMarqueeResizeObserver: ResizeObserver | null = null
+function observeMarqueeResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => undefined
+  if (!sharedMarqueeResizeObserver) {
+    sharedMarqueeResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) marqueeResizeCallbacks.get(entry.target)?.()
+    })
+  }
+  marqueeResizeCallbacks.set(el, cb)
+  sharedMarqueeResizeObserver.observe(el)
+  return () => {
+    marqueeResizeCallbacks.delete(el)
+    sharedMarqueeResizeObserver?.unobserve(el)
+  }
+}
+
+const marqueeIntersectionCallbacks = new WeakMap<Element, (visible: boolean) => void>()
+let sharedMarqueeIntersectionObserver: IntersectionObserver | null = null
+function observeMarqueeVisibility(el: Element, cb: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => undefined
+  if (!sharedMarqueeIntersectionObserver) {
+    sharedMarqueeIntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) marqueeIntersectionCallbacks.get(entry.target)?.(Boolean(entry.isIntersecting))
+      },
+      { threshold: 0.01 }
+    )
+  }
+  marqueeIntersectionCallbacks.set(el, cb)
+  sharedMarqueeIntersectionObserver.observe(el)
+  return () => {
+    marqueeIntersectionCallbacks.delete(el)
+    sharedMarqueeIntersectionObserver?.unobserve(el)
+  }
+}
+
 /**
  * 长文本横向跑马灯。
  *
@@ -38,6 +77,21 @@ export function MarqueeText({
     let animation: Animation | null = null
     let visible = true
     let inView = true
+    let unobserveIntersection: (() => void) | null = null
+
+    const stopObservingVisibility = () => {
+      unobserveIntersection?.()
+      unobserveIntersection = null
+    }
+    const ensureVisibilityObserved = () => {
+      if (unobserveIntersection) return
+      unobserveIntersection = observeMarqueeVisibility(wrap, (next) => {
+        if (next === inView) return
+        inView = next
+        if (inView) schedule()
+        else stop()
+      })
+    }
 
     const stop = () => {
       if (animation) {
@@ -59,7 +113,11 @@ export function MarqueeText({
       if (wrapWidth <= 0) return
       const overflow = inner.scrollWidth - wrapWidth
       // 仅超出几个像素时来回跑既看不出滚动效果，又会让合成层整帧常驻
-      if (overflow <= 12) return
+      if (overflow <= 12) {
+        stopObservingVisibility()
+        return
+      }
+      ensureVisibilityObserved()
 
       const pxPerSec = Math.max(8, speed)
       const scrollMs = Math.max(1600, (overflow / pxPerSec) * 1000)
@@ -122,28 +180,8 @@ export function MarqueeText({
     window.addEventListener('resize', schedule)
     document.addEventListener('visibilitychange', onVisibility)
 
-    let resizeObserver: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(schedule)
-      resizeObserver.observe(wrap)
-      resizeObserver.observe(inner)
-    }
-
-    let intersectionObserver: IntersectionObserver | null = null
-    if (typeof IntersectionObserver !== 'undefined') {
-      intersectionObserver = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[entries.length - 1]
-          const next = Boolean(entry?.isIntersecting)
-          if (next === inView) return
-          inView = next
-          if (inView) schedule()
-          else stop()
-        },
-        { threshold: 0.01 }
-      )
-      intersectionObserver.observe(wrap)
-    }
+    const unobserveResizeWrap = observeMarqueeResize(wrap, schedule)
+    const unobserveResizeInner = observeMarqueeResize(inner, schedule)
 
     // 字体晚到会改变文本宽度，字体就绪后补测一次
     const fonts = (document as any).fonts
@@ -159,8 +197,9 @@ export function MarqueeText({
       stop()
       window.removeEventListener('resize', schedule)
       document.removeEventListener('visibilitychange', onVisibility)
-      resizeObserver?.disconnect()
-      intersectionObserver?.disconnect()
+      unobserveResizeWrap()
+      unobserveResizeInner()
+      stopObservingVisibility()
     }
   }, [text, speed, hold, holdStart, paused])
 
