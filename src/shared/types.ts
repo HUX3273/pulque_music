@@ -180,9 +180,21 @@ export interface CoverCandidate {
   resolution?: string;
 }
 
+/** 封面外置 blob 引用：整包同步只携带哈希与元信息，图片本体存独立加密/受保护对象 */
+export interface SyncCoverBlobRef {
+  hash: string;
+  mime: string;
+  size: number;
+  /** v1 固定 base64 编码的数据 URL 文件，便于所有 WebDAV 服务无二进制兼容问题地存取 */
+  encoding: 'base64';
+}
+
 /** 用户手动为某首歌指定的封面；url 为空字符串表示恢复音源默认封面（同时作为删除墓碑跨端同步） */
 export interface CoverOverride {
+  /** 本地使用的封面地址（data URL 或 http URL）；云端同步时 data URL 会外置为 blob，云端载荷中可为空 */
   url: string;
+  /** 外置封面 blob 引用（1.9.0+），旧版客户端忽略该字段 */
+  blob?: SyncCoverBlobRef;
   sourceLabel?: string;
   updatedAt: number;
   /** true=用户在封面选择器中手动指定；false/缺省=旧版自动匹配封面（本地自带封面优先于它） */
@@ -395,6 +407,8 @@ export interface SearchHistoryMetaEntry {
 
 export interface SyncMeta {
   settingsUpdatedAt?: number;
+  /** 逐设置项的最后修改时间（毫秒），用于跨端并发修改不同设置时不互相覆盖 */
+  settingsMeta?: Record<string, number>;
   deletedPlaylists?: Record<string, number>;
   favoriteMeta?: Record<string, FavoriteMetaEntry>;
   historyClearedAt?: number;
@@ -590,13 +604,18 @@ export interface SyncData {
 }
 
 export interface SyncPayload {
+  /** 载荷格式版本（旧版固定为 1；1.9.0+ 写入 2 并保留 version 字段兼容旧客户端读取） */
   version: number;
+  /** 协议 schema 版本：2=字段级设置时间戳 + 外置封面 blob + 墓碑压缩元信息 */
+  schemaVersion?: number;
   updatedAt: number;
   deviceId: string;
   deviceName?: string;
   /** PQ云账号归属，用于阻止跨账号读取/写入（旧版 WebDAV 同步数据可缺失） */
   accountId?: string;
   settingsUpdatedAt: number;
+  /** 逐可同步设置键的最后修改时间；旧端无此字段时回退 settingsUpdatedAt */
+  settingsMeta?: Record<string, number>;
   data: SyncData;
   tombstones: SyncTombstones;
 }
@@ -616,10 +635,31 @@ export interface SyncRemoteMeta {
   size?: number;
 }
 
+export interface SyncPushOptions {
+  /** 条件写入：仅当云端 ETag 匹配时更新，避免多端并发读-改-写静默覆盖 */
+  ifMatch?: string;
+  /** 首次建立云端文件时使用 If-None-Match: * */
+  ifNoneMatch?: boolean;
+}
+
 export interface SyncPushResult {
   ok: boolean;
   updatedAt: number;
   bytes: number;
+}
+
+/** 同步诊断记录（本地环形日志，用于排查跨端同步问题） */
+export interface SyncDiagnosticEntry {
+  at: number;
+  mode: 'merge' | 'push' | 'pull' | 'background' | 'restore';
+  ok: boolean;
+  message: string;
+  durationMs: number;
+  downloadedBytes?: number;
+  uploadedBytes?: number;
+  conflictRetries?: number;
+  deviceId?: string;
+  detail?: string;
 }
 
 export interface SyncTestResult {

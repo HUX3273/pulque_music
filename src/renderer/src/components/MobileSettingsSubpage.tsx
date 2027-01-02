@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  Activity,
+  AlertCircle,
   Check,
+  CheckCircle2,
   Clock3,
   Cloud,
+  Download,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -13,14 +17,20 @@ import {
   LogOut,
   Music2,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
+  Trash2,
+  Upload,
   UserRound
 } from 'lucide-react'
+import type { BackupData } from '@shared/types'
 import { normalizeCloudPhone, isValidCloudPhone, maskCloudPhone } from '@shared/cloudPhone'
+import { validateBackupData } from '@shared/syncProtocol'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
 import { useLibraryStore } from '@/store/library'
+import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
@@ -300,6 +310,11 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
   const login = useSyncStore((s) => s.login)
   const syncNow = useSyncStore((s) => s.syncNow)
   const logout = useSyncStore((s) => s.logout)
+  const diagnostics = useSyncStore((s) => s.diagnostics)
+  const snapshotAt = useSyncStore((s) => s.snapshotAt)
+  const refreshDiagnostics = useSyncStore((s) => s.refreshDiagnostics)
+  const clearDiagnostics = useSyncStore((s) => s.clearDiagnostics)
+  const restoreLastSnapshot = useSyncStore((s) => s.restoreLastSnapshot)
   const favorites = useLibraryStore((s) => s.favorites)
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
@@ -310,8 +325,11 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false)
-  const [confirmAction, setConfirmAction] = useState<'' | 'logout' | 'switch'>('')
+  const [confirmAction, setConfirmAction] = useState<'' | 'logout' | 'switch' | 'restore'>('')
   const [syncNote, setSyncNote] = useState('')
+  const [showDiag, setShowDiag] = useState(false)
+  const [sourceHealth, setSourceHealth] = useState<any>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -321,6 +339,11 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
     setShowPassword(false)
     setBusy(false)
     setConfirmAction('')
+    setShowDiag(false)
+    refreshDiagnostics()
+    ;(window as any).pulque?.api?.sourceHealth?.()
+      ?.then((res: any) => setSourceHealth(res))
+      ?.catch?.(() => undefined)
     loadStatus()
       .then((s) => {
         const saved = s.config.provider === 'qiyin' ? s.config.username || '' : ''
@@ -328,7 +351,7 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
-  }, [open, loadStatus])
+  }, [open, loadStatus, refreshDiagnostics])
 
   const configured = Boolean(status?.configured)
   const maskedAccount = configured ? maskCloudPhone(status?.config.username || '') : ''
@@ -416,6 +439,103 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
     }
   }
 
+  const performRestore = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const res = await restoreLastSnapshot()
+      setConfirmAction('')
+      if (res.ok) toast.success('已恢复同步前备份', res.message)
+      else toast.error('恢复失败', res.message)
+    } catch (err) {
+      const msg = safeError(err)
+      setError(msg)
+      toast.error('恢复失败', msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const exportBackup = async () => {
+    if (backupBusy) return
+    setBackupBusy(true)
+    try {
+      const lib = useLibraryStore.getState()
+      const settings = useSettingsStore.getState().settings
+      const pl = usePlayerStore.getState()
+      const data: BackupData = {
+        version: 2,
+        exportedAt: Date.now(),
+        settings,
+        library: {
+          favorites: lib.favorites,
+          playlists: lib.playlists,
+          history: lib.history,
+          searchHistory: lib.searchHistory,
+          localTracks: lib.localTracks,
+          localFolders: lib.localFolders,
+          localFiles: lib.localFiles,
+          localCleanupWhitelist: lib.localCleanupWhitelist || {},
+          lastScanAt: lib.lastScanAt,
+          syncMeta: lib.syncMeta || {},
+          lyricOverrides: lib.lyricOverrides || {},
+          coverOverrides: lib.coverOverrides || {},
+          sourceOverrides: lib.sourceOverrides || {},
+          lyricOffsets: lib.lyricOffsets || {},
+          dailyPlays: lib.dailyPlays || {}
+        },
+        player: {
+          queue: pl.queue,
+          index: pl.currentIndex,
+          mode: pl.mode,
+          volume: pl.volume,
+          muted: pl.muted,
+          rate: pl.rate,
+          position: pl.currentTime / 1000,
+          currentTrack: pl.currentTrack
+        }
+      }
+      const res = await window.pulque.backup.export(data)
+      if (res.canceled) return
+      if (res.ok) toast.success('完整备份已导出', '包含收藏、歌单、同步覆盖、封面、歌词与播放队列')
+      else toast.error('导出备份失败')
+    } catch (err) {
+      toast.error('导出备份失败', safeError(err))
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const importBackup = async () => {
+    if (backupBusy) return
+    setBackupBusy(true)
+    try {
+      const res = await window.pulque.backup.import()
+      if (res.canceled) return
+      if (!res.ok || !res.data) {
+        toast.error('导入备份失败', res.error || '文件格式不正确')
+        return
+      }
+      const validation = validateBackupData(res.data)
+      if (!validation.ok || !validation.data) {
+        toast.error('导入备份失败', validation.errors.join('；') || '备份文件已损坏')
+        return
+      }
+      const ok = window.confirm('导入备份会覆盖当前设置、曲库、手动封面/歌词/音源覆盖与播放队列，确定继续吗？')
+      if (!ok) return
+      const data = validation.data as BackupData
+      if (data.settings) useSettingsStore.getState().update(data.settings)
+      if (data.library) useLibraryStore.getState().replaceAll(data.library as any)
+      if (data.player) usePlayerStore.getState().hydrate(data.player, data.settings || useSettingsStore.getState().settings)
+      toast.success('完整备份导入成功', validation.warnings[0] || '设置、曲库、云数据覆盖与播放队列已恢复')
+    } catch (err) {
+      toast.error('导入备份失败', safeError(err))
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
   return (
     <SettingsSubpage
       open={open}
@@ -484,6 +604,88 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
             ))}
           </div>
 
+          <div className="px-cloud-label">诊断与恢复</div>
+          <div className="px-cloud-rows">
+            <button type="button" className="px-cloud-row action" onClick={() => setShowDiag((v) => !v)}>
+              <span>
+                <Activity size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+                同步诊断
+                {diagnostics.length ? <em style={{ marginLeft: 8 }}>{diagnostics.length} 条记录</em> : null}
+              </span>
+              <QqChevronRight size={17} style={{ transform: showDiag ? 'rotate(90deg)' : undefined, transition: 'transform .18s' }} />
+            </button>
+            {showDiag ? (
+              <div className="px-cloud-diag-panel">
+                <div className="px-cloud-diag-actions">
+                  <button type="button" onClick={refreshDiagnostics}>
+                    <RefreshCw size={13} />刷新
+                  </button>
+                  <button type="button" onClick={clearDiagnostics} disabled={!diagnostics.length}>
+                    <Trash2 size={13} />清空记录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction('restore')}
+                    disabled={!snapshotAt || busy}
+                  >
+                    <RotateCcw size={13} />恢复同步前备份
+                  </button>
+                </div>
+                {sourceHealth?.entries && Object.keys(sourceHealth.entries).length ? (
+                  <div className="px-cloud-health">
+                    <div className="px-cloud-diag-subtitle">音源健康度</div>
+                    {Object.values(sourceHealth.entries).map((entry: any) => {
+                      const open = Number(entry.circuitOpenUntil || 0) > Date.now()
+                      return (
+                        <div key={entry.source} className={cn('px-cloud-health-row', open && 'open')}>
+                          <strong>{entry.source}</strong>
+                          <span>{open ? '熔断中' : '可用'}</span>
+                          <em>
+                            成功 {entry.success} · 失败 {entry.failure} · 均耗 {entry.avgLatencyMs || 0}ms
+                          </em>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+                <div className="px-cloud-diag-list">
+                  {diagnostics.length ? (
+                    [...diagnostics].reverse().map((d, index) => (
+                      <div key={`${d.at}-${index}`} className={cn('px-cloud-diag-item', d.ok ? 'ok' : 'fail')}>
+                        <span className="px-cloud-diag-icon">
+                          {d.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                        </span>
+                        <div>
+                          <strong>
+                            {d.mode === 'merge' ? '合并同步' : d.mode === 'push' ? '上传' : d.mode === 'pull' ? '拉取' : d.mode === 'restore' ? '恢复备份' : '后台同步'}
+                            {' · '}
+                            {d.message}
+                          </strong>
+                          <em>
+                            {formatDateTime(d.at)} · {d.durationMs}ms
+                            {d.conflictRetries ? ` · 冲突重试 ${d.conflictRetries} 次` : ''}
+                            {d.uploadedBytes ? ` · 上传 ${Math.ceil(d.uploadedBytes / 1024)}KB` : ''}
+                            {d.downloadedBytes ? ` · 下载 ${Math.ceil(d.downloadedBytes / 1024)}KB` : ''}
+                          </em>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="px-cloud-diag-empty">暂无同步记录，点击「立即同步」后会在这里显示结果</div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+            <div className="px-cloud-backup-actions">
+              <button type="button" disabled={backupBusy} onClick={exportBackup}>
+                <Download size={14} />导出完整备份
+              </button>
+              <button type="button" disabled={backupBusy} onClick={importBackup}>
+                <Upload size={14} />导入完整备份
+              </button>
+            </div>
+          </div>
+
           <div className="px-cloud-label">账号与设备</div>
           <div className="px-cloud-rows">
             <div className="px-cloud-row">
@@ -515,13 +717,23 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
           {confirmAction ? (
             <div className="px-cloud-confirm" role="alertdialog" aria-label="确认操作">
               <div>
-                <strong>{confirmAction === 'switch' ? '切换云账号？' : '退出当前云账号？'}</strong>
-                <span>仅清除本机保存的登录凭据，本地歌单、收藏与音乐文件不会删除。</span>
+                <strong>
+                  {confirmAction === 'restore' ? '恢复同步前备份？' : confirmAction === 'switch' ? '切换云账号？' : '退出当前云账号？'}
+                </strong>
+                <span>
+                  {confirmAction === 'restore'
+                    ? '将用上次同步前保存的本机快照恢复曲库、设置与云端覆盖数据；下一次同步会再与云端合并。'
+                    : '仅清除本机保存的登录凭据，本地歌单、收藏与音乐文件不会删除。'}
+                </span>
               </div>
               <div className="px-cloud-confirm-actions">
                 <button type="button" onClick={() => setConfirmAction('')}>取消</button>
-                <button type="button" className="primary" onClick={performLogout}>
-                  {confirmAction === 'switch' ? '退出并切换' : '确认退出'}
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={confirmAction === 'restore' ? performRestore : performLogout}
+                >
+                  {confirmAction === 'restore' ? '确认恢复' : confirmAction === 'switch' ? '退出并切换' : '确认退出'}
                 </button>
               </div>
             </div>
@@ -613,6 +825,16 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
               <span>后台自动同步</span>
               <em>本地改动在后台增量合并</em>
             </div>
+          </div>
+
+          <div className="px-cloud-label">本地完整备份</div>
+          <div className="px-cloud-backup-actions">
+            <button type="button" disabled={backupBusy} onClick={exportBackup}>
+              <Download size={14} />导出完整备份
+            </button>
+            <button type="button" disabled={backupBusy} onClick={importBackup}>
+              <Upload size={14} />导入完整备份
+            </button>
           </div>
 
           <p className="px-cloud-footnote">

@@ -95,7 +95,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ settings: next })
     persist(next)
     try {
-      useLibraryStore.getState().touchSettings()
+      useLibraryStore.getState().touchSettings(Object.keys(patch))
     } catch {
       // ignore during early boot
     }

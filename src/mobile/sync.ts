@@ -6,11 +6,21 @@ import type {
   SyncLoginResult,
   SyncPayload,
   SyncPullResult,
+  SyncPushOptions,
   SyncPushResult,
   SyncRemoteMeta,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
+import {
+  coverBlobRemotePath,
+  externalizeCoverOverrides,
+  hydrateCoverOverrides,
+  parseCoverBlobFile,
+  validateAndMigrateSyncPayload,
+  type CoverBlobFileContent,
+  type SyncCoverBlobRef
+} from '@shared/syncProtocol'
 import { normalizeCloudPhone } from '@shared/cloudPhone'
 import {
   CLOUD_PBKDF2_ITERATIONS,
@@ -345,6 +355,7 @@ export interface MobileUpdateInfo {
   versionCode: number
   versionName: string
   size?: number
+  sha256?: string
   notes?: string
   apkPath: string
 }
@@ -487,11 +498,67 @@ export const mobileSync = {
     if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
     if (res.status < 200 || res.status >= 300) throw new Error(`读取云端数据失败（HTTP ${res.status}）`)
     if (!res.text.trim()) return { exists: false }
-    const payload = await decryptPayload(res.text, passphrase)
-    if (accountId && payload.accountId !== accountId) {
+    const decrypted = await decryptPayload(res.text, passphrase)
+    if (accountId && decrypted.accountId !== accountId) {
       throw new Error('云端数据与当前账号不匹配，已拒绝读取以保护账号隐私')
     }
+    const validation = validateAndMigrateSyncPayload(decrypted)
+    if (!validation.ok || !validation.payload) {
+      throw new Error(`云端同步数据格式异常，已拒绝覆盖本地数据（${validation.errors.join('；') || '未知错误'}）`)
+    }
+    const hydrated = await hydrateCoverOverrides(validation.payload, (ref) =>
+      this.downloadCoverBlob(config, auth, config.remotePath, ref)
+    )
+    const payload = hydrated.payload
     return { exists: true, payload, updatedAt: payload.updatedAt }
+  },
+
+  async uploadCoverBlob(
+    config: SyncConfig,
+    auth: string,
+    remotePath: string,
+    content: CoverBlobFileContent,
+    ref: SyncCoverBlobRef
+  ): Promise<void> {
+    const blobPath = coverBlobRemotePath(remotePath, ref.hash)
+    const blobUrl = joinUrl(config.url, blobPath)
+    const head = await davRequest(blobUrl, {
+      method: 'HEAD',
+      headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+    })
+    if (head.status === 200 || head.status === 204) return
+    await ensureParent(config.url, blobPath, auth)
+    const res = await davRequest(blobUrl, {
+      method: 'PUT',
+      headers: {
+        Authorization: auth,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(new TextEncoder().encode(JSON.stringify(content)).length)
+      },
+      data: JSON.stringify(content)
+    })
+    if (![200, 201, 204].includes(res.status)) {
+      throw new Error(`上传封面资源失败（HTTP ${res.status}）`)
+    }
+  },
+
+  async downloadCoverBlob(
+    config: SyncConfig,
+    auth: string,
+    remotePath: string,
+    ref: SyncCoverBlobRef
+  ): Promise<CoverBlobFileContent | null> {
+    try {
+      const url = joinUrl(config.url, coverBlobRemotePath(remotePath, ref.hash))
+      const res = await davRequest(url, {
+        method: 'GET',
+        headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+      })
+      if (res.status < 200 || res.status >= 300) return null
+      return parseCoverBlobFile(res.text, ref.hash)
+    } catch {
+      return null
+    }
   },
 
   async remoteMeta(): Promise<SyncRemoteMeta> {
@@ -544,20 +611,27 @@ export const mobileSync = {
     }
   },
 
-  async push(payload: SyncPayload): Promise<SyncPushResult> {
+  async push(payload: SyncPayload, options: SyncPushOptions = {}): Promise<SyncPushResult> {
     const { config, auth, passphrase, accountId } = await requireCredentials()
     const ownedPayload: SyncPayload = accountId ? { ...payload, accountId } : payload
-    const body = await encryptPayload(ownedPayload, passphrase)
+    const externalized = await externalizeCoverOverrides(ownedPayload, (content, ref) =>
+      this.uploadCoverBlob(config, auth, config.remotePath, content, ref)
+    )
+    const body = await encryptPayload(externalized.payload, passphrase)
     await ensureParent(config.url, config.remotePath, auth)
     const fileUrl = joinUrl(config.url, config.remotePath)
+    const headers: Record<string, string> = {
+      Authorization: auth,
+      'Content-Type': 'application/json; charset=utf-8'
+    }
+    if (options?.ifMatch) headers['If-Match'] = options.ifMatch
+    else if (options?.ifNoneMatch) headers['If-None-Match'] = '*'
     const res = await davRequest(fileUrl, {
       method: 'PUT',
-      headers: {
-        Authorization: auth,
-        'Content-Type': 'application/json; charset=utf-8'
-      },
+      headers,
       data: body
     })
+    if (res.status === 412 || res.status === 428) throw new Error('SYNC_CONFLICT')
     if (res.status === 401 || res.status === 403) throw new Error('云服务访问凭据失效，请重新登录')
     if (![200, 201, 204].includes(res.status)) {
       throw new Error(`上传云端数据失败（HTTP ${res.status}）${res.text ? `：${res.text.slice(0, 120)}` : ''}`)
@@ -603,6 +677,7 @@ export const mobileSync = {
       versionCode,
       versionName: String(data?.versionName || ''),
       size: Number(data?.size || 0),
+      sha256: typeof data?.sha256 === 'string' ? data.sha256.trim().toLowerCase() : undefined,
       notes: String(data?.notes || ''),
       apkPath: String(data?.apk || `${CLOUD_SERVICE.rootDir}/updates/qiyin-android-latest.apk`)
     }
@@ -613,7 +688,9 @@ export const mobileSync = {
     return PulqueNative.downloadUpdateApk({
       url,
       headers: { Authorization: authHeader(CLOUD_SERVICE.username, CLOUD_SERVICE.password) },
-      fileName: `pulque-${info.versionName || info.versionCode}.apk`
+      fileName: `pulque-${info.versionName || info.versionCode}.apk`,
+      expectedSha256: info.sha256,
+      expectedSize: info.size && info.size > 0 ? info.size : undefined
     })
   },
 

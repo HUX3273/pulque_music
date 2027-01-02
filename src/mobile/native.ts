@@ -55,7 +55,7 @@ export interface PulqueNativePlugin {
   readEmbeddedCover(options: { path: string; key?: string }): Promise<{ coverPath?: string }>
   getDeviceName(): Promise<{ name: string }>
   openFileByPath(options: { path: string }): Promise<void>
-  downloadUpdateApk(options: { url: string; headers?: Record<string, string>; fileName?: string }): Promise<{ path: string; size: number }>
+  downloadUpdateApk(options: { url: string; headers?: Record<string, string>; fileName?: string; expectedSha256?: string; expectedSize?: number }): Promise<{ path: string; size: number }>
   installApk(options: { path: string }): Promise<void>
   setStatusBarTheme(options: { theme: string }): Promise<void>
   updatePlaybackState(options: { title: string; artist: string; album?: string; cover?: string; isPlaying: boolean; isFavorite?: boolean; duration?: number; position?: number; rate?: number }): Promise<void>

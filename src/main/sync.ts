@@ -8,11 +8,21 @@ import type {
   SyncLoginResult,
   SyncPayload,
   SyncPullResult,
+  SyncPushOptions,
   SyncPushResult,
   SyncRemoteMeta,
   SyncStatus,
   SyncTestResult
 } from '@shared/types'
+import {
+  coverBlobRemotePath,
+  externalizeCoverOverrides,
+  hydrateCoverOverrides,
+  parseCoverBlobFile,
+  validateAndMigrateSyncPayload,
+  type CoverBlobFileContent,
+  type SyncCoverBlobRef
+} from '@shared/syncProtocol'
 import { normalizeCloudPhone } from '@shared/cloudPhone'
 import {
   CLOUD_PBKDF2_ITERATIONS,
@@ -462,25 +472,86 @@ export class SyncService {
     if (!res.ok) throw new Error(`读取云端数据失败（HTTP ${res.status}）`)
     const text = await res.text()
     if (!text.trim()) return { exists: false }
-    const payload = decryptPayload(text, passphrase)
-    if (accountId && payload.accountId !== accountId) {
+    const decrypted = decryptPayload(text, passphrase)
+    if (accountId && decrypted.accountId !== accountId) {
       throw new Error('云端数据与当前账号不匹配，已拒绝读取以保护账号隐私')
     }
+    const validation = validateAndMigrateSyncPayload(decrypted)
+    if (!validation.ok || !validation.payload) {
+      throw new Error(`云端同步数据格式异常，已拒绝覆盖本地数据（${validation.errors.join('；') || '未知错误'}）`)
+    }
+    const hydrated = await hydrateCoverOverrides(validation.payload, (ref) =>
+      this.downloadCoverBlob(config, auth, config.remotePath, ref)
+    )
+    const payload = hydrated.payload
     return { exists: true, payload, updatedAt: payload.updatedAt }
   }
 
-  async push(payload: SyncPayload): Promise<SyncPushResult> {
+  private async uploadCoverBlob(
+    config: SyncConfig,
+    auth: string,
+    remotePath: string,
+    content: CoverBlobFileContent,
+    ref: SyncCoverBlobRef
+  ): Promise<void> {
+    const blobPath = coverBlobRemotePath(remotePath, ref.hash)
+    const blobUrl = joinUrl(config.url, blobPath)
+    const head = await this.request(blobUrl, {
+      method: 'HEAD',
+      headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+    })
+    if (head.status === 200 || head.status === 204) return
+    await this.ensureParent(config.url, blobPath, auth)
+    const res = await this.request(blobUrl, {
+      method: 'PUT',
+      headers: { Authorization: auth, 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(content)
+    })
+    if (![200, 201, 204].includes(res.status)) {
+      throw new Error(`上传封面资源失败（HTTP ${res.status}）`)
+    }
+  }
+
+  private async downloadCoverBlob(
+    config: SyncConfig,
+    auth: string,
+    remotePath: string,
+    ref: SyncCoverBlobRef
+  ): Promise<CoverBlobFileContent | null> {
+    try {
+      const url = joinUrl(config.url, coverBlobRemotePath(remotePath, ref.hash))
+      const res = await this.request(url, {
+        method: 'GET',
+        headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
+      })
+      if (!res.ok) return null
+      const text = await res.text()
+      return parseCoverBlobFile(text, ref.hash)
+    } catch {
+      return null
+    }
+  }
+
+  async push(payload: SyncPayload, options: SyncPushOptions = {}): Promise<SyncPushResult> {
     const { config, auth, passphrase, accountId } = this.requireCredentials()
     const ownedPayload: SyncPayload = accountId ? { ...payload, accountId } : payload
-    const body = encryptPayload(ownedPayload, passphrase)
+    // 1.9.0+ 将 data URL 手动封面外置为独立资源，云端主同步载荷保持紧凑
+    const externalized = await externalizeCoverOverrides(ownedPayload, (content, ref) =>
+      this.uploadCoverBlob(config, auth, config.remotePath, content, ref)
+    )
+    const body = encryptPayload(externalized.payload, passphrase)
     const fileUrl = joinUrl(config.url, config.remotePath)
+    const conditionalHeaders: Record<string, string> = {}
+    if (options?.ifMatch) conditionalHeaders['If-Match'] = options.ifMatch
+    else if (options?.ifNoneMatch) conditionalHeaders['If-None-Match'] = '*'
     const put = () =>
       this.request(fileUrl, {
         method: 'PUT',
         headers: {
           Authorization: auth,
           'Content-Type': 'application/json; charset=utf-8',
-          'Content-Length': String(Buffer.byteLength(body, 'utf8'))
+          'Content-Length': String(Buffer.byteLength(body, 'utf8')),
+          ...conditionalHeaders
         },
         body
       })
@@ -488,6 +559,11 @@ export class SyncService {
     if (res.status === 409 || res.status === 404) {
       await this.ensureParent(config.url, config.remotePath, auth)
       res = await put()
+    }
+    if (res.status === 412) throw new Error('SYNC_CONFLICT')
+    if (res.status === 428) {
+      // 部分 WebDAV 服务不支持条件头时要求先刷新 ETag；明确提示调用方重试
+      throw new Error('SYNC_CONFLICT')
     }
     if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有写入权限')
     if (res.status === 429 || res.status === 503) {

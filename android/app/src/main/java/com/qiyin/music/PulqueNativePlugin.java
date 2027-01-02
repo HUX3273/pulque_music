@@ -9,6 +9,9 @@ import android.content.ContentValues;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -2537,11 +2540,55 @@ public class PulqueNativePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /** 更新包签名必须与当前已安装应用完全一致，拒绝任何被替换/二次打包的 APK 进入安装器 */
+    private Set<String> signerFingerprints(PackageInfo info) {
+        Set<String> out = new HashSet<>();
+        try {
+            Signature[] sigs = null;
+            if (info != null) {
+                if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+                    sigs = info.signingInfo.hasMultipleSigners()
+                            ? info.signingInfo.getApkContentsSigners()
+                            : info.signingInfo.getSigningCertificateHistory();
+                }
+                if ((sigs == null || sigs.length == 0)) sigs = info.signatures;
+            }
+            if (sigs == null) return out;
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature sig : sigs) {
+                if (sig == null) continue;
+                byte[] digest = md.digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder();
+                for (byte b : digest) sb.append(String.format("%02x", b & 0xff));
+                out.add(sb.toString());
+                md.reset();
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private boolean verifyUpdateApkSignature(File file) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            PackageInfo current = pm.getPackageInfo(getContext().getPackageName(), PackageManager.GET_SIGNATURES);
+            PackageInfo archive = pm.getPackageArchiveInfo(file.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+            Set<String> expected = signerFingerprints(current);
+            Set<String> actual = signerFingerprints(archive);
+            return !expected.isEmpty() && expected.equals(actual);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @PluginMethod
     public void downloadUpdateApk(PluginCall call) {
         try {
             String url = call.getString("url");
             String fileName = sanitizeFileName(call.getString("fileName", "pulque-update.apk"));
+            String expectedSha256 = call.getString("expectedSha256", "");
+            Double expectedSizeRaw = call.getDouble("expectedSize", 0.0);
+            long expectedSize = expectedSizeRaw == null ? 0L : expectedSizeRaw.longValue();
             if (url == null || url.isEmpty()) {
                 call.reject("更新地址为空");
                 return;
@@ -2580,15 +2627,38 @@ public class PulqueNativePlugin extends Plugin {
                 }
                 InputStream in = response.body().byteStream();
                 FileOutputStream fos = new FileOutputStream(outFile);
-                byte[] buf = new byte[8192];
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[16384];
                 int n;
                 long total = 0;
                 while ((n = in.read(buf)) > 0) {
                     fos.write(buf, 0, n);
+                    md.update(buf, 0, n);
                     total += n;
                 }
+                fos.flush();
                 fos.close();
                 in.close();
+                if (expectedSize > 0 && total != expectedSize) {
+                    outFile.delete();
+                    call.reject("更新包大小校验失败，已删除临时文件");
+                    return;
+                }
+                if (expectedSha256 != null && !expectedSha256.isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : md.digest()) sb.append(String.format("%02x", b & 0xff));
+                    String actual = sb.toString();
+                    if (!actual.equalsIgnoreCase(expectedSha256.trim())) {
+                        outFile.delete();
+                        call.reject("更新包 SHA-256 校验失败，已拒绝安装");
+                        return;
+                    }
+                }
+                if (!verifyUpdateApkSignature(outFile)) {
+                    outFile.delete();
+                    call.reject("更新包签名与当前应用不一致，已拒绝安装");
+                    return;
+                }
                 JSObject ret = new JSObject();
                 ret.put("path", outFile.getAbsolutePath());
                 ret.put("size", total);
@@ -2612,6 +2682,10 @@ public class PulqueNativePlugin extends Plugin {
             File file = new File(path);
             if (!file.exists()) {
                 call.reject("安装包不存在");
+                return;
+            }
+            if (!verifyUpdateApkSignature(file)) {
+                call.reject("安装包签名校验失败，已拒绝打开安装器");
                 return;
             }
             if (Build.VERSION.SDK_INT >= 26 && !getContext().getPackageManager().canRequestPackageInstalls()) {

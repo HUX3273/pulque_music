@@ -10,6 +10,7 @@ import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, on
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
 import { applySourceOverride, logicalSongKey } from '@shared/songOverrides'
+import { normalizePlaybackTrack, planPlayAll, planPlayTrackSelection } from '@shared/playbackPlan'
 import { TRACKS_REMOVED_EVENT } from '@/lib/trackRemoval'
 import { toast } from './toast'
 
@@ -797,20 +798,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     const state = get()
     const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
-    const canonicalTrack = applySourceOverride(track, sourceOverrides)
+    const canonicalTrack = normalizePlaybackTrack(track, sourceOverrides)
+    const selection = planPlayTrackSelection({
+      track,
+      list,
+      queue: state.queue,
+      sourceOverrides
+    })
     if (list && list.length) {
-      const canonicalList = list.map((t) => applySourceOverride(t, sourceOverrides))
-      let idx = canonicalList.findIndex((t) => t.id === canonicalTrack.id && t.source === canonicalTrack.source)
-      let queue = canonicalList
-      if (idx < 0) {
-        idx = canonicalList.findIndex((t) => t.id === track.id)
-      }
-      if (idx < 0) {
-        queue = [...canonicalList, canonicalTrack]
-        idx = queue.length - 1
-      } else {
-        queue = canonicalList.map((t, i) => (i === idx ? { ...canonicalTrack } : t))
-      }
+      let queue = selection.queue
+      let idx = selection.index
       if (state.mode === 'shuffle' && queue.length > 1) {
         queue = shuffleQueueKeepingCurrent(canonicalTrack, queue)
         idx = 0
@@ -820,18 +817,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       await startTrack(idx, options?.startAt || 0)
       return
     }
-    const canonicalQueue = state.queue.map((t) => applySourceOverride(t, sourceOverrides))
-    const existing = canonicalQueue.findIndex((t) => t.id === canonicalTrack.id && t.source === canonicalTrack.source)
-    if (existing >= 0) {
-      canonicalQueue[existing] = { ...canonicalTrack }
-      set({ queue: canonicalQueue })
-      await startTrack(existing, options?.startAt || 0)
-      return
-    }
-    const queue = [...canonicalQueue, canonicalTrack]
-    const idx = queue.length - 1
-    set({ queue, currentIndex: idx })
-    await startTrack(idx, options?.startAt || 0)
+    set({ queue: selection.queue, currentIndex: selection.index })
+    await startTrack(selection.index, options?.startAt || 0)
   },
 
   playAll: async (list, startIndex = 0, mode) => {
@@ -842,10 +829,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       // 云端校准失败不阻塞播放
     }
     const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
-    const canonicalList = list.map((t) => applySourceOverride(t, sourceOverrides))
-    const idx = clamp(startIndex, 0, canonicalList.length - 1)
-    set({ queue: canonicalList, currentIndex: idx, ...(mode ? { mode } : {}) })
-    await startTrack(idx)
+    const selection = planPlayAll(list, startIndex, sourceOverrides)
+    set({ queue: selection.queue, currentIndex: selection.index, ...(mode ? { mode } : {}) })
+    await startTrack(selection.index)
   },
 
   shufflePlay: async (list) => {

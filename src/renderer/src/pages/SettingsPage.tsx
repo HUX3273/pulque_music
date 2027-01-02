@@ -28,6 +28,7 @@ import {
 import type { ApiTestResult, BackupData, DownloadQuality, Settings } from '@shared/types'
 import { QUALITY_OPTIONS } from '@shared/quality'
 import { maskCloudPhone } from '@shared/cloudPhone'
+import { validateBackupData } from '@shared/syncProtocol'
 import { useAppStore } from '@/store/app'
 import { useSettingsStore } from '@/store/settings'
 import { usePlayerStore } from '@/store/player'
@@ -132,6 +133,11 @@ export function SettingsPage() {
   const saveSyncConfig = useSyncStore((s) => s.saveConfig)
   const syncNow = useSyncStore((s) => s.syncNow)
   const logoutSync = useSyncStore((s) => s.logout)
+  const syncDiagnostics = useSyncStore((s) => s.diagnostics)
+  const syncSnapshotAt = useSyncStore((s) => s.snapshotAt)
+  const refreshSyncDiagnostics = useSyncStore((s) => s.refreshDiagnostics)
+  const clearSyncDiagnostics = useSyncStore((s) => s.clearDiagnostics)
+  const restoreSyncSnapshot = useSyncStore((s) => s.restoreLastSnapshot)
   const openLogin = useAppStore((s) => s.openLogin)
   const [syncAuto, setSyncAuto] = useState(true)
 
@@ -244,7 +250,7 @@ export function SettingsPage() {
       const lib = useLibraryStore.getState()
       const pl = usePlayerStore.getState()
       const data: BackupData = {
-        version: 1,
+        version: 2,
         exportedAt: Date.now(),
         settings,
         library: {
@@ -255,7 +261,14 @@ export function SettingsPage() {
           localTracks: lib.localTracks,
           localFolders: lib.localFolders,
           localFiles: lib.localFiles,
-          lastScanAt: lib.lastScanAt
+          localCleanupWhitelist: lib.localCleanupWhitelist || {},
+          lastScanAt: lib.lastScanAt,
+          syncMeta: lib.syncMeta || {},
+          lyricOverrides: lib.lyricOverrides || {},
+          coverOverrides: lib.coverOverrides || {},
+          sourceOverrides: lib.sourceOverrides || {},
+          lyricOffsets: lib.lyricOffsets || {},
+          dailyPlays: lib.dailyPlays || {}
         },
         player: {
           queue: pl.queue,
@@ -289,9 +302,14 @@ export function SettingsPage() {
         toast.error('导入备份失败', res.error || '文件格式不正确')
         return
       }
-      const ok = window.confirm('导入备份会覆盖当前的设置、歌单、喜欢列表与播放队列，确定继续吗？')
+      const validation = validateBackupData(res.data)
+      if (!validation.ok || !validation.data) {
+        toast.error('导入备份失败', validation.errors.join('；') || '备份文件已损坏')
+        return
+      }
+      const ok = window.confirm('导入备份会覆盖当前的设置、歌单、喜欢列表、手动封面/歌词/音源覆盖与播放队列，确定继续吗？')
       if (!ok) return
-      const data = res.data
+      const data = validation.data as BackupData
       if (data.settings) {
         const nextSettings: Settings = { ...settings, ...data.settings }
         update(nextSettings)
@@ -301,7 +319,10 @@ export function SettingsPage() {
       if (data.player) {
         usePlayerStore.getState().hydrate(data.player, data.settings || settings)
       }
-      toast.success('备份导入成功', '设置、歌单与播放队列已恢复')
+      toast.success(
+        '备份导入成功',
+        validation.warnings.length ? `已恢复设置、曲库与播放队列（${validation.warnings[0]}）` : '设置、曲库、云端覆盖与播放队列已完整恢复'
+      )
     } catch (err) {
       toast.error('导入备份失败', safeError(err))
     } finally {
@@ -792,6 +813,51 @@ export function SettingsPage() {
                     <LogOut size={15} />
                     退出登录
                   </button>
+                </div>
+
+                <div className="sync-diagnostics">
+                  <div className="sync-diagnostics-head">
+                    <strong>同步诊断</strong>
+                    <div className="sync-diagnostics-actions">
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={refreshSyncDiagnostics}>
+                        <RefreshCw size={13} />刷新
+                      </button>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={clearSyncDiagnostics} disabled={!syncDiagnostics.length}>
+                        清空记录
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={!syncSnapshotAt || syncing}
+                        onClick={() => {
+                          if (!window.confirm('恢复上次同步前的本机快照？恢复后下一次同步会重新与云端合并。')) return
+                          restoreSyncSnapshot()
+                            .then((res) => (res.ok ? toast.success('已恢复同步前备份', res.message) : toast.error('恢复失败', res.message)))
+                            .catch((err) => toast.error('恢复失败', safeError(err)))
+                        }}
+                      >
+                        <RotateCcw size={13} />恢复同步前备份
+                      </button>
+                    </div>
+                  </div>
+                  {syncDiagnostics.length ? (
+                    <div className="sync-diagnostics-list">
+                      {[...syncDiagnostics]
+                        .reverse()
+                        .slice(0, 8)
+                        .map((d, index) => (
+                          <div key={`${d.at}-${index}`} className={d.ok ? 'sync-diagnostics-item ok' : 'sync-diagnostics-item fail'}>
+                            <span>{formatDateTime(d.at)}</span>
+                            <strong>{d.message}</strong>
+                            <em>
+                              {d.durationMs}ms{d.conflictRetries ? ` · 冲突重试 ${d.conflictRetries} 次` : ''}
+                            </em>
+                          </div>
+                        ))}
+                    </div>
+                  ) : (
+                    <div className="sync-diagnostics-empty">暂无同步记录</div>
+                  )}
                 </div>
               </>
             ) : (

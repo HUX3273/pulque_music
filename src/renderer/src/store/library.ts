@@ -10,6 +10,8 @@ import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
 import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { SYNC_SETTING_KEYS } from '@shared/syncProtocol'
+const SYNC_SETTING_KEY_SET = new Set<string>(SYNC_SETTING_KEYS as string[])
 
 function emitFavoriteAdded(tracks: Track[]): void {
   if (!tracks.length || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
@@ -86,7 +88,7 @@ interface LibraryState extends LibraryData {
   addLocalFiles: (files: string[]) => void
   removeLocalTrack: (trackId: string, removeFromCollections?: boolean) => void
   replaceAll: (data: Partial<LibraryData>) => void
-  touchSettings: () => void
+  touchSettings: (keys?: string[]) => void
   applySyncData: (data: {
     favorites: Track[]
     playlists: UserPlaylist[]
@@ -1050,9 +1052,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     persistNow()
   },
-  touchSettings: () => {
+  touchSettings: (keys) => {
     const meta = get().syncMeta || {}
-    set({ syncMeta: { ...meta, settingsUpdatedAt: Date.now() } })
+    const now = Date.now()
+    const nextSettingsMeta = { ...(meta.settingsMeta || {}) }
+    if (Array.isArray(keys) && keys.length) {
+      let changed = false
+      for (const key of keys) {
+        if (!SYNC_SETTING_KEY_SET.has(key)) continue
+        nextSettingsMeta[key] = now
+        changed = true
+      }
+      if (!changed) return
+    } else {
+      for (const key of SYNC_SETTING_KEYS) nextSettingsMeta[key] = now
+    }
+    set({ syncMeta: { ...meta, settingsUpdatedAt: now, settingsMeta: nextSettingsMeta } })
     schedulePersist()
   },
   enrichLocalTrack: (oldTrack, patch) => {

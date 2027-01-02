@@ -27621,5 +27621,136 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
   color: rgba(var(--player-fg-rgb, 232, 255, 251), 0.62);
 }
 
+/* ===== 1.9.0 云同步诊断中心 / 音源健康度 / 完整备份 ===== */
+.px-cloud-diag-panel {
+  margin: 8px 0 10px;
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+}
+.px-cloud-diag-actions,
+.px-cloud-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.px-cloud-backup-actions {
+  padding: 4px 0 2px;
+}
+.px-cloud-diag-actions button,
+.px-cloud-backup-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(244, 252, 249, 0.9);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.16s ease, transform 0.16s ease, opacity 0.16s ease;
+}
+.px-cloud-diag-actions button:active,
+.px-cloud-backup-actions button:active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.11);
+}
+.px-cloud-diag-actions button:disabled,
+.px-cloud-backup-actions button:disabled {
+  opacity: 0.38;
+}
+.px-cloud-diag-subtitle {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgba(224, 246, 238, 0.55);
+}
+.px-cloud-health {
+  margin-bottom: 4px;
+}
+.px-cloud-health-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12px;
+  color: rgba(237, 248, 244, 0.82);
+}
+.px-cloud-health-row strong {
+  min-width: 62px;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+.px-cloud-health-row span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #9ff3d4;
+  background: rgba(68, 214, 158, 0.14);
+}
+.px-cloud-health-row.open span {
+  color: #ffca8b;
+  background: rgba(255, 149, 72, 0.16);
+}
+.px-cloud-health-row em {
+  margin-left: auto;
+  font-style: normal;
+  color: rgba(223, 240, 235, 0.5);
+  white-space: nowrap;
+}
+.px-cloud-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.px-cloud-diag-item {
+  display: flex;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.px-cloud-diag-item > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.px-cloud-diag-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: #7fe7c0;
+}
+.px-cloud-diag-item.fail .px-cloud-diag-icon {
+  color: #ff9b8f;
+}
+.px-cloud-diag-item strong {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgba(244, 251, 249, 0.9);
+  word-break: break-word;
+}
+.px-cloud-diag-item em {
+  font-size: 10.5px;
+  font-style: normal;
+  color: rgba(224, 240, 235, 0.46);
+}
+.px-cloud-diag-empty {
+  padding: 10px 0 2px;
+  font-size: 12px;
+  color: rgba(224, 240, 235, 0.48);
+  text-align: center;
+}
+
 
 

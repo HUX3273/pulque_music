@@ -417,6 +417,7 @@ export function installMobileShim(): void {
       bestCover: (track: any, size = 1000) => callApi('bestCover', track, size),
       coverCandidates: (track: any, size = 1000) => callApi('coverCandidates', track, size),
       playUrl: (track: any, br: number, forceRefresh = false) => callApi('playUrl', track, br, forceRefresh),
+      sourceHealth: () => callApi('sourceHealthSnapshot'),
       prefetch: (track: any, br: number) => {
         callApi('prefetch', track, br).catch(() => undefined)
         return Promise.resolve(true)
@@ -745,7 +746,7 @@ export function installMobileShim(): void {
       test: (input?: any) => mobileSync.test(input),
       pull: () => mobileSync.pull(),
       remoteMeta: () => mobileSync.remoteMeta(),
-      push: (payload: any) => mobileSync.push(payload),
+      push: (payload: any, options?: any) => mobileSync.push(payload, options),
       setLastSync: (ts: number) => mobileSync.setLastSync(ts),
       logout: () => mobileSync.logout()
     },

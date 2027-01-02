@@ -297,3 +297,42 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 - `hasReversedBilingual` / `hasUntranslatedForeignEvidence` 识别中→日/韩/英反向双语；`applyBilingualDirection` 支持整体翻转且保留显式中文歌原文（`hintScript==='zh'`）；混合日文/英文副歌使用 `swapAllReversed` 一次性处理。
 - 新增测试：`tests/unit/sync-cross-device.test.ts`（13 例）覆盖跨源逻辑身份、封面/歌词查找、歌词墓碑压过旧端、换源不嵌套键、旧歌词键迁移、本地元数据修正迁移、历史跨源合并/墓碑/删除恢复、搜索历史事件、歌单并发改名+加歌与删歌墓碑、store 逐曲事件；`tests/unit/lrc.test.ts` 增补 6 个日文反向/正常/中文歌保护/全汉字日文歌名/LRC 头元信息用例。
 - 验收：全部 38 文件 / 232 用例通过；模拟器 1.8.10 实测云端历史点击对齐封面/歌词/音源/偏移、本地 LRC 日文方向、收藏删除跨端防复活均通过（详见 `docs/mobile-qa-acceptance.md` 第 10 节）。
+
+## 11. 1.9.0 地基加固：同步协议 v2、诊断中心、备份 v2、更新校验与性能预算
+
+### 云同步协议 v2 领域内核（`src/shared/syncProtocol.ts`、`src/shared/types.ts`）
+- `validateAndMigrateSyncPayload`：所有远端载荷先校验/迁移到 `schemaVersion: 2`，旧 v1 载荷无损升级；非法顶层、缺失字段、损坏条目自动清洗兜底，不再把损坏数据直接写入本地。
+- `mergeSettingsByField` + `SyncMeta.settingsMeta`：设置按字段维度记录修改时间，字段独立合并；同键同时间戳用稳定序列化值决胜，保证多端合并交换律/结合律/幂等。`settings.update(patch)` 与 `library.touchSettings` 自动写入字段时间戳。
+- `CoverOverride.blob` + `SyncCoverBlobRef`：手动封面 data URL 通过 `externalizeCoverOverrides` 外置为 `covers/<sha256>.json`（`coverBlobRemotePath`），同步前上传、读取时 `hydrateCoverOverrides` 下载还原并校验 SHA-256；上传失败保留 data URL 不丢封面。
+- `pruneSyncTombstones`：删除墓碑 60 天 TTL 自动压缩（仅回收真实 epoch 时间戳，兼容旧测试合成时间戳）；收藏/历史/搜索/歌单墓碑保留必要记录。
+- `validateBackupData`：完整备份 v2 校验与升级入口；非法备份拒绝导入。
+- `summarizeSyncPayload`：同步载荷摘要，用于诊断与体积统计。
+
+### 同步传输与诊断（`store/sync.ts`、`main/sync.ts`、`mobile/sync.ts`、`preload/index.ts`）
+- 上传带条件头 `If-Match: <etag>` / `If-None-Match: *`；桌面/安卓传输遇到 HTTP 412/428 抛出 `SYNC_CONFLICT`；`syncNow` 最多自动重新拉取、合并、重试 3 次并记录 `conflictRetries`。
+- 合并逻辑使用确定性稳定序列化决胜：封面/音源/歌词覆盖/偏移按最新时间+稳定值决胜；收藏按 `favoriteMeta.addedAt` 倒序、同时间按 key 排序；历史同时间稳定决胜；歌单曲目按 `(addedAt, 逻辑键)` 排序；歌单 meta/order 仅对语义字段决胜；`canonicalTrack` 去除冗余 `overrideKey`。
+- 同步前快照：`qiyin_sync_snapshot_v1` / `qiyin_sync_snapshot_meta_v1`（4,000,000 字符上限），`restoreLastSnapshot` 可一键恢复；切换账号/退出登录/重新保存配置会清空快照。
+- 诊断环形日志：`qiyin_sync_diagnostics_v1` 最多 50 条，记录模式、耗时、收发字节、冲突重试次数、设备 ID；`refreshDiagnostics` / `clearDiagnostics` 可刷新/清空。
+- 移动端与桌面端云同步界面均新增「同步诊断」折叠面板：刷新、清空记录、恢复同步前备份、音源健康度列表、最近诊断记录；移动端新增完整备份导出/导入（未登录页面也可用）与恢复备份二次确认。
+- 音源健康 IPC：`window.pulque.api.sourceHealth()`（桌面 `api:sourceHealth`、移动 shim 透传）。
+
+### 音源健康熔断（`src/shared/sourceHealth.ts`、`main/api.ts`、`mobile/api.ts`）
+- 连续失败 3 次熔断 30 秒，之后指数退避至上限 5 分钟；任意一次成功立即清零恢复。`planOrder` 将熔断源排到最后，`available` 有健康源时跳过熔断源；`getPlayUrl` 主/备源尝试均记录成功、失败与耗时，主源熔断时不再等待备援窗口（`graceMs=0`）。
+
+### 播放领域纯逻辑（`src/shared/playbackPlan.ts`、`store/player.ts`）
+- `normalizePlaybackTrack`、`planPlayTrackSelection`、`planPlayAll` 接管起播/队列选择规划；`reducePlaybackMachine` 定义 idle/loading/playing/paused/ended/error 与 buffering/requestId 生命周期；`playTrack` / `playAll` 已接入。
+
+### 更新包安全校验（`PulqueNativePlugin.java`、`mobile/native.ts`、`mobile/sync.ts`）
+- `downloadUpdateApk` 接收 `expectedSha256` / `expectedSize`，边下载边计算 SHA-256，校验大小与哈希，失败删除临时 APK 并 reject。
+- `verifyUpdateApkSignature`：安装前用 `PackageManager.GET_SIGNATURES` 比较当前应用与更新包签名证书 SHA-256 集合，不一致拒绝安装；`installApk` 安装前再次校验。
+- `MobileUpdateInfo.sha256` 从更新清单 `sha256` 读取并透传；桌面端原有 SHA-256 校验保留。
+
+### 性能预算与审计（`src/shared/perfBudget.ts`、`scripts/android-perf-audit.ps1`）
+- `computeFrameStats`（p50/p95/p99/max/卡顿占比）、`evaluatePerfBudget`、`startFrameMonitor`、`DEFAULT_MOBILE_PERF_BUDGET`（p95≤24ms、jankRatio≤8%、启动≤2500ms、PSS≤420MB）。
+- `scripts/android-perf-audit.ps1`：adb 冷启动解析 `TotalTime`，首页滑动后从 `dumpsys gfxinfo framestats` 动态映射列名计算帧间隔 p50/p95/jank，读取 `dumpsys meminfo` 的 PSS，可输出 JSON 与 `-Enforce` 门禁；脚本会预先授予危险权限避免系统权限弹窗遮住应用导致采集不到帧。
+
+### 工程化（`scripts/*`、`ci/github-actions-ci.yml`、`package.json`）
+- 版本单源：`scripts/version.mjs` 校验/同步 `package.json`、`package-lock.json` 两处与 `android/app/build.gradle` 的 `versionName`/`versionCode`；命令 `npm run version:check`、`npm run version:set -- <x.y.z> <versionCode>`。
+- 静态检查：`npm run check:static` 校验 `src/shared` 不依赖 renderer/main/mobile/Electron/Capacitor/React，扫描硬编码 GitHub/WebDAV 凭据与测试遗留 DEBUG 输出。
+- 发布单入口：`scripts/release-android.ps1 -Version 1.9.0 -VersionCode 61 -NotesFile docs/release-notes/1.9.0.txt`，凭据只从 `PQ_WEBDAV_BASE` / `PQ_WEBDAV_AUTH` / `PQ_GITHUB_PUSH` 环境变量读取；顺序执行版本校验、静态检查、typecheck、test、cap sync、Gradle release、生成含 sha256/size 的清单、curl PUT、回读 APK 哈希与清单并校验。
+- CI 模板：`ci/github-actions-ci.yml` 在 Node 20 上执行 `npm ci`、版本校验、静态检查、typecheck、test、桌面生产构建。因当前发布使用的 GitHub PAT 未授予 `workflow` 权限，模板暂存于 `ci/` 目录；具备 workflow 权限的维护者将其复制到 `.github/workflows/ci.yml` 即自动启用。

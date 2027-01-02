@@ -9,6 +9,7 @@ import type {
   Settings,
   SourceOverride,
   SyncConfigInput,
+  SyncDiagnosticEntry,
   SyncPayload,
   SyncStatus,
   SyncTestResult,
@@ -16,6 +17,15 @@ import type {
   Track,
   UserPlaylist
 } from '@shared/types'
+import {
+  SYNC_SCHEMA_VERSION,
+  mergeSettingsByField,
+  pickSyncSettings,
+  pruneSyncTombstones,
+  sha256Hex,
+  summarizeSyncPayload,
+  validateAndMigrateSyncPayload
+} from '@shared/syncProtocol'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
 import {
@@ -37,47 +47,7 @@ import { collectTracksFromSyncData, logicalSongKey } from '@shared/songOverrides
 import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
 import { applySourceOverride } from './library'
 
-const SYNC_SETTING_KEYS: (keyof Settings)[] = [
-  'theme',
-  'accent',
-  'playQuality',
-  'defaultQuality',
-  'downloadConcurrency',
-  'embedCover',
-  'embedLyrics',
-  'saveLrcFile',
-  'autoPlayNext',
-  'preferLocal',
-  'desktopLyricFontSize',
-  'desktopLyricColor',
-  'desktopLyricOpacity',
-  'desktopLyricShowTranslation',
-  'reduceMotion',
-  'showRightPanel',
-  'autoResumeDownloads',
-  'avatar',
-  'displayName',
-  'lyricsFontSize',
-  'lyricsAutoScroll',
-  'lyricColor',
-  'playerBgEffect',
-  'enabledSources',
-  'musicFreeUrl',
-  'aiLabEnabled',
-  'aiBaseUrl',
-  'aiModel'
-]
-
-function pickSettings(settings: Partial<Settings> | undefined): Partial<Settings> {
-  const out: Partial<Settings> = {}
-  if (!settings) return out
-  for (const key of SYNC_SETTING_KEYS) {
-    if (settings[key] !== undefined) {
-      ;(out as any)[key] = settings[key]
-    }
-  }
-  return out
-}
+const pickSettings = pickSyncSettings
 
 function trackKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}:${track.id}`
@@ -142,23 +112,62 @@ function mergeSearchHistoryMeta(
   remote: Record<string, SearchHistoryMetaEntry> | undefined
 ): Record<string, SearchHistoryMetaEntry> {
   const out: Record<string, SearchHistoryMetaEntry> = {}
-  const put = (key: string, entry: SearchHistoryMetaEntry | undefined) => {
-    if (!key || !entry) return
-    const normalized: SearchHistoryMetaEntry = {
-      ...(entry.addedAt ? { addedAt: Number(entry.addedAt) } : {}),
-      ...(entry.removedAt ? { removedAt: Number(entry.removedAt) } : {})
+  const keys = new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])
+  for (const key of [...keys].sort()) {
+    if (!key) continue
+    const l = (local || {})[key]
+    const r = (remote || {})[key]
+    const addedAt = Math.max(Number(l?.addedAt) || 0, Number(r?.addedAt) || 0)
+    const removedAt = Math.max(Number(l?.removedAt) || 0, Number(r?.removedAt) || 0)
+    if (!addedAt && !removedAt) continue
+    out[key] = {
+      ...(addedAt ? { addedAt } : {}),
+      ...(removedAt ? { removedAt } : {})
     }
-    const prev = out[key]
-    if (!prev) {
-      out[key] = normalized
-      return
-    }
-    const prevAt = Math.max(prev.addedAt || 0, prev.removedAt || 0)
-    const nextAt = Math.max(normalized.addedAt || 0, normalized.removedAt || 0)
-    if (nextAt > prevAt || (nextAt === prevAt && normalized.removedAt && !prev.removedAt)) out[key] = normalized
   }
-  for (const [key, entry] of Object.entries(local || {})) put(key, entry)
-  for (const [key, entry] of Object.entries(remote || {})) put(key, entry)
+  return out
+}
+
+/** 稳定序列化（对象键排序），用于时间戳相同的冲突兜底决胜，保证合并交换律/幂等性 */
+function stableSerialized(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableSerialized).join(',')}]`
+  const obj = value as Record<string, unknown>
+  return `{${Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableSerialized(obj[k])}`)
+    .join(',')}}`
+}
+
+function pickNewerByUpdatedAt<T extends { updatedAt?: number }>(a: T, b: T): T {
+  return pickDeterministicByTime(a, b, Number(a?.updatedAt) || 0, Number(b?.updatedAt) || 0)
+}
+
+function pickDeterministicByTime<T>(a: T, b: T, at: number, bt: number): T {
+  if (bt !== at) return bt > at ? b : a
+  const as = stableSerialized(a)
+  const bs = stableSerialized(b)
+  return bs > as ? b : a
+}
+
+function mergeNewestEntryMap<T extends { updatedAt?: number }>(
+  local: Record<string, T> | undefined,
+  remote: Record<string, T> | undefined,
+  accept?: (value: T) => boolean
+): Record<string, T> {
+  const out: Record<string, T> = {}
+  const keys = new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])
+  for (const key of [...keys].sort()) {
+    const l = (local || {})[key]
+    const r = (remote || {})[key]
+    const lv = l && (!accept || accept(l)) ? l : undefined
+    const rv = r && (!accept || accept(r)) ? r : undefined
+    if (!lv && !rv) continue
+    if (!lv) out[key] = rv as T
+    else if (!rv) out[key] = lv
+    else out[key] = pickNewerByUpdatedAt(lv, rv)
+  }
   return out
 }
 
@@ -171,24 +180,19 @@ function mergePlaylistTrackMeta(
   remote: Record<string, { addedAt?: number; removedAt?: number }> | undefined
 ): Record<string, { addedAt?: number; removedAt?: number }> {
   const out: Record<string, { addedAt?: number; removedAt?: number }> = {}
-  const put = (key: string, entry: { addedAt?: number; removedAt?: number } | undefined) => {
-    if (!key || !entry) return
-    const normalized = {
-      ...(entry.addedAt ? { addedAt: Number(entry.addedAt) } : {}),
-      ...(entry.removedAt ? { removedAt: Number(entry.removedAt) } : {})
+  const keys = new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])
+  for (const key of [...keys].sort()) {
+    const l = (local || {})[key] || {}
+    const r = (remote || {})[key] || {}
+    // 添加/删除事件分别取最大时间戳：并发加歌与删歌按各自事件先后判定，满足交换律/幂等
+    const addedAt = Math.max(Number(l.addedAt) || 0, Number(r.addedAt) || 0)
+    const removedAt = Math.max(Number(l.removedAt) || 0, Number(r.removedAt) || 0)
+    if (!addedAt && !removedAt) continue
+    out[key] = {
+      ...(addedAt ? { addedAt } : {}),
+      ...(removedAt ? { removedAt } : {})
     }
-    const prev = out[key]
-    if (!prev) {
-      out[key] = normalized
-      return
-    }
-    const prevAt = Math.max(prev.addedAt || 0, prev.removedAt || 0)
-    const nextAt = Math.max(normalized.addedAt || 0, normalized.removedAt || 0)
-    // 同一毫秒冲突时删除优先，避免被旧端重新加回
-    if (nextAt > prevAt || (nextAt === prevAt && normalized.removedAt && !prev.removedAt)) out[key] = normalized
   }
-  for (const [key, entry] of Object.entries(local || {})) put(key, entry)
-  for (const [key, entry] of Object.entries(remote || {})) put(key, entry)
   return out
 }
 
@@ -198,17 +202,46 @@ function mergePlaylistRecord(
   sourceOverrides: Record<string, SourceOverride>,
   canonicalTrack: (track: Track) => Track
 ): UserPlaylist {
-  const base = remoteP.updatedAt > localP.updatedAt ? remoteP : localP
-  const orderSource = (remoteP.orderUpdatedAt || 0) > (localP.orderUpdatedAt || 0) ? remoteP : localP
+  const base = pickDeterministicByTime(localP, remoteP, localP.updatedAt || 0, remoteP.updatedAt || 0)
+  const orderKeysOf = (p: UserPlaylist): string[] =>
+    (p.tracks || []).map((t) => historyLogicalKey(canonicalTrack(t), sourceOverrides))
+  const orderValueKey = (p: UserPlaylist): string =>
+    stableSerialized({ order: p.order ?? null, orderKeys: orderKeysOf(p) })
+  const pickOrderSource = (): UserPlaylist => {
+    const la = localP.orderUpdatedAt || 0
+    const ra = remoteP.orderUpdatedAt || 0
+    if (ra !== la) return ra > la ? remoteP : localP
+    const lv = orderValueKey(localP)
+    const rv = orderValueKey(remoteP)
+    return rv > lv ? remoteP : localP
+  }
+  const orderSource = pickOrderSource()
   const localMetaAt = localP.metaUpdatedAt || 0
   const remoteMetaAt = remoteP.metaUpdatedAt || 0
-  const metaSource = localMetaAt || remoteMetaAt ? (remoteMetaAt >= localMetaAt ? remoteP : localP) : base
+  const metaValueKey = (p: UserPlaylist): string =>
+    stableSerialized({ name: p.name ?? '', description: p.description ?? null, cover: p.cover ?? null })
+  const metaSource = (() => {
+    if (!localMetaAt && !remoteMetaAt) return base
+    if (remoteMetaAt !== localMetaAt) return remoteMetaAt > localMetaAt ? remoteP : localP
+    return metaValueKey(remoteP) > metaValueKey(localP) ? remoteP : localP
+  })()
 
   const hasTrackMeta = Boolean(Object.keys(localP.trackMeta || {}).length || Object.keys(remoteP.trackMeta || {}).length)
+  const minCreated = Math.min(localP.createdAt || Number.MAX_SAFE_INTEGER, remoteP.createdAt || Number.MAX_SAFE_INTEGER)
+  const mergedCreatedAt = Number.isFinite(minCreated) ? minCreated : base.createdAt
+  const mergedUpdatedAt = Math.max(localP.updatedAt || 0, remoteP.updatedAt || 0)
+  const metaUpdatedAt = localMetaAt || remoteMetaAt ? Math.max(localMetaAt, remoteMetaAt) : undefined
   if (!hasTrackMeta) {
     // 旧版数据没有逐曲事件：沿用整条歌单最新 updatedAt 覆盖旧顺序的兼容策略
+    // 仍需合并歌单元信息时间与最大 updatedAt，保证三端合并满足结合律
     return {
       ...base,
+      name: metaSource.name ?? base.name,
+      description: metaSource.description,
+      cover: metaSource.cover,
+      createdAt: mergedCreatedAt,
+      updatedAt: mergedUpdatedAt,
+      ...(metaUpdatedAt ? { metaUpdatedAt } : {}),
       order: orderSource.order ?? base.order,
       orderUpdatedAt: orderSource.orderUpdatedAt ?? base.orderUpdatedAt
     }
@@ -217,14 +250,17 @@ function mergePlaylistRecord(
   const mergedMeta = mergePlaylistTrackMeta(localP.trackMeta, remoteP.trackMeta)
   const tracksByKey = new Map<string, Track>()
   const keyOf = (track: Track): string => historyLogicalKey(canonicalTrack(track), sourceOverrides)
-  const addCandidate = (track: Track, prefer = false) => {
+  // 曲目元数据候选也使用稳定序列化决胜，避免入参顺序影响产物
+  const addCandidate = (track: Track) => {
     if (!track) return
-    const key = keyOf(track)
+    const candidate = canonicalTrack(track)
+    const key = keyOf(candidate)
     if (!key) return
-    if (prefer || !tracksByKey.has(key)) tracksByKey.set(key, canonicalTrack(track))
+    const existing = tracksByKey.get(key)
+    if (!existing || stableSerialized(candidate) > stableSerialized(existing)) tracksByKey.set(key, candidate)
   }
-  for (const t of base.tracks || []) addCandidate(t, true)
   for (const t of orderSource.tracks || []) addCandidate(t)
+  for (const t of base.tracks || []) addCandidate(t)
   for (const t of [...(localP.tracks || []), ...(remoteP.tracks || [])]) addCandidate(t)
 
   const isActive = (key: string): boolean => {
@@ -235,31 +271,26 @@ function mergePlaylistRecord(
     if (removedAt > addedAt) return false
     return tracksByKey.has(key)
   }
-  const included = new Set<string>()
-  const tracks: Track[] = []
-  const pushKey = (key: string) => {
-    if (!key || included.has(key) || !isActive(key)) return
-    const track = tracksByKey.get(key)
-    if (!track) return
-    included.add(key)
-    tracks.push(track)
-  }
-  for (const t of orderSource.tracks || []) pushKey(keyOf(t))
-  for (const t of base.tracks || []) pushKey(keyOf(t))
-  for (const key of [...tracksByKey.keys()].sort((a, b) => (mergedMeta[a]?.addedAt || 0) - (mergedMeta[b]?.addedAt || 0))) {
-    pushKey(key)
-  }
+  // 歌单内曲目本身没有手动拖拽排序（现有 UI 仅按加入顺序展示）；
+  // 统一按 (addedAt, 逻辑键) 排序，任何三端合并顺序都会收敛到同一结果，
+  // 同时保留用户加歌的先后顺序语义。
+  const orderedKeys = [...tracksByKey.keys()]
+    .filter(isActive)
+    .sort((a, b) => {
+      const diff = (mergedMeta[a]?.addedAt || 0) - (mergedMeta[b]?.addedAt || 0)
+      return diff || a.localeCompare(b)
+    })
+  const tracks: Track[] = orderedKeys.map((key) => tracksByKey.get(key) as Track)
 
-  const minCreated = Math.min(localP.createdAt || Number.MAX_SAFE_INTEGER, remoteP.createdAt || Number.MAX_SAFE_INTEGER)
   return {
     ...base,
     name: metaSource.name ?? base.name,
     description: metaSource.description,
     cover: metaSource.cover,
     tracks,
-    createdAt: Number.isFinite(minCreated) ? minCreated : base.createdAt,
-    updatedAt: Math.max(localP.updatedAt || 0, remoteP.updatedAt || 0),
-    ...(localMetaAt || remoteMetaAt ? { metaUpdatedAt: Math.max(localMetaAt, remoteMetaAt) } : {}),
+    createdAt: mergedCreatedAt,
+    updatedAt: mergedUpdatedAt,
+    ...(metaUpdatedAt ? { metaUpdatedAt } : {}),
     order: orderSource.order ?? base.order,
     orderUpdatedAt: orderSource.orderUpdatedAt ?? base.orderUpdatedAt,
     trackMeta: mergedMeta
@@ -281,9 +312,30 @@ function cyrb53(input: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
+function canonicalCoverForFingerprint(entry: CoverOverride): unknown {
+  const url = String(entry?.url || '')
+  const hash = entry?.blob?.hash || (url.startsWith('data:') ? sha256Hex(url) : '')
+  return {
+    ref: hash ? `blob:${hash}` : url,
+    sourceLabel: entry?.sourceLabel || '',
+    updatedAt: entry?.updatedAt || 0,
+    manual: entry?.manual === true ? true : entry?.manual === false ? false : undefined
+  }
+}
+
+function canonicalCoverMapForFingerprint(overrides: Record<string, CoverOverride> | undefined): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(overrides || {})
+      .map(([key, value]) => [key, canonicalCoverForFingerprint(value)] as const)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+  )
+}
+
 function fingerprint(payload: SyncPayload): string {
   const canonical = JSON.stringify({
+    schemaVersion: payload.schemaVersion || 1,
     settingsUpdatedAt: payload.settingsUpdatedAt,
+    settingsMeta: payload.settingsMeta || {},
     data: {
       favorites: payload.data.favorites,
       playlists: payload.data.playlists,
@@ -293,9 +345,7 @@ function fingerprint(payload: SyncPayload): string {
       lyricOverrides: Object.fromEntries(
         Object.entries(payload.data.lyricOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
       ),
-      coverOverrides: Object.fromEntries(
-        Object.entries(payload.data.coverOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
-      ),
+      coverOverrides: canonicalCoverMapForFingerprint(payload.data.coverOverrides),
       sourceOverrides: Object.fromEntries(
         Object.entries(payload.data.sourceOverrides || {}).sort(([a], [b]) => a.localeCompare(b))
       ),
@@ -335,10 +385,12 @@ function buildLocalPayload(status: SyncStatus | null): SyncPayload {
   const lyricOverrides = canonicalizeLyricOverrides(lib.lyricOverrides, localTracksForOverrides, sourceOverrides)
   return {
     version: 1,
+    schemaVersion: SYNC_SCHEMA_VERSION,
     updatedAt: Date.now(),
     deviceId: status?.config.deviceId || 'local',
     deviceName: status?.config.deviceName,
     settingsUpdatedAt: meta.settingsUpdatedAt || 0,
+    settingsMeta: meta.settingsMeta || {},
     data: {
       favorites,
       playlists: lib.playlists.map(toSyncPlaylist),
@@ -365,24 +417,50 @@ function mergeFavoriteMeta(
   local: Record<string, FavoriteMetaEntry>,
   remote: Record<string, FavoriteMetaEntry>
 ): Record<string, FavoriteMetaEntry> {
-  const out: Record<string, FavoriteMetaEntry> = { ...local }
-  for (const [key, r] of Object.entries(remote)) {
-    const l = out[key]
+  const out: Record<string, FavoriteMetaEntry> = {}
+  const keys = new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])
+  for (const key of [...keys].sort()) {
+    const l = local[key]
+    const r = remote[key]
     if (!l) {
-      out[key] = r
+      if (r) out[key] = r
       continue
     }
-    const lt = Math.max(l.addedAt || 0, l.removedAt || 0)
-    const rt = Math.max(r.addedAt || 0, r.removedAt || 0)
-    if (rt > lt) out[key] = r
+    if (!r) {
+      out[key] = l
+      continue
+    }
+    // addedAt / removedAt 分别取最大事件时间；曲目快照来自较晚事件，时间相同则稳定序列化决胜
+    const addedAt = Math.max(Number(l.addedAt) || 0, Number(r.addedAt) || 0)
+    const removedAt = Math.max(Number(l.removedAt) || 0, Number(r.removedAt) || 0)
+    const lAt = Math.max(Number(l.addedAt) || 0, Number(l.removedAt) || 0)
+    const rAt = Math.max(Number(r.addedAt) || 0, Number(r.removedAt) || 0)
+    let snapshot: Track | undefined
+    if (rAt > lAt) snapshot = r.track || l.track
+    else if (lAt > rAt) snapshot = l.track || r.track
+    else if (l.track && r.track) snapshot = stableSerialized(r.track) > stableSerialized(l.track) ? r.track : l.track
+    else snapshot = l.track || r.track
+    out[key] = {
+      addedAt,
+      ...(removedAt ? { removedAt } : {}),
+      ...(snapshot ? { track: snapshot } : {})
+    }
   }
   return out
 }
 
+export interface MergePayloadOptions {
+  /** 便于单元测试/属性测试注入确定性时间；默认 Date.now() */
+  now?: number
+  /** 墓碑 TTL（毫秒），默认 60 天 */
+  ttlMs?: number
+}
+
 export function mergePayloads(
   local: SyncPayload,
-  remote: SyncPayload
-): { payload: SyncPayload; settingsFromRemote: boolean } {
+  remote: SyncPayload,
+  options: MergePayloadOptions = {}
+): { payload: SyncPayload; settingsFromRemote: boolean; settingsMeta: Record<string, number>; remoteWonSettingsKeys: string[] } {
   const deletedPlaylists: Record<string, number> = { ...(local.tombstones.deletedPlaylists || {}) }
   for (const [id, ts] of Object.entries(remote.tombstones.deletedPlaylists || {})) {
     if (!deletedPlaylists[id] || ts > deletedPlaylists[id]) deletedPlaylists[id] = ts
@@ -405,27 +483,31 @@ export function mergePayloads(
   //    反之，较新的收藏会把旧墓碑标记为已覆盖，以后不再误删。
   // 3. 自愈：元数据里最后一次事件是“收藏”（带曲目快照）但收藏列表里没有这首歌
   //    （历史版本合并 bug 丢过收藏），且没有更新的取消记录时，恢复这条收藏。
-  // Manual cover / source overrides: per-song cloud data, newest updatedAt wins.
-  const coverOverrides: Record<string, CoverOverride> = { ...(local.data.coverOverrides || {}) }
-  for (const [key, value] of Object.entries(remote.data.coverOverrides || {})) {
-    if (!value || typeof value !== 'object') continue
-    const existing = coverOverrides[key]
-    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) coverOverrides[key] = value
-  }
-  const sourceOverrides: Record<string, SourceOverride> = { ...(local.data.sourceOverrides || {}) }
-  for (const [key, value] of Object.entries(remote.data.sourceOverrides || {})) {
-    if (!value || !value.track) continue
-    const existing = sourceOverrides[key]
-    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) sourceOverrides[key] = value
-  }
+  // Manual cover / source / lyric / offset overrides: per-song newest updatedAt wins,
+  // deterministic tie-break keeps merge commutative and idempotent.
+  const coverOverrides = mergeNewestEntryMap<CoverOverride>(local.data.coverOverrides, remote.data.coverOverrides, Boolean)
+  const sourceOverrides = mergeNewestEntryMap<SourceOverride>(
+    local.data.sourceOverrides,
+    remote.data.sourceOverrides,
+    (value) => Boolean(value && value.track)
+  )
   // 每首歌的歌词快慢调整：同为歌曲元信息，按 updatedAt 最新者生效（0 复位记录也参与合并）
-  const lyricOffsets: Record<string, LyricOffsetOverride> = { ...(local.data.lyricOffsets || {}) }
-  for (const [key, value] of Object.entries(remote.data.lyricOffsets || {})) {
-    if (!value || typeof value.offsetMs !== 'number') continue
-    const existing = lyricOffsets[key]
-    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) lyricOffsets[key] = value
+  const lyricOffsets = mergeNewestEntryMap<LyricOffsetOverride>(
+    local.data.lyricOffsets,
+    remote.data.lyricOffsets,
+    (value) => Boolean(value && typeof value.offsetMs === 'number')
+  )
+  const canonicalTrack = (track: Track): Track => {
+    const resolved = applySourceOverride(track, sourceOverrides)
+    // 冗余的 overrideKey（等于当前曲目自身的逻辑身份）不参与同步，避免不同端
+    // 有的带字段、有的靠默认计算导致合并结果不一致（属性测试：结合律）。
+    const direct = songIdentityKey(resolved)
+    if (resolved.overrideKey && direct && resolved.overrideKey === direct) {
+      const { overrideKey: _drop, ...rest } = resolved
+      return rest as Track
+    }
+    return resolved
   }
-  const canonicalTrack = (track: Track): Track => applySourceOverride(track, sourceOverrides)
 
   // Playlists: merge by id; per-track add/remove events preserve concurrent edits from
   // different devices (new version), legacy playlists fall back to newest whole-playlist wins.
@@ -445,19 +527,32 @@ export function mergePayloads(
       const ao = a.order ?? Number.MAX_SAFE_INTEGER
       const bo = b.order ?? Number.MAX_SAFE_INTEGER
       if (ao !== bo) return ao - bo
-      return b.updatedAt - a.updatedAt
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+      return a.id.localeCompare(b.id)
     })
     .map(toSyncPlaylist)
 
-  const favMap = new Map<string, Track>()
-  for (const t of local.data.favorites || []) {
-    const c = canonicalTrack(t)
-    favMap.set(favoriteTrackKey(c), c)
+  // Favorites: gather candidates from both sides and choose deterministically per key so
+  // merge(local, remote) === merge(remote, local) even when metadata differs slightly.
+  const favCandidates = new Map<string, Track[]>()
+  for (const source of [local.data.favorites || [], remote.data.favorites || []]) {
+    for (const t of source) {
+      const c = canonicalTrack(t)
+      const key = favoriteTrackKey(c)
+      const list = favCandidates.get(key)
+      if (list) list.push(c)
+      else favCandidates.set(key, [c])
+    }
   }
-  for (const t of remote.data.favorites || []) {
-    const c = canonicalTrack(t)
-    const key = favoriteTrackKey(c)
-    if (!favMap.has(key)) favMap.set(key, c)
+  const favMap = new Map<string, Track>()
+  for (const key of [...favCandidates.keys()].sort()) {
+    const list = favCandidates.get(key)!
+    // 首选字段更完整/稳定序列化更大者，保证不同端到达顺序不影响结果
+    let chosen = list[0]
+    for (let i = 1; i < list.length; i++) {
+      if (stableSerialized(list[i]) > stableSerialized(chosen)) chosen = list[i]
+    }
+    favMap.set(key, chosen)
   }
 
   const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
@@ -576,7 +671,15 @@ export function mergePayloads(
     }
   }
 
-  const favorites = [...favMap.values()].map(toSyncLocalTrack)
+  // 收藏排序必须与合并入参顺序无关：按收藏事件时间倒序（新收藏在前），同时间按稳定键排序。
+  const favorites = [...favMap.entries()]
+    .sort(([ka, a], [kb, b]) => {
+      const ta = favoriteAddedTime(mergedFavoriteMeta, a, ka, alignedIndex)
+      const tb = favoriteAddedTime(mergedFavoriteMeta, b, kb, alignedIndex)
+      if (tb !== ta) return tb - ta
+      return ka.localeCompare(kb)
+    })
+    .map(([, track]) => toSyncLocalTrack(track))
 
   // History: union by logical song identity (not source:id), so the same song played from a
   // different source/device doesn't duplicate; newest playedAt wins, playCount max; respect
@@ -594,17 +697,30 @@ export function mergePayloads(
       histMap.set(logicalKey, mapped)
       return
     }
-    const newer = mapped.playedAt > existing.playedAt ? mapped : existing
+    // 同一时间戳时以稳定序列化曲目信息决胜，避免到达顺序影响结果（交换律）
+    const newer =
+      mapped.playedAt > existing.playedAt
+        ? mapped
+        : mapped.playedAt < existing.playedAt
+          ? existing
+          : stableSerialized(mapped.track) > stableSerialized(existing.track)
+            ? mapped
+            : existing
     histMap.set(logicalKey, {
       ...newer,
-      id: existing.id,
+      id: mapped.playedAt === existing.playedAt ? (existing.id <= mapped.id ? existing.id : mapped.id) : newer.id,
       playedAt: Math.max(existing.playedAt, mapped.playedAt),
       playCount: Math.max(existing.playCount || 1, mapped.playCount || 1)
     })
   }
   for (const e of local.data.history || []) addHistory(e)
   for (const e of remote.data.history || []) addHistory(e)
-  const history = toSyncHistory([...histMap.values()].sort((a, b) => b.playedAt - a.playedAt).slice(0, 300))
+  const history = toSyncHistory(
+    [...histMap.entries()]
+      .sort(([ka, a], [kb, b]) => b.playedAt - a.playedAt || ka.localeCompare(kb))
+      .map(([, entry]) => entry)
+      .slice(0, 300)
+  )
 
   // Search history: merge per-keyword latest add/remove event; legacy entries without meta
   // keep the old union behavior, while explicit removals/clears never resurrect from old devices.
@@ -621,24 +737,29 @@ export function mergePayloads(
   }
   const searchSeen = new Set<string>()
   const searchHistory: string[] = []
-  for (const keyword of [...(local.data.searchHistory || []), ...(remote.data.searchHistory || [])]) {
-    if (!keyword || searchSeen.has(keyword)) continue
+  // 按最近一次添加/删除事件时间倒序排列，时间相同按关键词稳定排序：与两端合并顺序无关
+  const keywordTime = (keyword: string): number => {
+    const meta = searchHistoryMetaOut[keyword]
+    return Math.max(Number(meta?.addedAt) || 0, Number(meta?.removedAt) || 0)
+  }
+  const searchCandidates = [...new Set([...(local.data.searchHistory || []), ...(remote.data.searchHistory || [])])]
+    .filter((keyword): keyword is string => typeof keyword === 'string' && Boolean(keyword))
+    .sort((a, b) => keywordTime(b) - keywordTime(a) || a.localeCompare(b))
+  for (const keyword of searchCandidates) {
+    if (searchSeen.has(keyword)) continue
     searchSeen.add(keyword)
     if (!searchKeywordActive(keyword)) continue
     searchHistory.push(keyword)
     if (searchHistory.length >= 12) break
   }
 
-  // Settings: newer settingsUpdatedAt wins for syncable keys
-  const localSettingsAt = local.settingsUpdatedAt || 0
-  const remoteSettingsAt = remote.settingsUpdatedAt || 0
-  const settingsFromRemote = remoteSettingsAt > localSettingsAt
-  const localSettings = pickSettings(local.data.settings)
-  const remoteSettings = pickSettings(remote.data.settings)
-  const settings = settingsFromRemote
-    ? { ...localSettings, ...remoteSettings }
-    : { ...remoteSettings, ...localSettings }
-  const settingsUpdatedAt = Math.max(localSettingsAt, remoteSettingsAt)
+  // Settings: per-field last-writer-wins (newer per-key timestamp; deterministic tie-break),
+  // so concurrent edits to different settings keys on different devices never clobber each other.
+  const settingsMerge = mergeSettingsByField(local, remote)
+  const settings = settingsMerge.settings
+  const settingsMeta = settingsMerge.settingsMeta
+  const settingsUpdatedAt = settingsMerge.settingsUpdatedAt
+  const settingsFromRemote = settingsMerge.settingsFromRemote
 
   const mergedPlaylists = playlists.map((p) => {
     let changed = false
@@ -652,15 +773,11 @@ export function mergePayloads(
 
   // Lyric overrides: merge newest record per key (删除墓碑也参与合并), then migrate legacy
   // source:id / localSyncId keys to the stable logical song identity key.
-  const rawLyricOverrides: Record<string, LyricOverride> = {}
-  for (const [key, value] of Object.entries(local.data.lyricOverrides || {})) {
-    if (isUsableLyricOverrideRecord(value)) rawLyricOverrides[key] = value
-  }
-  for (const [key, value] of Object.entries(remote.data.lyricOverrides || {})) {
-    if (!isUsableLyricOverrideRecord(value)) continue
-    const existing = rawLyricOverrides[key]
-    if (!existing || (value.updatedAt || 0) > (existing.updatedAt || 0)) rawLyricOverrides[key] = value
-  }
+  const rawLyricOverrides = mergeNewestEntryMap<LyricOverride>(
+    local.data.lyricOverrides,
+    remote.data.lyricOverrides,
+    (value) => isUsableLyricOverrideRecord(value)
+  )
   const lyricTracks: Track[] = [
     ...favorites,
     ...mergedPlaylists.flatMap((p) => p.tracks || []),
@@ -670,34 +787,41 @@ export function mergePayloads(
   ]
   const lyricOverrides = canonicalizeLyricOverrides(rawLyricOverrides, lyricTracks, sourceOverrides)
 
-  return {
-    payload: {
-      version: 1,
-      updatedAt: Date.now(),
-      deviceId: local.deviceId,
-      deviceName: local.deviceName,
-      settingsUpdatedAt,
-      data: {
-        favorites,
-        playlists: mergedPlaylists,
-        history,
-        searchHistory,
-        settings,
-        lyricOverrides,
-        coverOverrides,
-        sourceOverrides,
-        lyricOffsets
-      },
-      tombstones: {
-        deletedPlaylists,
-        favoriteMeta: mergedFavoriteMeta,
-        historyClearedAt,
-        historyRemoved,
-        searchHistoryClearedAt,
-        searchHistoryMeta: searchHistoryMetaOut
-      }
+  const mergedPayload: SyncPayload = {
+    version: 1,
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    updatedAt: Math.max(Date.now(), local.updatedAt || 0, remote.updatedAt || 0),
+    deviceId: local.deviceId,
+    deviceName: local.deviceName,
+    settingsUpdatedAt,
+    settingsMeta,
+    data: {
+      favorites,
+      playlists: mergedPlaylists,
+      history,
+      searchHistory,
+      settings,
+      lyricOverrides,
+      coverOverrides,
+      sourceOverrides,
+      lyricOffsets
     },
-    settingsFromRemote
+    tombstones: {
+      deletedPlaylists,
+      favoriteMeta: mergedFavoriteMeta,
+      historyClearedAt,
+      historyRemoved,
+      searchHistoryClearedAt,
+      searchHistoryMeta: searchHistoryMetaOut
+    }
+  }
+  // TTL 压缩：回收超过保留期的墓碑，避免云端同步文件随使用年限无限膨胀
+  const compacted = pruneSyncTombstones(mergedPayload, options.now ?? Date.now(), options.ttlMs)
+  return {
+    payload: compacted,
+    settingsFromRemote,
+    settingsMeta,
+    remoteWonSettingsKeys: settingsMerge.remoteWonKeys
   }
 }
 
@@ -709,6 +833,7 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
     searchHistory: payload.data.searchHistory || [],
     syncMeta: {
       settingsUpdatedAt: payload.settingsUpdatedAt || 0,
+      settingsMeta: payload.settingsMeta || {},
       deletedPlaylists: payload.tombstones.deletedPlaylists || {},
       favoriteMeta: payload.tombstones.favoriteMeta || {},
       historyClearedAt: payload.tombstones.historyClearedAt,
@@ -721,6 +846,8 @@ function applyPayload(payload: SyncPayload, settingsFromRemote: boolean): void {
     sourceOverrides: payload.data.sourceOverrides || {},
     lyricOffsets: payload.data.lyricOffsets || {}
   })
+  // 字段级合并后 payload.data.settings 已包含本端与云端各自最新的设置；仅当云端有胜出键时写回，
+  // 避免本地未变化时触发无意义的设置持久化与自动同步循环。
   if (settingsFromRemote) {
     useSettingsStore.getState().applyRemote(pickSettings(payload.data.settings))
   }
@@ -734,6 +861,7 @@ function clearLocalCloudData(): void {
     searchHistory: [],
     syncMeta: {
       settingsUpdatedAt: 0,
+      settingsMeta: {},
       deletedPlaylists: {},
       favoriteMeta: {},
       historyClearedAt: 0,
@@ -840,10 +968,122 @@ async function inspectRemoteMeta(): Promise<{ exists: boolean; version?: string 
   }
 }
 
+const DIAGNOSTICS_KEY = 'qiyin_sync_diagnostics_v1'
+const SNAPSHOT_KEY = 'qiyin_sync_snapshot_v1'
+const SNAPSHOT_META_KEY = 'qiyin_sync_snapshot_meta_v1'
+const MAX_DIAGNOSTIC_ENTRIES = 50
+const MAX_SNAPSHOT_CHARS = 4_000_000
+
+function errorMessage(err: unknown): string {
+  if (!err) return '未知错误'
+  const raw = String((err as any)?.message || err)
+  // Electron/Android 桥可能把错误包装成 "Error invoking remote method 'sync:push': Error: SYNC_CONFLICT"
+  if (raw.includes('SYNC_CONFLICT')) return '云端已被其他设备更新，正在重新合并'
+  return raw
+}
+
+function isConflictError(err: unknown): boolean {
+  const raw = String((err as any)?.message || err || '')
+  return raw.includes('SYNC_CONFLICT') || /HTTP 412\b/.test(raw)
+}
+
+function loadDiagnosticsFromStorage(): SyncDiagnosticEntry[] {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(DIAGNOSTICS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((e) => e && typeof e === 'object' && typeof e.at === 'number' && typeof e.message === 'string')
+      .slice(-MAX_DIAGNOSTIC_ENTRIES) as SyncDiagnosticEntry[]
+  } catch {
+    return []
+  }
+}
+
+function appendDiagnostic(entry: SyncDiagnosticEntry): SyncDiagnosticEntry[] {
+  const list = [...loadDiagnosticsFromStorage(), entry].slice(-MAX_DIAGNOSTIC_ENTRIES)
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(DIAGNOSTICS_KEY, JSON.stringify(list))
+  } catch {
+    // ignore storage quota
+  }
+  return list
+}
+
+function readSnapshotMeta(): { scope: string; at: number } | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(SNAPSHOT_META_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed.at !== 'number' || typeof parsed.scope !== 'string') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function saveSyncSnapshot(scope: string, payload: SyncPayload): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    const at = Date.now()
+    const text = JSON.stringify({ scope, at, payload })
+    if (text.length > MAX_SNAPSHOT_CHARS) return false
+    localStorage.setItem(SNAPSHOT_KEY, text)
+    localStorage.setItem(SNAPSHOT_META_KEY, JSON.stringify({ scope, at }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clearSyncSnapshot(): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.removeItem(SNAPSHOT_KEY)
+    localStorage.removeItem(SNAPSHOT_META_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+function readSyncSnapshot(scope: string): { at: number; payload: SyncPayload } | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(SNAPSHOT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || parsed.scope !== scope || !parsed.payload) return null
+    const validation = validateAndMigrateSyncPayload(parsed.payload)
+    if (!validation.ok || !validation.payload) return null
+    return { at: Number(parsed.at) || 0, payload: validation.payload }
+  } catch {
+    return null
+  }
+}
+
+function pushOptionsForMeta(meta: { exists: boolean; etag?: string } | null): { ifMatch?: string; ifNoneMatch?: boolean } {
+  if (!meta) return {}
+  if (!meta.exists) return { ifNoneMatch: true }
+  return meta.etag ? { ifMatch: meta.etag } : {}
+}
+
+function validatedRemotePayload(raw: unknown): SyncPayload {
+  const validation = validateAndMigrateSyncPayload(raw)
+  if (!validation.ok || !validation.payload) {
+    throw new Error(`云端同步数据格式异常，已拒绝覆盖本地数据（${validation.errors.join('；') || '未知错误'}）`)
+  }
+  return validation.payload
+}
+
 interface SyncState {
   status: SyncStatus | null
   syncing: boolean
   lastMessage: string
+  diagnostics: SyncDiagnosticEntry[]
+  snapshotAt: number | null
   loadStatus: () => Promise<SyncStatus>
   login: (input: { phone: string; password: string }) => Promise<{ status: SyncStatus; switched: boolean }>
   saveConfig: (input: SyncConfigInput) => Promise<SyncStatus>
@@ -853,14 +1093,21 @@ interface SyncState {
     options?: { auto?: boolean; startup?: boolean; interactive?: boolean }
   ) => Promise<{ ok: boolean; message: string }>
   logout: () => Promise<SyncStatus>
+  refreshDiagnostics: () => void
+  clearDiagnostics: () => void
+  restoreLastSnapshot: () => Promise<{ ok: boolean; message: string }>
   scheduleAutoSync: () => void
   startAutoSync: () => () => void
 }
+
+const initialSnapshotMeta = readSnapshotMeta()
 
 export const useSyncStore = create<SyncState>((set, get) => ({
   status: null,
   syncing: false,
   lastMessage: '',
+  diagnostics: loadDiagnosticsFromStorage(),
+  snapshotAt: initialSnapshotMeta?.at ?? null,
 
   loadStatus: async () => {
     const status = await window.pulque.sync.status()
@@ -870,15 +1117,19 @@ export const useSyncStore = create<SyncState>((set, get) => ({
 
   login: async (input) => {
     const result = await window.pulque.sync.login(input)
-    if (result.switched) clearLocalCloudData()
-    set({ status: result.status, lastMessage: '' })
+    if (result.switched) {
+      clearLocalCloudData()
+      clearSyncSnapshot()
+    }
+    set({ status: result.status, lastMessage: '', ...(result.switched ? { snapshotAt: null } : {}) })
     resetCheckpoint()
     return result
   },
 
   saveConfig: async (input) => {
     const status = await window.pulque.sync.saveConfig(input)
-    set({ status })
+    clearSyncSnapshot()
+    set({ status, snapshotAt: null })
     resetCheckpoint()
     return status
   },
@@ -892,6 +1143,29 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     // 必须在任何 await 之前占位，否则启动瞬间两个并发触发会同时通过上面的检查，
     // 各自拉取/上传完整同步文件，既费流量又会互相覆盖 checkpoint。
     set({ syncing: true, lastMessage: '' })
+    const startedAt = Date.now()
+    let conflictRetries = 0
+    let downloadedBytes = 0
+    let uploadedBytes = 0
+    let snapshotSaved = false
+
+    const done = (message: string, ok = true, detail?: string) => {
+      const entry: SyncDiagnosticEntry = {
+        at: Date.now(),
+        mode,
+        ok,
+        message,
+        durationMs: Date.now() - startedAt,
+        ...(downloadedBytes ? { downloadedBytes } : {}),
+        ...(uploadedBytes ? { uploadedBytes } : {}),
+        ...(conflictRetries ? { conflictRetries } : {}),
+        deviceId: get().status?.config.deviceId,
+        ...(detail ? { detail: detail.slice(0, 400) } : {})
+      }
+      set({ lastMessage: message, diagnostics: appendDiagnostic(entry) })
+      return { ok, message }
+    }
+
     try {
       let status = get().status
       if (!status) status = await get().loadStatus()
@@ -899,153 +1173,245 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         throw new Error('请先登录 PQ 云账号（账号 + 密码）')
       }
       hydrateCheckpoint(status)
-      if (mode === 'push') {
-        const local = buildLocalPayload(status)
-        await window.pulque.sync.push(local)
-        await window.pulque.sync.setLastSync(Date.now())
-        const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
-        const metaAfter = await inspectRemoteMeta()
-        if (metaAfter?.exists && metaAfter.version) lastRemoteVersion = metaAfter.version
-        persistCheckpoint()
-        const message = '已上传到云端'
-        set({ lastMessage: message })
-        return { ok: true, message }
-      }
-      if (mode === 'pull') {
+      const scope = checkpointScope || syncScopeOf(status)
+
+      const pullRemote = async () => {
         const remote = await window.pulque.sync.pull()
-        if (!remote.exists || !remote.payload) throw new Error('云端还没有同步数据')
-        applyPayload(remote.payload, true)
-        await window.pulque.sync.setLastSync(Date.now())
-        const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
-        const metaAfter = await inspectRemoteMeta()
-        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
-        persistCheckpoint()
-        const message = '已从云端恢复数据'
-        set({ lastMessage: message })
-        return { ok: true, message }
-      }
-      // merge：先用 HEAD/PROPFIND 查云端版本，未变化时零正文下载。
-      // 自动云同步仍然保留，而且每 90~150 秒轮询只消耗一个极小的元信息请求；
-      // 只有云端真的被其他设备更新，或需要首次建立基线时才下载完整同步文件。
-      const remoteMeta = await inspectRemoteMeta()
-      const localNow = buildLocalPayload(status)
-      const localFp = fingerprint(localNow)
-      const localDirty = !lastSyncedHash || localFp !== lastSyncedHash
-      if (remoteMeta && remoteMeta.exists && lastRemoteVersion && remoteMeta.version === lastRemoteVersion) {
-        if (!localDirty) {
-          await window.pulque.sync.setLastSync(Date.now())
-          await get().loadStatus()
-          const message = '已是最新，云端无变化'
-          set({ lastMessage: message })
-          return { ok: true, message }
+        if (remote.exists && remote.payload) {
+          try {
+            downloadedBytes += JSON.stringify(remote.payload).length
+          } catch {
+            // approximate only
+          }
         }
-        // 云端没变、只有本地新增了改动：直接合并上传本地，无需先下载 1.9MB 再合并。
-        await window.pulque.sync.push(localNow)
+        return remote
+      }
+
+      const doPush = async (payload: SyncPayload, meta: { exists: boolean; etag?: string } | null) => {
+        const res = await window.pulque.sync.push(payload, pushOptionsForMeta(meta))
+        if (res && typeof res.bytes === 'number' && res.bytes > 0) uploadedBytes += res.bytes
+      }
+
+      const snapshotBeforeApply = () => {
+        if (snapshotSaved) return
+        snapshotSaved = true
+        const saved = saveSyncSnapshot(scope, buildLocalPayload(status!))
+        if (saved) set({ snapshotAt: readSnapshotMeta()?.at ?? Date.now() })
+      }
+
+      const finalize = async (message: string) => {
         await window.pulque.sync.setLastSync(Date.now())
         const latest = await get().loadStatus()
         lastSyncedHash = fingerprint(buildLocalPayload(latest))
         const metaAfter = await inspectRemoteMeta()
         if (metaAfter?.exists && metaAfter.version) lastRemoteVersion = metaAfter.version
+        else if (metaAfter && !metaAfter.exists) lastRemoteVersion = ''
         persistCheckpoint()
-        const message = '同步完成，云端已更新'
-        set({ lastMessage: message })
-        return { ok: true, message }
+        return done(message)
       }
-      // 其他设备在频繁改动云端但本地并无新改动时，自动同步对完整正文拉取做冷却，
-      // 避免每次轮询/每次冷启动都下载整份 1~2MB 同步文件（手动同步不受限）。
-      if (
-        options?.auto &&
-        !options?.interactive &&
-        !localDirty &&
-        remoteMeta &&
-        remoteMeta.exists &&
-        lastPullAt &&
-        Date.now() - lastPullAt < AUTO_PULL_COOLDOWN_MS
-      ) {
-        const message = '云端有更新，稍后自动同步'
-        set({ lastMessage: message })
-        return { ok: true, message }
-      }
-      // 冷启动后的首次自动检查只做轻量 HEAD：确认云端有更新也不在刚打开软件时拉整份正文，
-      // 留给之后的常规轮询/用户操作触发，保证“打开软件”阶段几乎零流量。
-      if (options?.startup && !localDirty && remoteMeta && remoteMeta.exists) {
-        const message = '检测到云端更新，稍后自动同步'
-        set({ lastMessage: message })
-        return { ok: true, message }
-      }
-      const remote = await window.pulque.sync.pull()
-      lastPullAt = Date.now()
-      // 必须在网络请求返回之后再读取本地状态：pull() 期间用户新点的收藏、歌单改动
-      // 如果用在请求前拍的旧快照去合并并 applyPayload，会被整体覆盖丢失（读-改-写竞态）。
-      const local = buildLocalPayload(status)
-      if (!remote.exists || !remote.payload) {
-        await window.pulque.sync.push(local)
-        await window.pulque.sync.setLastSync(Date.now())
-        const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
-        const metaAfter = await inspectRemoteMeta()
-        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
-        persistCheckpoint()
-        const message = '云端暂无数据，已上传本地数据'
-        set({ lastMessage: message })
-        return { ok: true, message }
-      }
-      const localUnchanged = Boolean(lastSyncedHash && fingerprint(local) === lastSyncedHash)
-      if (localUnchanged) {
-        // 本地自上次同步后没有任何改动，云端变化来自其他设备：
-        // 直接采用云端数据并落盘，不再把本地旧顺序/元数据差异合并后回传，
-        // 否则每次启动都会重新上传一份“合并结果”，云端版本永远在变、流量永远停不下来。
-        applyPayload(remote.payload, true)
-        await window.pulque.sync.setLastSync(Date.now())
-        const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
-        lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
-        if (!lastRemoteVersion) {
-          const metaAfter = await inspectRemoteMeta()
-          lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+
+      if (mode === 'push') {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const meta = await inspectRemoteMeta()
+          let payloadToPush = buildLocalPayload(status)
+          if (attempt > 0) {
+            // 条件写入失败（其他设备并发修改云端）：重新拉取合并，绝不静默覆盖对端改动
+            const remote = await pullRemote()
+            if (remote.exists && remote.payload) {
+              const remotePayload = validatedRemotePayload(remote.payload)
+              const merged = mergePayloads(buildLocalPayload(status), remotePayload)
+              snapshotBeforeApply()
+              applyPayload(merged.payload, merged.settingsFromRemote)
+              payloadToPush = merged.payload
+            }
+          }
+          try {
+            await doPush(payloadToPush, meta)
+            return await finalize('已上传到云端')
+          } catch (err) {
+            if (isConflictError(err) && attempt < 2) {
+              conflictRetries += 1
+              continue
+            }
+            throw err
+          }
         }
-        persistCheckpoint()
-        const message = '已从云端更新'
-        set({ lastMessage: message })
-        return { ok: true, message }
+        throw new Error('云端同步冲突重试次数过多，请稍后重试')
       }
-      // mergePayloads 与 applyPayload 在同一个同步执行片段里完成，中间没有 await，
-      // 不会再有本地写入插入其间。
-      const { payload, settingsFromRemote } = mergePayloads(local, remote.payload)
-      const mergedFp = fingerprint(payload)
-      const remoteFp = fingerprint(remote.payload)
-      applyPayload(payload, settingsFromRemote)
-      if (mergedFp === remoteFp) {
-        await window.pulque.sync.setLastSync(Date.now())
-        const latest = await get().loadStatus()
-        lastSyncedHash = fingerprint(buildLocalPayload(latest))
-        const metaAfter = await inspectRemoteMeta()
-        lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
-        persistCheckpoint()
-        const message = '已是最新，无需上传'
-        set({ lastMessage: message })
-        return { ok: true, message }
+
+      if (mode === 'pull') {
+        const remote = await pullRemote()
+        if (!remote.exists || !remote.payload) throw new Error('云端还没有同步数据')
+        const remotePayload = validatedRemotePayload(remote.payload)
+        snapshotBeforeApply()
+        applyPayload(remotePayload, true)
+        return await finalize('已从云端恢复数据')
       }
-      await window.pulque.sync.push(payload)
-      await window.pulque.sync.setLastSync(Date.now())
-      const latest = await get().loadStatus()
-      lastSyncedHash = fingerprint(buildLocalPayload(latest))
-      const metaAfter = await inspectRemoteMeta()
-      lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
-      persistCheckpoint()
-      const message = '同步完成，云端与本地已合并'
-      set({ lastMessage: message })
-      return { ok: true, message }
+
+      // merge：先用 HEAD/PROPFIND 查云端版本，未变化时零正文下载；
+      // 写入使用 ETag 条件 PUT（If-Match / If-None-Match），并发冲突时自动重新拉取合并重试。
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const remoteMeta = await inspectRemoteMeta()
+        const localNow = buildLocalPayload(status)
+        const localFp = fingerprint(localNow)
+        const localDirty = !lastSyncedHash || localFp !== lastSyncedHash
+
+        if (attempt === 0 && remoteMeta && remoteMeta.exists && lastRemoteVersion && remoteMeta.version === lastRemoteVersion) {
+          if (!localDirty) {
+            await window.pulque.sync.setLastSync(Date.now())
+            await get().loadStatus()
+            return done('已是最新，云端无变化')
+          }
+          // 云端没变、只有本地新增了改动：直接条件上传本地，无需先下载整份再合并。
+          try {
+            await doPush(localNow, remoteMeta)
+            return await finalize('同步完成，云端已更新')
+          } catch (err) {
+            if (isConflictError(err) && attempt < 2) {
+              conflictRetries += 1
+              continue
+            }
+            throw err
+          }
+        }
+
+        if (attempt === 0) {
+          // 其他设备在频繁改动云端但本地并无新改动时，自动同步对完整正文拉取做冷却，
+          // 避免每次轮询/每次冷启动都下载整份同步文件（手动同步不受限）。
+          if (
+            options?.auto &&
+            !options?.interactive &&
+            !localDirty &&
+            remoteMeta &&
+            remoteMeta.exists &&
+            lastPullAt &&
+            Date.now() - lastPullAt < AUTO_PULL_COOLDOWN_MS
+          ) {
+            return done('云端有更新，稍后自动同步')
+          }
+          // 冷启动后的首次自动检查只做轻量 HEAD：确认云端有更新也不在刚打开软件时拉整份正文。
+          if (options?.startup && !localDirty && remoteMeta && remoteMeta.exists) {
+            return done('检测到云端更新，稍后自动同步')
+          }
+        }
+
+        const remote = await pullRemote()
+        lastPullAt = Date.now()
+        // 必须在网络请求返回之后再读取本地状态：pull() 期间用户新点的收藏、歌单改动
+        // 如果用在请求前拍的旧快照去合并并 applyPayload，会被整体覆盖丢失（读-改-写竞态）。
+        const local = buildLocalPayload(status)
+        if (!remote.exists || !remote.payload) {
+          try {
+            await doPush(local, remoteMeta)
+            return await finalize('云端暂无数据，已上传本地数据')
+          } catch (err) {
+            if (isConflictError(err) && attempt < 2) {
+              conflictRetries += 1
+              continue
+            }
+            throw err
+          }
+        }
+        const remotePayload = validatedRemotePayload(remote.payload)
+        const localUnchanged = Boolean(lastSyncedHash && fingerprint(local) === lastSyncedHash)
+        if (localUnchanged) {
+          // 本地自上次同步后没有任何改动，云端变化来自其他设备：
+          // 直接采用云端数据并落盘，不再把本地旧顺序/元数据差异合并后回传。
+          snapshotBeforeApply()
+          applyPayload(remotePayload, true)
+          lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
+          if (!lastRemoteVersion) {
+            const metaAfter = await inspectRemoteMeta()
+            lastRemoteVersion = metaAfter?.exists && metaAfter.version ? metaAfter.version : ''
+          }
+          return await finalize('已从云端更新')
+        }
+        // mergePayloads 与 applyPayload 在同一个同步执行片段里完成，中间没有 await，
+        // 不会再有本地写入插入其间。
+        const { payload, settingsFromRemote } = mergePayloads(local, remotePayload)
+        const mergedFp = fingerprint(payload)
+        const remoteFp = fingerprint(remotePayload)
+        snapshotBeforeApply()
+        applyPayload(payload, settingsFromRemote)
+        if (mergedFp === remoteFp) {
+          lastRemoteVersion = remoteMeta?.exists && remoteMeta.version ? remoteMeta.version : ''
+          return await finalize('已是最新，无需上传')
+        }
+        try {
+          await doPush(payload, remoteMeta)
+          return await finalize('同步完成，云端与本地已合并')
+        } catch (err) {
+          if (isConflictError(err) && attempt < 2) {
+            conflictRetries += 1
+            continue
+          }
+          throw err
+        }
+      }
+      throw new Error('云端同步冲突重试次数过多，请稍后重试')
+    } catch (err) {
+      const message = errorMessage(err)
+      done(message, false, message === String((err as any)?.message || err) ? '' : String((err as any)?.message || err))
+      throw err
     } finally {
       set({ syncing: false })
     }
   },
 
+  refreshDiagnostics: () => {
+    set({ diagnostics: loadDiagnosticsFromStorage(), snapshotAt: readSnapshotMeta()?.at ?? null })
+  },
+
+  clearDiagnostics: () => {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(DIAGNOSTICS_KEY)
+    } catch {
+      // ignore
+    }
+    set({ diagnostics: [] })
+  },
+
+  restoreLastSnapshot: async () => {
+    try {
+      let status = get().status
+      if (!status) status = await get().loadStatus()
+      const scope = syncScopeOf(status)
+      const snap = readSyncSnapshot(scope)
+      if (!snap) return { ok: false, message: '没有可恢复的同步前备份' }
+      applyPayload(snap.payload, true)
+      const message = `已恢复到 ${new Date(snap.at).toLocaleString()} 的同步前数据`
+      const entry: SyncDiagnosticEntry = {
+        at: Date.now(),
+        mode: 'restore',
+        ok: true,
+        message,
+        durationMs: 0,
+        deviceId: status.config.deviceId
+      }
+      set({ diagnostics: appendDiagnostic(entry), lastMessage: message })
+      // 恢复后本地与云端可能不同，清空基线让下一次同步做完整合并，而不是把恢复数据当“未改动”
+      lastSyncedHash = null
+      persistCheckpoint()
+      return { ok: true, message }
+    } catch (err) {
+      const message = errorMessage(err)
+      set({
+        diagnostics: appendDiagnostic({
+          at: Date.now(),
+          mode: 'restore',
+          ok: false,
+          message,
+          durationMs: 0
+        })
+      })
+      return { ok: false, message }
+    }
+  },
+
   logout: async () => {
     const status = await window.pulque.sync.logout()
-    set({ status, lastMessage: '' })
+    clearSyncSnapshot()
+    set({ status, lastMessage: '', snapshotAt: null })
     resetCheckpoint()
     return status
   },

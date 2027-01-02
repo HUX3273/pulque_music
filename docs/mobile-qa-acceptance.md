@@ -85,3 +85,28 @@
 - **日文歌词方向（本地 LRC）**：向 `/sdcard/Music/PQTest/` 推送 `Lemon - 米津玄師.wav` + 同目录同名 `.lrc`（中文译文行在前、日文原文行在后，同时间戳成对）；重新扫描后本地页出现 `米津玄師 / Lemon / 0:14`；播放并进入全屏播放器，当前行 DOM 为 `lyric-text=どれほどよかったでしょう` / `lyric-translation=那该有多好`（日文大字、中文小字，方向正确）。
 - **收藏删除跨端防复活**：在模拟器收藏页取消喜欢目标歌曲 → 前台同步后服务器 payload 收藏仅剩 `QA 歌单曲`，并写入 `favoriteMeta["flac:40602735"].removedAt` 墓碑；随后向服务器重新 PUT 设备 A 旧 payload（收藏含 `Lemon`、无墓碑），模拟器前台再次合并后收藏仍保持 1 首 `QA 歌单曲`，旧端未复活已删除收藏。
 - **自动化**：`npm run typecheck` 通过；`npm test` 38 文件 / 232 用例全部通过（含新增 `tests/unit/sync-cross-device.test.ts` 13 例与 `tests/unit/lrc.test.ts` 新增 6 例日文方向用例）。
+
+## 11. 1.9.0 地基加固验收（同步协议 v2 / 诊断与快照 / 更新校验 / 性能预算）
+
+### 验收环境与自动化基线
+- Android 16 模拟器 `emulator-5554`（AVD `pq_phone`，headless `-no-window -gpu host`），`com.qiyin.music` **1.9.0 versionCode 61**；APK `android/app/build/outputs/apk/release/app-release.apk` 7,639,804 bytes，sha256 `65962a0dcc913e893a534c2454b3db39fc6b5ba3ad1a5621af9f6aae293cdf2e`；Java 更新校验改动经 Gradle `assembleRelease` 编译通过。
+- 自动化：`npm run typecheck` 通过；`npm test` **42 文件 / 254 用例全部通过**（新增 `sync-protocol.test.ts` 9 例含属性测试/备份迁移、`source-health.test.ts` 4 例、`playback-plan.test.ts`、`perf-budget.test.ts` 3 例）；`npm run check:static` 通过；`npm run version:check` 通过（1.9.0 / versionCode 61）。
+- 本地 QA WebDAV（`D:\AndroidDev\qa-webdav-server.mjs`，端口 18080）扩展为真实条件写入：PUT 校验 `If-Match`/`If-None-Match` 不匹配返回 HTTP 412，并返回基于文件大小+mtime 的稳定 ETag；通过 `D:\AndroidDev\force-412-once.flag` 可注入一次真实并发冲突。
+
+### 云同步协议 v2 端到端实测（模拟器真实运行）
+1. **旧版 v1 云端载荷迁移与合并**：设备 A 旧载荷（v1，无 schemaVersion/settingsMeta）加密上传后，模拟器配置 custom WebDAV（`http://10.0.2.2:18080/`，remotePath `Qiyin/qa-sync.json`，passphrase `qa-sync-pass`）并点击「立即同步」。服务器日志依次出现 `HEAD qa-sync.json → GET qa-sync.json → GET covers/<hash>.json → HEAD covers/<hash>.json → MKCOL → PUT covers/<hash>.json → PUT qa-sync.json → HEAD`，UI 显示合并结果「1 歌单 / 2 喜欢 / 1 最近播放」、同步诊断 1 条记录。
+2. **封面外置**：回读解密后的云端主载荷，`schemaVersion: 2`，`coverOverrides["lemon|米津玄師"]` 不再包含 data URL，变为 `blob: { hash: "ad63d4e8…df98e", mime: "image/svg+xml", size: 281, encoding: "base64" }`，`manual: true`、`sourceLabel: "QA手动封面"` 保留；服务器存在 `Qiyin/covers/ad63d4e8…df98e.json`（536 bytes）；本机合并后封面还原为 `data:image/svg+xml;base64,…`（402 chars），歌词/音源覆盖与 `+500ms` 偏移保留。
+3. **字段级设置时间戳**：首轮同步后云端主载荷 `settingsMeta` 仅包含远端实际胜出的设置字段（`lyricsFontSize`、`lyricsAutoScroll`、`lyricColor`、`playerBgEffect`），未修改字段不被错误标脏。
+4. **ETag 条件写入 + 412 冲突自动重试**：在模拟器设置页切换「减少界面动画」（写入本机 `settingsMeta.reduceMotion`），注入一次 412 后点击「立即同步」。服务器日志：第一次 `PUT /Qiyin/qa-sync.json If-Match="d5bcb745c0f6cdcf42e289ef8fd3a203"` 返回 `412`；客户端自动 `HEAD → GET 同步文件 → GET 封面分片 → HEAD 分片 → PUT If-Match="d5bcb745…"` 成功，再次 `HEAD` 收尾；UI 显示「同步完成，云端与本地已合并」，诊断条目显示「冲突重试 1 次 · 上传 6KB · 下载 5KB」。
+5. **同步诊断中心 UI**：展开「同步诊断 3 条记录」，可见刷新/清空记录/恢复同步前备份按钮与 3 条时间、耗时、冲突重试、收发流量记录；`localStorage` 的 `qiyin_sync_diagnostics_v1` 为合法环形日志，`qiyin_sync_snapshot_v1`（3690 chars）与 `qiyin_sync_snapshot_meta_v1` 已落盘。截图 `D:\AndroidDev\v190-sync-diag.png`。
+6. **恢复同步前备份 → 再同步**：点击「恢复同步前备份」弹出二次确认「将用上次同步前保存的本机快照恢复曲库、设置与云端覆盖数据；下一次同步会再与云端合并」，确认后诊断出现「恢复备份 · 已恢复到 … 同步前数据」；随后「立即同步」重新合并上传成功，云端解密回读仍为 2 首喜欢/1 歌单/1 历史，本机收藏/覆盖数据完整，证明快照可恢复且不会破坏云端。
+7. **旧数据兼容**：旧版 `version: 1` 测试载荷（`sync-favorites` 22 例、`sync-cross-device` 13 例）与新增随机两端 40 组/三端 25 组属性测试全部通过；合并满足交换律、结合律、幂等。
+
+### 完整备份 v2
+- 单测覆盖旧版备份（v1）导入升级：设置按白名单过滤、`syncMeta.settingsMeta`、封面/音源/歌词覆盖、歌词偏移、`localCleanupWhitelist`、`dailyPlays` 异常负值清理均保留/清洗正确；非法 JSON 拒绝导入。移动端云同步页面未登录与已登录均提供「导出完整备份 / 导入完整备份」入口，导入走校验+确认流程。
+
+### 性能预算审计（真实模拟器）
+- 工具：`pwsh -File scripts/android-perf-audit.ps1 -Serial emulator-5554 -OutputPath D:\AndroidDev\perf-190.json`；采集对象 1.9.0 (61)。
+- 原生 `dumpsys gfxinfo` 多次采集（headless 模拟器 host GPU 合成）：冷启动 `am start -W` TotalTime **925–1449 ms**（预算 ≤2500ms 通过）；PSS **90.8–113.6 MB**（预算 ≤420MB 通过）；原生窗口帧 p50 18.3–25.4ms、p95 **28.75–34.11ms**（2 轮均未达到 24ms 预算）、卡顿帧占比 **2.38%–5.13%**（预算 ≤8% 通过）。
+- WebView 动画帧率（CDP rAF 直接采样，代表 WebView 内动画/滚动实际帧节奏）：首页静止 4s 采集 242 帧 / 4017ms = **60.25 fps**，最大帧间隔 **16.8ms**，>20ms 与 >34ms 帧均为 **0**；2s 复测 121 帧 / 2000ms = **60.5 fps**，最大间隔 16.8ms。结论：应用 WebView 渲染与动画保持 60fps 满帧；headless 模拟器原生 `gfxinfo` p95 受宿主机合成抖动影响未过 24ms 线，预算先作为真机门禁目标，后续真机采样继续压降。
+- 更新校验：`PulqueNativePlugin.java` 修改经 `compileReleaseJavaWithJavac` + `lintVitalRelease` + `assembleRelease` 构建成功；单元测试覆盖备份/协议/熔断/播放/预算；APK 签名与 sha256/size 校验逻辑已入包（`downloadUpdateApk` 参数与 `MobileUpdateInfo.sha256` 透传在模拟器 1.9.0 包中可用）。

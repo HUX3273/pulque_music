@@ -38,6 +38,7 @@ import {
 } from '@shared/flac'
 import { toSimplified } from '@shared/tradSimp'
 import { resolveFirstAvailable } from '@shared/sourceFallback'
+import { sourceHealth } from '@shared/sourceHealth'
 import { coverQualityScore, describeCoverResolution, isSameSongForCover, pickCoverFromCandidates, upgradeMusicSourceCover, upgradeNeteaseCover } from '@shared/cover'
 import { coverMatchScore, fetchExtraCoverSources } from '@shared/coverSources'
 
@@ -2217,14 +2218,29 @@ export class MusicApi {
     const abort = { aborted: false }
     const shouldAbort = () => abort.aborted
     const primary = (): Promise<PlayUrlResult | null> => {
-      if (track.source === 'musicfree') {
-        if (isSlowMusicFreePlatform(track.mfPlatform)) return this.resolveQqFastUrl(track, br, force, shouldAbort)
-        return this.resolveMusicFreeUrl(track, br, force, shouldAbort)
+      const startedAt = Date.now()
+      const run = (): Promise<PlayUrlResult | null> => {
+        if (track.source === 'musicfree') {
+          if (isSlowMusicFreePlatform(track.mfPlatform)) return this.resolveQqFastUrl(track, br, force, shouldAbort)
+          return this.resolveMusicFreeUrl(track, br, force, shouldAbort)
+        }
+        if (track.source === 'netease') return this.resolveNeteaseUrl(track, br, force)
+        if (track.source === 'joox') return this.resolveJooxUrl(track, br, force)
+        if (track.source === 'flac') return this.resolveFlacUrl(track, br, force)
+        return Promise.resolve(null)
       }
-      if (track.source === 'netease') return this.resolveNeteaseUrl(track, br, force)
-      if (track.source === 'joox') return this.resolveJooxUrl(track, br, force)
-      if (track.source === 'flac') return this.resolveFlacUrl(track, br, force)
-      return Promise.resolve(null)
+      return Promise.resolve()
+        .then(run)
+        .then((value) => {
+          const latency = Date.now() - startedAt
+          if (value?.url && !value.trial) sourceHealth.recordSuccess(track.source, latency)
+          else sourceHealth.recordFailure(track.source, latency, 'empty')
+          return value
+        })
+        .catch((err) => {
+          sourceHealth.recordFailure(track.source, Date.now() - startedAt, String((err as any)?.message || err))
+          throw err
+        })
     }
     const orderBySource: Record<MusicSource, Array<'netease' | 'joox' | 'flac' | 'musicfree'>> = {
       musicfree: ['flac', 'netease', 'joox'],
@@ -2237,12 +2253,49 @@ export class MusicApi {
     const targetOrder = slowQqMusicFree
       ? (['flac', 'musicfree', 'netease', 'joox'] as Array<'netease' | 'joox' | 'flac' | 'musicfree'>)
       : orderBySource[track.source] || []
-    const alternates = targetOrder
-      .filter((target) => (target !== track.source || slowQqMusicFree) && this.isSourceEnabled(target))
-      .map((target) => () => this.fallbackSearch(track, target, br, force, shouldAbort))
+    const now = Date.now()
+    const enabledTargets = targetOrder.filter(
+      (target) => (target !== track.source || slowQqMusicFree) && this.isSourceEnabled(target)
+    )
+    // 健康源保持原优先级，熔断源移到末尾；只要还有健康备源就暂时跳过熔断源，避免每次都等 graceMs
+    const orderedTargets = sourceHealth.available(sourceHealth.planOrder(enabledTargets, now), now)
+    const wrapAlternate = (
+      source: 'netease' | 'joox' | 'flac' | 'musicfree',
+      fn: () => Promise<PlayUrlResult | null>
+    ): (() => Promise<PlayUrlResult | null>) => {
+      return () => {
+        const startedAt = Date.now()
+        return Promise.resolve()
+          .then(fn)
+          .then((value) => {
+            const latency = Date.now() - startedAt
+            if (value?.url && !value.trial) sourceHealth.recordSuccess(source, latency)
+            else sourceHealth.recordFailure(source, latency, 'empty')
+            return value
+          })
+          .catch((err) => {
+            sourceHealth.recordFailure(source, Date.now() - startedAt, String((err as any)?.message || err))
+            throw err
+          })
+      }
+    }
+    const alternates: Array<() => Promise<PlayUrlResult | null>> = []
+    if (slowQqMusicFree) {
+      alternates.push(
+        wrapAlternate('musicfree', () => this.resolveQqFastUrl(track, br, force, shouldAbort))
+      )
+    }
+    for (const target of orderedTargets) {
+      if (slowQqMusicFree && target === 'musicfree') continue
+      alternates.push(
+        wrapAlternate(target, () => this.fallbackSearch(track, target, br, force, shouldAbort))
+      )
+    }
+    const primaryOpen = sourceHealth.isOpen(track.source, now)
+    const baseGrace = slowQqMusicFree ? 900 : track.source === 'musicfree' ? 1800 : 2200
     const result = await resolveFirstAvailable(primary, alternates, {
       isValid: (value) => Boolean(value?.url) && !value?.trial,
-      graceMs: slowQqMusicFree ? 900 : track.source === 'musicfree' ? 1800 : 2200,
+      graceMs: primaryOpen ? 0 : baseGrace,
       timeoutMs: 24_000,
       signal: abort
     })
@@ -2250,6 +2303,10 @@ export class MusicApi {
       throw new Error('暂时没有找到可用的播放地址，请稍后重试或切换音质')
     }
     return result
+  }
+
+  sourceHealthSnapshot() {
+    return sourceHealth.snapshot()
   }
 
   async prefetchUrl(track: Track, br: number): Promise<void> {

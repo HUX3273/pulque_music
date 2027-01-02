@@ -3795,3 +3795,45 @@
 }
 .pq-acc-modal .login-view-enter { animation: pqAccEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
 
+/* 1.9.0 桌面同步诊断 */
+.sync-diagnostics {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.sync-diagnostics-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sync-diagnostics-head strong { font-size: 13px; font-weight: 700; }
+.sync-diagnostics-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.sync-diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.sync-diagnostics-item {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+  font-size: 12px;
+}
+.sync-diagnostics-item span { color: rgba(230, 242, 238, 0.48); font-size: 11px; }
+.sync-diagnostics-item strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-diagnostics-item em { font-style: normal; color: rgba(230, 242, 238, 0.48); font-size: 11px; }
+.sync-diagnostics-item.ok strong { color: #a9efd6; }
+.sync-diagnostics-item.fail strong { color: #ffb0a6; }
+.sync-diagnostics-empty { margin-top: 8px; font-size: 12px; color: rgba(230, 242, 238, 0.45); }
+

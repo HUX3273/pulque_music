@@ -85,6 +85,7 @@ const api = {
       ipcRenderer.invoke('api:coverCandidates', track, size) as Promise<CoverCandidate[]>,
     playUrl: (track: Track, br: number, forceRefresh = false) =>
       ipcRenderer.invoke('api:playUrl', track, br, forceRefresh),
+    sourceHealth: () => ipcRenderer.invoke('api:sourceHealth'),
     prefetch: (track: Track, br: number) => ipcRenderer.invoke('api:prefetch', track, br),
     test: () => ipcRenderer.invoke('api:test'),
     warmupMusicFree: () => ipcRenderer.invoke('api:warmupMusicFree'),
@@ -184,7 +185,8 @@ const api = {
     test: (input?: Partial<SyncConfigInput>) => ipcRenderer.invoke('sync:test', input) as Promise<SyncTestResult>,
     pull: () => ipcRenderer.invoke('sync:pull') as Promise<SyncPullResult>,
     remoteMeta: () => ipcRenderer.invoke('sync:remoteMeta') as Promise<SyncRemoteMeta>,
-    push: (payload: SyncPayload) => ipcRenderer.invoke('sync:push', payload) as Promise<SyncPushResult>,
+    push: (payload: SyncPayload, options?: { ifMatch?: string; ifNoneMatch?: boolean }) =>
+      ipcRenderer.invoke('sync:push', payload, options) as Promise<SyncPushResult>,
     setLastSync: (ts: number) => ipcRenderer.invoke('sync:setLastSync', ts) as Promise<boolean>,
     logout: () => ipcRenderer.invoke('sync:logout') as Promise<SyncStatus>
   },

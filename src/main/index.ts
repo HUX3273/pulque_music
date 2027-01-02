@@ -690,6 +690,7 @@ function registerIpc(): void {
     api.clearCache()
     return true
   })
+  ipcMain.handle('api:sourceHealth', () => api.sourceHealthSnapshot())
   ipcMain.handle('coverCache:cache', (_event, options: { key: string; url?: string; dataBase64?: string; mime?: string }) =>
     coverCache.cache(options)
   )
@@ -896,7 +897,7 @@ function registerIpc(): void {
   ipcMain.handle('sync:test', (_event, input: any) => syncService.test(input))
   ipcMain.handle('sync:pull', () => syncService.pull())
   ipcMain.handle('sync:remoteMeta', () => syncService.remoteMeta())
-  ipcMain.handle('sync:push', (_event, payload: any) => syncService.push(payload))
+  ipcMain.handle('sync:push', (_event, payload: any, options?: any) => syncService.push(payload, options || {}))
   ipcMain.handle('sync:setLastSync', (_event, ts: number) => {
     syncService.setLastSync(Number(ts) || Date.now())
     return true
