@@ -1954,6 +1954,14 @@ export class MobileMusicApi {
     if (track.pic && (track.pic.startsWith('http') || track.pic.startsWith('data:') || track.pic.startsWith('https://localhost'))) {
       return track.pic.startsWith('http') ? neImage(track.pic, size) || track.pic : track.pic
     }
+    if (track.cloud && !track.pic) {
+      try {
+        const res = await window.pulque.cloudMusic.cover(track.cloud.entryId)
+        if (res?.dataUrl) return res.dataUrl
+      } catch {
+        // fall through
+      }
+    }
     if (track.source === 'local') return track.pic || null
     const id = track.pic_id || track.id
     return this.cached(`pic:${track.source}:${id}:${size}`, 24 * 60 * 60_000, async () => {

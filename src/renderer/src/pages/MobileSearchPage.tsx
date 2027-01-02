@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ChevronDown,
@@ -132,6 +132,8 @@ export function MobileSearchPage() {
   const [historyExpanded, setHistoryExpanded] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const tabsBarRef = useRef<HTMLDivElement | null>(null)
+  const songsPaneRef = useRef<HTMLDivElement | null>(null)
+  const getSongsScroller = useCallback(() => songsPaneRef.current, [])
   const requestRef = useRef(0)
   const extrasReqRef = useRef(0)
 
@@ -748,7 +750,7 @@ export function MobileSearchPage() {
           </div>
 
           {/* 歌曲 */}
-          <div className="qq-sr-pane qq-search-results qq-sr-songs">
+          <div ref={songsPaneRef} className="qq-sr-pane qq-search-results qq-sr-songs">
             <div className="qq-search-chips">
               {enabledSourceList.map((s) => (
                 <button
@@ -791,6 +793,7 @@ export function MobileSearchPage() {
                   items={results}
                   className="qq-sr-song-list qq-sr-song-list-full"
                   estimateRowHeight={54}
+                  scroller={getSongsScroller}
                   keyOf={(track, i) => `${track.source}:${track.id}:${i}`}
                   renderItem={(track, i) => renderSong(track, i)}
                 />

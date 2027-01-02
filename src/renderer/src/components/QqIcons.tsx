@@ -498,6 +498,50 @@ export function QqCloud(props: IconProps) {
   )
 }
 
+/** 自建云端曲库上传：云朵 + 向上箭头（仅管理员手动上传入口） */
+export function QqCloudUpload(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M7.4 17.8h9.2a4 4 0 0 0 .8-7.9A5.8 5.8 0 0 0 6.1 9a4.5 4.5 0 0 0 1.3 8.8Z" />
+      <path d="M12 15.4V9.6" strokeWidth="1.9" />
+      <path d="M9.4 12l2.6-2.6L14.6 12" strokeWidth="1.9" />
+    </svg>
+  )
+}
+
+/** 自建云端音源标识：云朵内带对勾，用于歌曲列表徽标/已上传状态 */
+export function QqCloudCheck(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M7.4 18h9.2a4.1 4.1 0 0 0 .7-8.1A5.8 5.8 0 0 0 6.1 9.2a4.5 4.5 0 0 0 1.3 8.8Z" />
+      <path d="M9.3 12.7l1.9 1.9 3.5-3.9" strokeWidth="1.85" />
+    </svg>
+  )
+}
+
+/** 自建云端曲库同步：云朵下方双向刷新箭头，用于管理面板刷新/同步状态 */
+export function QqCloudSync(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M7.2 14.8h8.9a3.5 3.5 0 0 0 .7-6.9A5.1 5.1 0 0 0 6.7 7.3a3.9 3.9 0 0 0 .5 7.5Z" />
+      <path d="M9.4 18.4a4.4 4.4 0 0 0 5.6 0" strokeWidth="1.75" />
+      <path d="M14.3 18.2l.9.4-.2-.9" strokeWidth="1.65" />
+    </svg>
+  )
+}
+
+/** 云端缓存占用：三层圆柱数据库 + 清空横线 */
+export function QqCloudCache(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <ellipse cx="12" cy="6.4" rx="6.2" ry="2.7" />
+      <path d="M5.8 6.4v5c0 1.5 2.8 2.7 6.2 2.7s6.2-1.2 6.2-2.7v-5" />
+      <path d="M5.8 11.4v5c0 1.5 2.8 2.7 6.2 2.7 1.1 0 2.1-.1 3-.3" />
+      <path d="M15.2 19.2h5.2" strokeWidth="1.85" />
+    </svg>
+  )
+}
+
 export function QqFolder(props: IconProps) {
   return (
     <svg {...base(props.size, props.className, props.style)}>
@@ -611,6 +655,31 @@ export function QqShareOut(props: IconProps) {
     <svg {...base(props.size, props.className, props.style)}>
       <path d="M13.2 5.4h5.4v5.4M18.3 5.7l-6.4 6.4" strokeWidth="2" />
       <path d="M10.2 6.4H6.6a2 2 0 0 0-2 2v8.9a2 2 0 0 0 2 2h8.9a2 2 0 0 0 2-2v-3.4" />
+    </svg>
+  )
+}
+
+/** 手动换源：环形双箭头围绕音符，表达切换歌曲音源 */
+export function QqSwitchSource(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <path d="M4.4 10.2a7.9 7.9 0 0 1 13.9-3.5" strokeWidth="1.65" />
+      <path d="M18.7 3.7v3.4h-3.4" strokeWidth="1.65" />
+      <path d="M19.6 13.8a7.9 7.9 0 0 1-13.9 3.5" strokeWidth="1.65" />
+      <path d="M5.3 20.3v-3.4h3.4" strokeWidth="1.65" />
+      <path d="M12.4 15V8.9l2.7-.8" strokeWidth="1.55" />
+      <ellipse cx="10.7" cy="15.1" rx="1.9" ry="1.55" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** 桌面歌词：悬浮屏幕内显示两行歌词 */
+export function QqDesktopLyric(props: IconProps) {
+  return (
+    <svg {...base(props.size, props.className, props.style)}>
+      <rect x="3.4" y="4.4" width="17.2" height="12.2" rx="2.4" strokeWidth="1.65" />
+      <path d="M9.2 20h5.6M12 16.6V20" strokeWidth="1.65" />
+      <path d="M6.9 8.4h5.4M6.9 11.7h8.6" strokeWidth="1.65" />
     </svg>
   )
 }

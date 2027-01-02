@@ -7,6 +7,7 @@ import { checkPlaybackHealth, getActualPlaybackPositionSec, getPlaybackSeekRevis
 import { hasLocalCoverResource, isLocalCoverProbeDone } from '@/lib/localResources'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSyncStore, refreshCloudFromRemote } from '@/store/sync'
+import { useCloudMusicStore } from '@/store/cloudMusic'
 import { lyricKey, flushPersistedLyrics, useLyricsStore } from '@/store/lyrics'
 import { toast } from '@/store/toast'
 import { applyAppearance } from '@/lib/appearance'
@@ -45,6 +46,8 @@ import { LyricMatchSheet } from '@/components/LyricMatchSheet'
 const MobileFullPlayer = lazy(() => import('@/components/MobileFullPlayer').then((m) => ({ default: m.MobileFullPlayer })))
 const MobileLikedPage = lazy(() => import('@/pages/MobileLikedPage').then((m) => ({ default: m.MobileLikedPage })))
 const MobileLocalPage = lazy(() => import('@/pages/MobileLocalPage').then((m) => ({ default: m.MobileLocalPage })))
+const MobileCloudLibraryPage = lazy(() => import('@/pages/MobileCloudLibraryPage').then((m) => ({ default: m.MobileCloudLibraryPage })))
+const CloudLibraryPage = lazy(() => import('@/pages/CloudLibraryPage').then((m) => ({ default: m.CloudLibraryPage })))
 const MobilePlaylistsPage = lazy(() => import('@/pages/MobilePlaylistsPage').then((m) => ({ default: m.MobilePlaylistsPage })))
 const MobileDownloadsPage = lazy(() => import('@/pages/MobileDownloadsPage').then((m) => ({ default: m.MobileDownloadsPage })))
 const MobileSettingsPage = lazy(() => import('@/pages/MobileSettingsPage').then((m) => ({ default: m.MobileSettingsPage })))
@@ -311,6 +314,7 @@ export default function App() {
   const [rootCache, setRootCache] = useState<string[]>(() => (rootKind ? [rootKind] : []))
   const rootCacheRef = useRef(rootCache)
   const rootRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const rootVeilRef = useRef<HTMLSpanElement | null>(null)
   const rootScrollRef = useRef<Record<string, number>>({})
   const prevRootKindRef = useRef<string | null>(rootKind)
   const prevPageRef = useRef(page)
@@ -555,28 +559,33 @@ export default function App() {
   useLayoutEffect(() => {
     const main = mainRef.current
     const prev = prevPageRef.current
-    const prevKind = prev.name === 'home' || prev.name === 'library' ? prev.name : null
-    if (main) {
-      const prevEl = prevKind ? rootRefs.current[prevKind] : null
-      const nextEl = rootKind ? rootRefs.current[rootKind] : null
-      // 根页面各自是独立滚动容器：切 tab 时分别记住/恢复滚动位置，互不串位
-      if (prevKind && prevKind !== rootKind && prevEl) rootScrollRef.current[prevKind] = prevEl.scrollTop
-      if (nextEl) nextEl.scrollTop = rootScrollRef.current[rootKind!] || 0
-      if (!rootKind && prev !== page) main.scrollTop = 0
-    }
+    // 根页各自保留滚动位置：滚动时被动记录，切 tab 时不做任何 scrollTop 读取/写入，
+    // 避免刚提交 visibility 样式后同步强制样式重算与整页布局（614 个布局对象，主线程长任务）。
+    if (main && !rootKind && prev !== page) main.scrollTop = 0
     if (rootKind) {
       if (!rootCacheRef.current.includes(rootKind)) {
         rootCacheRef.current = [...rootCacheRef.current, rootKind]
         setRootCache(rootCacheRef.current)
       }
-      // 常驻页从隐藏恢复显示时手动重播与路由一致的入场动画（未重新挂载所以 CSS 动画不会自动重播）
+      // 常驻页切换的入场过渡改为轻量幕布淡出：只动画一层纯色遮罩的 opacity（合成层零重排），
+      // 避免给整页大 DOM 做 opacity 动画时触发整页栅格化长任务与掉帧。
       if (prevRootKindRef.current !== rootKind) {
-        const el = rootRefs.current[rootKind]?.firstElementChild as HTMLElement | null
-        if (el && typeof el.animate === 'function') {
+        // 仅从子页面返回根页且确有历史滚动时才在下一帧恢复；tab 之间切换时两个根页一直保持挂载，
+        // 浏览器会保留各自滚动位置，无需读写 scrollTop。
+        if (prevRootKindRef.current === null) {
+          const saved = rootScrollRef.current[rootKind] || 0
+          const nextEl = rootRefs.current[rootKind]
+          if (saved > 0 && nextEl) {
+            window.requestAnimationFrame(() => {
+              nextEl.scrollTop = saved
+            })
+          }
+        }
+        const veil = rootVeilRef.current
+        if (veil && typeof veil.animate === 'function') {
           try {
-            // 仅做透明度过渡：无需为整页建立位移合成层，切换根页面时不会重新栅格化大图层
-            el.animate([{ opacity: 0 }, { opacity: 1 }], {
-              duration: 220,
+            veil.animate([{ opacity: 0.3 }, { opacity: 0 }], {
+              duration: 210,
               easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
             })
           } catch {
@@ -593,14 +602,75 @@ export default function App() {
   }, [page, rootKind])
 
   useEffect(() => {
+    // 预热「我的」根页：首次进入时整页挂载（400+ 节点与一批入场动画）会与点击动画抢主线程。
+    // 首屏稳定后在空闲时段把「我的」提前挂载进常驻根页缓存（离屏 transform 隐藏），
+    // 这样用户点底部「我的」时只剩显隐切换与幕布过渡，不再触发整页 mount/layout/paint 长任务。
+    if (!isMobileApp() || !rootKind) return
+    if (rootCacheRef.current.includes('library')) return
+    let cancelled = false
+    let timer: number | undefined
+    let idleId: number | undefined
+    const warm = () => {
+      if (cancelled || rootCacheRef.current.includes('library')) return
+      rootCacheRef.current = [...rootCacheRef.current, 'library']
+      setRootCache(rootCacheRef.current)
+    }
+    const schedule = () => {
+      if (cancelled) return
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+      if (typeof ric === 'function') {
+        idleId = ric(warm, { timeout: 1400 })
+      } else {
+        timer = window.setTimeout(warm, 700)
+      }
+    }
+    timer = window.setTimeout(schedule, 650)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+      if (idleId !== undefined) {
+        try {
+          (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId)
+        } catch { /* ignore */ }
+      }
+    }
+  }, [rootKind])
+
+  useEffect(() => {
     // 进入收藏/歌单/最近播放等任意页面时轻量校准云端（云端未变化时仅 HEAD/PROPFIND 零正文），
     // 避免用户停留在旧页面看到过时的收藏数量或清空前的旧列表。
+    // 放在空闲回调里执行，避免云端校准的序列化/解密工作与切页点击动画抢同一帧主线程。
     if (useSyncStore.getState().syncing) return
-    refreshCloudFromRemote().catch(() => undefined)
+    let cancelled = false
+    let timeoutId: number | undefined
+    let idleId: number | undefined
+    const run = () => {
+      if (!cancelled) {
+        refreshCloudFromRemote().catch(() => undefined)
+        useCloudMusicStore.getState().revalidate()
+      }
+    }
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+    if (typeof ric === 'function') {
+      idleId = ric(run, { timeout: 1200 })
+    } else {
+      timeoutId = window.setTimeout(run, 600)
+    }
+    return () => {
+      cancelled = true
+      if (idleId !== undefined) {
+        try {
+          (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId)
+        } catch { /* ignore */ }
+      }
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+    }
   }, [page, rootKind])
 
   useEffect(() => {
     const stopAutoSync = useSyncStore.getState().startAutoSync()
+    // 自建云端曲库：应用启动先读本地缓存清单，再后台按 ETag/元数据轻量校准（未登录/无权限自动降级）
+    useCloudMusicStore.getState().init().catch(() => undefined)
     const unsubLibrary = useLibraryStore.subscribe((state, prev) => {
       if (!state.hydrated || !prev.hydrated) return
       // 云同步合并回写本地数据时不能再反向排一次自动同步，否则会陷入“拉取→apply→8 秒后再拉取”的流量死循环。
@@ -1172,6 +1242,8 @@ export default function App() {
         return <HistoryPage />
       case 'local':
         return <LocalPage />
+      case 'cloud-library':
+        return <CloudLibraryPage />
       case 'downloads':
         return <DownloadsPage />
       case 'settings':
@@ -1199,6 +1271,8 @@ export default function App() {
         return <MobileLikedPage />
       case 'local':
         return <MobileLocalPage />
+      case 'cloud-library':
+        return <MobileCloudLibraryPage />
       case 'playlists':
         return <MobilePlaylistsPage />
       case 'downloads':
@@ -1222,13 +1296,12 @@ export default function App() {
     const qqRoot = page.name === 'home' || page.name === 'library'
     const isSearchPage = page.name === 'search'
     const isAiLab = page.name === 'ai-lab'
-    const isQqSubpage = ['liked', 'local', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'playlist', 'artist'].includes(page.name)
+    const isQqSubpage = ['liked', 'local', 'cloud-library', 'playlists', 'downloads', 'settings', 'history', 'user-playlist', 'square', 'playlist', 'artist'].includes(page.name)
     const isShuage = page.name === 'home' && homeTab === '刷歌'
     const hideMini = page.name === 'settings' || isShuage
     const hideHeader = isSearchPage || isAiLab || isQqSubpage
-    const isHomeShell = page.name === 'home'
     return (
-      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isHomeShell ? ' qq-home-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}${isShuage ? ' qq-shuage-shell' : ''}`}>{!hideHeader && <MobileHeader />}
+      <div className={`app-shell mobile-shell${qqRoot ? ' qq-root-shell' : ''}${isSearchPage ? ' qq-search-shell' : ''}${isAiLab ? ' qq-ailab-shell' : ''}${isQqSubpage ? ' qq-subpage-shell' : ''}${hideMini ? ' qq-no-mini-shell' : ''}${isShuage ? ' qq-shuage-shell' : ''}`}>{!hideHeader && <MobileHeader />}
         <DesktopLyricRuntime />
         <main className="mobile-main" ref={mainRef}>
           <div className="mobile-root-stage" style={rootKind ? undefined : { display: 'none' }} aria-hidden={!rootKind}>
@@ -1240,8 +1313,11 @@ export default function App() {
                   ref={(el) => {
                     rootRefs.current[kind] = el
                   }}
+                  onScroll={(e) => {
+                    rootScrollRef.current[kind] = e.currentTarget.scrollTop
+                  }}
                   className={`mobile-page-wrap pq-route-enter qq-wrap qq-root-page qq-root-${kind}`}
-                  style={active ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
+                  style={active ? undefined : { transform: 'translate3d(-100%, 0, 0)' }}
                   aria-hidden={!active}
                 >
                   <Suspense fallback={<div className="pq-route-loading"><QqLoading compact label="正在载入…" /></div>}>
@@ -1250,6 +1326,7 @@ export default function App() {
                 </div>
               )
             })}
+            <span ref={rootVeilRef} className="mobile-root-switch-veil" aria-hidden="true" />
           </div>
           {!rootKind && (
             <div

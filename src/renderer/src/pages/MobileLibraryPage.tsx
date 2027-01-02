@@ -12,7 +12,7 @@ import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
 import { Modal } from '@/components/Modal'
 import { SwipePager } from '@/components/SwipePager'
-import { QqChevronRight, QqCloud, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqNote, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
+import { QqChevronRight, QqCloud, QqCloudCheck, QqDownloadCircle, QqFolder, QqHeart, QqImport, QqNote, QqPlay, QqPlus, QqQueue, QqUser } from '@/components/QqIcons'
 import { recordRecentPlaylist, useRecentPlaylists } from '@/lib/recentPlaylists'
 
 export function MobileLibraryPage() {
@@ -598,6 +598,10 @@ export function MobileLibraryPage() {
               <button type="button" onClick={() => navigate({ name: 'local' })} aria-label="本地音乐">
                 <span className="qq-mc-act-icon is-blue"><QqFolder size={16} /></span>
                 <em>本地</em>
+              </button>
+              <button type="button" onClick={() => navigate({ name: 'cloud-library' })} aria-label="自建云端曲库">
+                <span className="qq-mc-act-icon is-green"><QqCloudCheck size={16} /></span>
+                <em>云库</em>
               </button>
               <button type="button" onClick={() => navigate({ name: 'history' })} aria-label="听歌记录">
                 <span className="qq-mc-act-icon is-coral">

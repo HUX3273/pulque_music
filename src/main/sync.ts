@@ -30,6 +30,7 @@ import {
   cloudAccountRemotePath,
   findCloudAccountById,
   findCloudAccountByPhone,
+  isCloudAdminAccount,
   timingSafeEqualHex
 } from '@shared/cloudAccounts'
 import type { JsonStore } from './store'
@@ -82,8 +83,55 @@ function joinUrl(base: string, remotePath: string): string {
   return `${root}/${segments.join('/')}`
 }
 
-function authHeader(username: string, password: string): string {
+export function joinCloudUrl(base: string, remotePath: string): string {
+  return joinUrl(base, remotePath)
+}
+
+export function authHeader(username: string, password: string): string {
   return `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`
+}
+
+export function encryptSyncEnvelope(value: unknown, passphrase: string): string {
+  const salt = crypto.randomBytes(16)
+  const iv = crypto.randomBytes(12)
+  const key = crypto.pbkdf2Sync(passphrase, salt, 210_000, 32, 'sha256')
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
+  const plain = Buffer.from(JSON.stringify(value), 'utf8')
+  const data = Buffer.concat([cipher.update(plain), cipher.final()])
+  const tag = cipher.getAuthTag()
+  const envelope: SyncEnvelope = {
+    format: ENVELOPE_FORMAT,
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: data.toString('base64')
+  }
+  return JSON.stringify(envelope)
+}
+
+export function decryptSyncEnvelope<T = unknown>(text: string, passphrase: string): T {
+  let envelope: SyncEnvelope
+  try {
+    envelope = JSON.parse(text) as SyncEnvelope
+  } catch {
+    throw new Error('云端文件格式不正确，无法解析')
+  }
+  if (!envelope || envelope.format !== ENVELOPE_FORMAT || !envelope.salt || !envelope.iv || !envelope.tag || !envelope.data) {
+    throw new Error('云端文件不是PQ音乐同步数据，或版本不受支持')
+  }
+  try {
+    const salt = Buffer.from(envelope.salt, 'base64')
+    const iv = Buffer.from(envelope.iv, 'base64')
+    const tag = Buffer.from(envelope.tag, 'base64')
+    const data = Buffer.from(envelope.data, 'base64')
+    const key = crypto.pbkdf2Sync(passphrase, salt, 210_000, 32, 'sha256')
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
+    decipher.setAuthTag(tag)
+    const plain = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')
+    return JSON.parse(plain) as T
+  } catch {
+    throw new Error('同步密码不正确，或云端数据已损坏')
+  }
 }
 
 function encryptPayload(payload: SyncPayload, passphrase: string): string {
@@ -193,7 +241,8 @@ export class SyncService {
       configured: Boolean(config.url && config.username && hasPassword && hasPassphrase && accountOk),
       hasPassword,
       hasPassphrase,
-      config
+      config,
+      isAdmin: Boolean(accountOk && account && isCloudAdminAccount(account))
     }
   }
 
@@ -433,6 +482,29 @@ export class SyncService {
       }
     }
     return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
+  }
+
+  cloudSession(): {
+    config: SyncConfig
+    auth: string
+    passphrase: string
+    accountId: string
+    account: NonNullable<ReturnType<typeof findCloudAccountById>>
+    isAdmin: boolean
+    deviceId: string
+  } {
+    const creds = this.requireCredentials()
+    const account = creds.config.accountId ? findCloudAccountById(creds.config.accountId) : null
+    if (!creds.accountId || !account) throw new Error('云端曲库仅支持 PQ 云账号登录后使用')
+    return {
+      config: creds.config,
+      auth: creds.auth,
+      passphrase: creds.passphrase,
+      accountId: creds.accountId,
+      account,
+      isAdmin: isCloudAdminAccount(account),
+      deviceId: creds.config.deviceId || ''
+    }
   }
 
   async remoteMeta(): Promise<SyncRemoteMeta> {

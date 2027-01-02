@@ -29,6 +29,7 @@ import { normalizeCloudPhone, isValidCloudPhone, maskCloudPhone } from '@shared/
 import { validateBackupData } from '@shared/syncProtocol'
 import { useSettingsStore } from '@/store/settings'
 import { useSyncStore } from '@/store/sync'
+import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
@@ -36,7 +37,7 @@ import { cn, formatDateTime, safeError } from '@/lib/utils'
 import { fileToAvatarDataUrl } from '@/lib/avatar'
 import { useBackLayer } from '@/lib/backLayers'
 import { useHorizontalSwipe } from '@/lib/useHorizontalSwipe'
-import { QqCamera, QqChevronLeft, QqChevronRight, QqCloud, QqRefresh } from './QqIcons'
+import { QqCamera, QqChevronLeft, QqChevronRight, QqCloud, QqCloudCheck, QqRefresh } from './QqIcons'
 import { ImageViewerModal, IMAGE_VIEWER_ICONS } from './ImageViewerModal'
 import { QqLoading } from './QqLoading'
 import { saveImageToDevice } from '@/lib/saveImage'
@@ -318,6 +319,7 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
   const favorites = useLibraryStore((s) => s.favorites)
   const playlists = useLibraryStore((s) => s.playlists)
   const history = useLibraryStore((s) => s.history)
+  const navigate = useAppStore((s) => s.navigate)
 
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
@@ -577,6 +579,22 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
             <QqChevronRight size={18} />
           </button>
 
+          <button
+            type="button"
+            className="px-cloud-row action px-cloud-library-entry"
+            onClick={() => {
+              onClose()
+              navigate({ name: 'cloud-library' })
+            }}
+          >
+            <span>
+              <QqCloudCheck size={16} style={{ verticalAlign: '-3px', marginRight: 6 }} />
+              自建云端曲库
+              <em style={{ marginLeft: 8 }}>管理员手动上传 · 跨端默认云端音源</em>
+            </span>
+            <QqChevronRight size={17} />
+          </button>
+
           <div className="px-cloud-overview" aria-label="本地数据概览">
             <div>
               <strong>{playlists.length}</strong>
@@ -602,6 +620,10 @@ export function CloudSyncSettingsSubpage({ open, onClose }: { open: boolean; onC
                 {item}
               </span>
             ))}
+            <span className="px-cloud-item">
+              <QqCloudCheck size={13} />
+              自建云端曲库
+            </span>
           </div>
 
           <div className="px-cloud-label">诊断与恢复</div>

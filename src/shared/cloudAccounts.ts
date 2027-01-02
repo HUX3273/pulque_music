@@ -37,6 +37,8 @@ export interface CloudAccountRecord {
   encSalt: string
   /** 备注（仅内部识别，不参与认证） */
   label?: string
+  /** 管理员权限：仅管理员可手动上传本地音乐到自建云端曲库（普通账号仅可读取/播放） */
+  role?: 'admin' | 'user'
 }
 
 /** 当前仅开发者手动注入的账号；生产版本不会提供任何注册 API */
@@ -47,7 +49,8 @@ export const CLOUD_ACCOUNTS: CloudAccountRecord[] = [
     authSalt: '0b82240954ec9ea418ebe59a78e4ba85',
     authHash: '894be8a927e055f3febb25302da4b263d777880562c9b6264a2652e1e7494031',
     encSalt: '804fc9e0512ed006762f7e66988a4420',
-    label: '开发者'
+    label: '开发者',
+    role: 'admin'
   }
 ]
 
@@ -74,6 +77,11 @@ export function cloudAccountRemotePath(account: CloudAccountRecord): string {
 
 export function cloudAccountDir(account: CloudAccountRecord): string {
   return `${CLOUD_SERVICE.rootDir}/accounts/${account.accountId}`
+}
+
+/** 当前账号是否具备管理员云端曲库上传权限 */
+export function isCloudAdminAccount(account: CloudAccountRecord | null | undefined): boolean {
+  return Boolean(account && account.role === 'admin')
 }
 
 /** 常量时间比较十六进制字符串（避免长度/前缀时间侧信道） */

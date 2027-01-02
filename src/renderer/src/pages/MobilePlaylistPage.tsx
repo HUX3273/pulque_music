@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/store/player'
 import { toast } from '@/store/toast'
 import { cn, formatCount, formatDuration, safeError } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
+import { CloudTrackBadge } from '@/components/CloudTrackBadge'
 import { QqLoading } from '@/components/QqLoading'
 import { BatchBar } from '@/components/BatchBar'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
@@ -297,7 +298,7 @@ export function MobilePlaylistPage({ id, title, cover, kind }: { id: string; kin
                       )}
                       <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
                       <div className="qqp-row-main">
-                        <strong>{track.name}</strong>
+                        <strong>{track.name}<CloudTrackBadge track={track} /></strong>
                         <span>
                           {(track.artist || []).join(' / ') || '未知歌手'}
                           {track.album ? ` · ${track.album}` : ''}

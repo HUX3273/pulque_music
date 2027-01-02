@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Clock,
+  CloudUpload,
   FileAudio,
   FolderOpen,
   FolderPlus,
@@ -248,6 +249,10 @@ export function LocalPage() {
           <p className="page-subtitle">{mobile ? '扫描并播放手机里的音乐文件，支持 MP3、FLAC、M4A、OGG、WAV 等格式' : '扫描并播放电脑里的音乐文件，支持 MP3、FLAC、M4A、OGG、WAV 等格式'}</p>
         </div>
         <div className="page-head-actions">
+          <button type="button" className="btn btn-secondary" onClick={() => navigate({ name: 'cloud-library' })}>
+            <CloudUpload size={16} />
+            自建云端曲库
+          </button>
           {!mobile && (
             <>
               <button type="button" className="btn btn-secondary" onClick={() => addFolder().catch(() => undefined)} disabled={scanning}>

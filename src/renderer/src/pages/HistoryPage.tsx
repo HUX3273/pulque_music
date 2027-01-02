@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Clock, Download, FolderPlus, Heart, History, ListChecks, Minus, Play, Trash2, X } from 'lucide-react'
 import type { HistoryEntry } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
-import { refreshCloudFromRemote } from '@/store/sync'
 import { toast } from '@/store/toast'
 import { formatDayLabel, formatDuration, formatRelativeTime } from '@/lib/utils'
 import { Cover } from '@/components/Cover'
@@ -24,10 +23,6 @@ export function HistoryPage() {
   const playTrack = usePlayerStore((s) => s.playTrack)
   const [selectionMode, setSelectionMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-
-  useEffect(() => {
-    refreshCloudFromRemote().catch(() => undefined)
-  }, [])
 
   const groups = useMemo(() => {
     const map = new Map<string, HistoryEntry[]>()

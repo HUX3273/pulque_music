@@ -1799,6 +1799,16 @@
   padding: 0;
   animation: none;
 }
+/* 根页切换过渡：只对单层纯色幕布做 opacity 合成动画，避免整页 DOM 大图层重栅格化 */
+.mobile-shell .mobile-root-switch-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: #09090b;
+  opacity: 0;
+  will-change: opacity;
+}
 .mobile-shell .mobile-root-stage > .qq-root-home {
   display: flex;
   flex-direction: column;
@@ -1811,10 +1821,10 @@
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
+  padding: calc(var(--u) * 112 + env(safe-area-inset-top)) 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
 }
 .mobile-shell.qq-root-shell .mobile-main {
-  padding-top: calc(var(--u) * 112 + env(safe-area-inset-top));
+  padding-top: 0;
 }
 .mobile-shell:not(.qq-root-shell) .mobile-main {
   padding-top: calc(var(--u) * 136 + env(safe-area-inset-top));
@@ -3190,7 +3200,6 @@
   font-size: calc(var(--u) * 30);
   font-weight: 600;
   padding: 0;
-  transition: color 0.2s ease, transform 0.2s ease;
 }
 .mobile-shell .mobile-nav-item.active {
   color: #f5f5f7;
@@ -3200,15 +3209,12 @@
   display: grid;
   place-items: center;
   height: calc(var(--u) * 60);
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 50% 70%;
 }
 .mobile-shell .mobile-nav-item > span:last-child { margin-top: calc(var(--u) * 8); }
 .mobile-shell .mobile-nav-icon svg {
   width: calc(var(--u) * 52);
   height: calc(var(--u) * 52);
-}
-.mobile-shell .mobile-nav-item:active .mobile-nav-icon {
-  transform: scale(0.86);
 }
 .mobile-shell .mobile-nav-item.active .mobile-nav-icon {
   transform: translateY(-1px);
@@ -4427,7 +4433,6 @@
   margin-top: calc(var(--u) * -10);
   display: grid;
   place-items: center;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
 }
 .mobile-shell .mobile-nav-item.ai-tab .qq-ai-orb svg {
   width: calc(var(--u) * 40);
@@ -10846,22 +10851,6 @@
 /* ============================================================
    1.7.7 首页四分页横向分页器（推荐 / 刷歌 / 乐馆 / 听书 同层滑动）
    ============================================================ */
-.mobile-shell.qq-home-shell .mobile-main {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 0;
-}
-.mobile-shell.qq-home-shell .mobile-page-wrap.qq-wrap {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  max-width: none;
-  margin: 0;
-}
 .mobile-shell .qq-home.qq-home-pager {
   flex: 1;
   min-height: 0;
@@ -12496,17 +12485,10 @@
    3) 设置 / 弹窗字号对齐本地列表
    4) 播放队列头部固定、外部歌单导入等配套样式
    ============================================================ */
-.mobile-shell.qq-home-shell .mobile-main {
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-}
-.mobile-shell.qq-home-shell .mobile-page-wrap.qq-wrap {
-  padding-bottom: 0 !important;
-}
 /* 关键：首页分页器不能声明 touch-action: pan-y，否则祖先链会禁用原生横向滚动，
    导致推荐页卡片、红心歌曲列、乐馆横幅/榜单等局部左右滑组件失效。
    横向切页由 JS touchmove 在锁定横向后 preventDefault 接管，纵向仍交给浏览器原生滚动。 */
-.mobile-shell.qq-home-shell .qq-home-pager {
+.mobile-shell .qq-root-home .qq-home-pager {
   touch-action: auto;
 }
 /* 刷歌沉浸态：顶栏平滑淡出/淡入，而不是瞬间卸载造成顶部闪跳 */
@@ -12518,7 +12500,7 @@
   transform: translate3d(0, -30%, 0);
   pointer-events: none;
 }
-.mobile-shell.qq-home-shell .qq-home-tabs {
+.mobile-shell .qq-root-home .qq-home-tabs {
   position: absolute;
   top: calc(var(--u) * 112 + env(safe-area-inset-top));
   left: 0;
@@ -12528,24 +12510,24 @@
   background: #09090b;
   will-change: transform;
 }
-.mobile-shell.qq-home-shell .qq-home-tab {
+.mobile-shell .qq-root-home .qq-home-tab {
   font-size: calc(var(--u) * 40) !important;
   font-weight: 700 !important;
   transform-origin: 50% 55%;
   will-change: transform;
   transition: color 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.mobile-shell.qq-home-shell .qq-home-tab.active {
+.mobile-shell .qq-root-home .qq-home-tab.active {
   color: #f5f5f7;
   font-size: calc(var(--u) * 40) !important;
   font-weight: 700 !important;
   transform: scale(1.16);
 }
-.mobile-shell.qq-home-shell .qq-home-tabs.dragging .qq-home-tab {
+.mobile-shell .qq-root-home .qq-home-tabs.dragging .qq-home-tab {
   transition: none;
 }
-.mobile-shell.qq-home-shell .qq-home-page-recommend .qq-home-recommend,
-.mobile-shell.qq-home-shell .qq-home-page .qq-subpage.qq-embed {
+.mobile-shell .qq-root-home .qq-home-page-recommend .qq-home-recommend,
+.mobile-shell .qq-root-home .qq-home-page .qq-subpage.qq-embed {
   padding-top: calc(var(--u) * 256 + env(safe-area-inset-top)) !important;
 }
 .mobile-shell.qq-shuage-shell .qq-home-tabs {
@@ -19174,6 +19156,7 @@
 }
 .mm-grid-item:active .mm-grid-icon { transform: scale(0.93); background: #303136; }
 .mm-grid-icon {
+  position: relative;
   width: 48px;
   height: 48px;
   display: grid;
@@ -19181,11 +19164,32 @@
   border-radius: 12px;
   background: #27282c;
   color: rgba(255, 255, 255, 0.92);
-  transition: transform 0.15s ease, background 0.15s ease;
+  transition: transform 0.15s ease, background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 .mm-grid-icon svg { width: 24px; height: 24px; }
-.mm-grid-item.is-active .mm-grid-icon { color: #3ecf72; }
+.mm-grid-item.is-active .mm-grid-icon {
+  color: #3ecf72;
+  background: rgba(62, 207, 114, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(62, 207, 114, 0.28);
+}
+.mm-grid-item.is-active .mm-grid-icon::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3ecf72;
+  box-shadow: 0 0 6px rgba(62, 207, 114, 0.6);
+}
+.mm-grid-item.is-active > span:last-child { color: #3ecf72; }
 .mm-list { display: flex; flex-direction: column; }
+.mm-group-divider {
+  height: 1px;
+  margin: 5px 2px;
+  background: rgba(255, 255, 255, 0.065);
+}
 .mm-row {
   width: 100%;
   min-height: 46px;
@@ -23791,11 +23795,11 @@ html.app-background .mobile-full-player *::after {
 /* 刷歌沉浸态：顶部暗色渐变 scrim，避免浅色封面上白字不可读。
    tabs 基础样式带 overflow:hidden，会裁出硬边暗带；这里必须用同等/higher 特异性放开裁剪，
    并把渐变拉长、多点缓降，确保顶部到封面的过渡完全融进背景。 */
-.mobile-shell.qq-home-shell.qq-shuage-shell .qq-home.qq-home-pager .qq-home-tabs {
+.mobile-shell.qq-shuage-shell .qq-root-home .qq-home.qq-home-pager .qq-home-tabs {
   background: transparent;
   overflow: visible;
 }
-.mobile-shell.qq-home-shell.qq-shuage-shell .qq-home.qq-home-pager .qq-home-tabs::before {
+.mobile-shell.qq-shuage-shell .qq-root-home .qq-home.qq-home-pager .qq-home-tabs::before {
   content: '';
   position: absolute;
   z-index: -1;
@@ -25848,7 +25852,7 @@ html.app-background .mobile-shell .shuage-feed .shuage-lyrics * {
    导致滚动容器实际 padding-bottom 为 0，列表底部停在固定迷你播放窗下方。
    ============================================================ */
 .mobile-shell .mobile-root-stage > .mobile-page-wrap.qq-root-page.qq-root-library {
-  padding: 0 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
+  padding: calc(var(--u) * 112 + env(safe-area-inset-top)) 0 calc(var(--u) * 360 + env(safe-area-inset-bottom));
 }
 
 /* ============================================================

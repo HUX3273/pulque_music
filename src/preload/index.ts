@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import type {
   ApiSource,
   BackupData,
+  CloudMusicAudioResult,
+  CloudMusicCoverResult,
+  CloudMusicManifestView,
+  CloudMusicUploadRequest,
+  CloudMusicUploadResult,
   CoverCandidate,
   DesktopLyricPayload,
   DownloadQuality,
@@ -189,6 +194,17 @@ const api = {
       ipcRenderer.invoke('sync:push', payload, options) as Promise<SyncPushResult>,
     setLastSync: (ts: number) => ipcRenderer.invoke('sync:setLastSync', ts) as Promise<boolean>,
     logout: () => ipcRenderer.invoke('sync:logout') as Promise<SyncStatus>
+  },
+  cloudMusic: {
+    manifest: (options?: { revalidate?: boolean; force?: boolean }) =>
+      ipcRenderer.invoke('cloudMusic:manifest', options) as Promise<CloudMusicManifestView>,
+    uploadTrack: (request: CloudMusicUploadRequest) =>
+      ipcRenderer.invoke('cloudMusic:uploadTrack', request) as Promise<CloudMusicUploadResult>,
+    ensureAudio: (entryId: string) => ipcRenderer.invoke('cloudMusic:ensureAudio', entryId) as Promise<CloudMusicAudioResult>,
+    cover: (entryId: string) => ipcRenderer.invoke('cloudMusic:cover', entryId) as Promise<CloudMusicCoverResult>,
+    deleteEntry: (entryId: string) => ipcRenderer.invoke('cloudMusic:deleteEntry', entryId) as Promise<CloudMusicManifestView>,
+    cacheStats: () => ipcRenderer.invoke('cloudMusic:cacheStats') as Promise<{ count: number; bytes: number }>,
+    clearCache: () => ipcRenderer.invoke('cloudMusic:clearCache') as Promise<{ ok: boolean }>
   },
   backup: {
     export: (data: BackupData) => ipcRenderer.invoke('backup:export', data) as Promise<{ ok: boolean; path?: string; canceled?: boolean }>,

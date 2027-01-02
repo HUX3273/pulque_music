@@ -28,6 +28,104 @@ export interface TrackSourceRef {
   sourceRaw?: Record<string, unknown>;
 }
 
+/** 曲目绑定的自建云端曲库资源（跨端稳定身份，不包含设备私有路径） */
+export interface CloudMusicRef {
+  entryId: string;
+  contentHash: string;
+  /** 跨端稳定的本地同步身份（上传时固化，避免元数据微调导致收藏键漂移） */
+  syncId?: string;
+}
+
+export interface CloudMusicEntry {
+  /** 内容寻址条目 ID：cm_<contentHash 前 24 位> */
+  id: string;
+  contentHash: string;
+  /** 相对账号目录的对象路径：music/objects/<contentHash>.pqm */
+  objectPath: string;
+  enc: {
+    alg: 'AES-256-GCM';
+    /** 账号主密钥（由同步口令派生）包裹后的内容密钥（base64） */
+    keyWrapped: string;
+    keyIv: string;
+    /** AES-GCM 12 字节随机 IV（base64） */
+    iv: string;
+    plainSize: number;
+    encSize: number;
+  };
+  name: string;
+  artist: string[];
+  album: string;
+  duration?: number;
+  format?: string;
+  bitrate?: number;
+  sampleRate?: number;
+  lossless?: boolean;
+  size: number;
+  pic?: string | null;
+  cover?: SyncCoverBlobRef;
+  fileName?: string;
+  /** 上传时固化的稳定同步身份（localSyncId 算法，绑定 cloud 后 localSyncId 直接返回它） */
+  syncId: string;
+  /** 逻辑身份 / 换源键 / 在线来源引用 / 旧本地身份等别名，供 O(1) 匹配 */
+  aliases?: string[];
+  uploadedAt: number;
+  uploadedBy?: string;
+  updatedAt: number;
+  /** 仅内部/兼容用：展示品质标签 */
+  quality?: string;
+}
+
+export interface CloudMusicManifest {
+  version: 1;
+  accountId?: string;
+  revision: number;
+  updatedAt: number;
+  entries: CloudMusicEntry[];
+}
+
+export interface CloudMusicManifestView {
+  available: boolean;
+  revision: number;
+  updatedAt: number;
+  entries: CloudMusicEntry[];
+  isAdmin: boolean;
+  source?: 'cache' | 'remote' | 'empty';
+  error?: string;
+}
+
+export interface CloudMusicUploadRequest {
+  track: Track;
+  syncId: string;
+  aliases?: string[];
+  coverDataUrl?: string | null;
+  /** 用户手动选择/歌曲自带的远端 https 封面地址（不重复上传 blob，直接写入清单条目） */
+  picUrl?: string | null;
+  fileName?: string;
+  deviceId?: string;
+  mime?: string;
+}
+
+export interface CloudMusicUploadResult {
+  ok: boolean;
+  entry: CloudMusicEntry;
+  deduped: boolean;
+  uploadedBytes: number;
+  manifestRevision: number;
+  updatedAt: number;
+}
+
+export interface CloudMusicAudioResult {
+  ok: boolean;
+  path: string;
+  size: number;
+  cached: boolean;
+}
+
+export interface CloudMusicCoverResult {
+  ok: boolean;
+  dataUrl?: string | null;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -75,6 +173,8 @@ export interface Track {
    * 自动补全不会覆盖，跨端解析本地收藏时优先使用它。
    */
   downloadSource?: TrackSourceRef;
+  /** 已上传到自建云端曲库后的稳定引用；有该字段时默认优先走自建云端音源 */
+  cloud?: CloudMusicRef;
 }
 
 export interface OnlinePlaylist {
@@ -594,6 +694,8 @@ export interface SyncStatus {
   hasPassword: boolean;
   hasPassphrase: boolean;
   config: SyncConfig;
+  /** 当前 PQ 云账号是否具备管理员权限（可手动上传本地音频到自建云端曲库） */
+  isAdmin?: boolean;
 }
 
 export interface SyncTombstones {

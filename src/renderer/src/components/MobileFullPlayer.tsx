@@ -8,23 +8,23 @@ import {
   ChevronLeft,
   ChevronRight,
   Disc3,
+  FileSearch,
   FolderPlus,
   Gauge,
   Headphones,
-  Image as ImageIcon,
+  ImageDown,
+  ImagePlus,
   Languages,
   ListPlus,
   Loader2,
   Mic2,
-  MicVocal,
   Minus,
-  MonitorPlay,
   Palette,
   Plus,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Search,
-  Settings2,
   Type,
   Share2,
   Sparkles,
@@ -79,6 +79,7 @@ import {
   QqClose,
   QqCommentBubble,
   QqCommentDan,
+  QqDesktopLyric,
   QqDownload,
   QqDownloadDone,
   QqMoon,
@@ -91,9 +92,9 @@ import {
   QqQueueBoxSparkle,
   QqRepeat,
   QqSearch,
-  QqShareOut,
   QqShuffle,
-  QqSoundWave
+  QqSoundWave,
+  QqSwitchSource
 } from './QqIcons'
 
 const RATES = [0.75, 1, 1.25, 1.5]
@@ -651,7 +652,7 @@ export function MobileFullPlayer() {
   const sourceOverrides = useLibraryStore((s) => s.sourceOverrides)
 
   const [view, setView] = useState<FullPlayerPage>('cover')
-  const [moreSub, setMoreSub] = useState<'main' | 'settings' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed' | 'bgEffect'>('main')
+  const [moreSub, setMoreSub] = useState<'main' | 'speed' | 'volume' | 'lyric' | 'lyricFont' | 'lyricColor' | 'lyricSpeed' | 'bgEffect'>('main')
   const [artistNavigating, setArtistNavigating] = useState(false)
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -1207,13 +1208,6 @@ export function MobileFullPlayer() {
     }
   }
 
-  const cyclePlayerStyle = () => {
-    const order: FullPlayerPage[] = ['cover', 'lyrics', 'detail']
-    const next = order[(order.indexOf(view) + 1) % order.length]
-    setView(next)
-    toast.info(`播放器样式：${next === 'cover' ? '封面' : next === 'lyrics' ? '歌词' : '歌曲详情'}`, undefined, 1200)
-  }
-
   const closeMoreNow = () => {
     setMoreOpen(false)
     setMoreClosing(false)
@@ -1720,8 +1714,19 @@ export function MobileFullPlayer() {
               </span>
             )}
           </button>
-          <button type="button" className="mobile-full-top-btn" onClick={shareTrack} aria-label="分享" disabled={!currentTrack}>
-            <QqShareOut size={26} />
+          <button
+            type="button"
+            className="mobile-full-top-btn mobile-full-source-btn"
+            onClick={() => {
+              if (!currentTrack) return
+              setMoreOpen(false)
+              openSourcePicker()
+            }}
+            aria-label="手动换源"
+            title="手动换源"
+            disabled={!currentTrack}
+          >
+            <QqSwitchSource size={26} />
           </button>
         </div>
       </div>
@@ -2044,18 +2049,80 @@ export function MobileFullPlayer() {
                   </button>
                   <button
                     type="button"
-                    className="mm-grid-item"
-                    onClick={() => {
-                      closeMoreNow()
-                      cyclePlayerStyle()
-                    }}
+                    className={cn('mm-grid-item', desktopLyricVisible && 'is-active')}
+                    onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}
+                    aria-pressed={desktopLyricVisible}
+                    aria-label={desktopLyricVisible ? '关闭桌面歌词' : '开启桌面歌词'}
+                    title={desktopLyricVisible ? '桌面歌词：已开启' : '桌面歌词：已关闭'}
                   >
-                    <span className="mm-grid-icon"><MonitorPlay size={25} strokeWidth={1.65} /></span>
-                    <span>播放器样式</span>
+                    <span className="mm-grid-icon"><QqDesktopLyric size={25} /></span>
+                    <span>桌面歌词</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={cn('mm-grid-item', showLyricTranslation && 'is-active')}
+                    onClick={toggleLyricTranslation}
+                    aria-pressed={showLyricTranslation}
+                    aria-label={showLyricTranslation ? '关闭歌词翻译' : '开启歌词翻译'}
+                    title={showLyricTranslation ? '歌词翻译：已开启' : '歌词翻译：已关闭'}
+                  >
+                    <span className="mm-grid-icon"><Languages size={24} strokeWidth={1.65} /></span>
+                    <span>歌词翻译</span>
                   </button>
                 </div>
 
                 <div className="mm-list">
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openCoverPicker()
+                    }}
+                  >
+                    <ImagePlus size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">更换歌曲封面</span>
+                    <span className="mm-row-hint">{coverOverride?.url ? '已自定义' : '默认封面'}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openSourcePicker()
+                    }}
+                  >
+                    <QqSwitchSource size={21} />
+                    <span className="mm-row-label">手动换源</span>
+                    <span className="mm-row-hint">{sourceTagOf(currentTrack)}</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      openLyricMatch(currentTrack)
+                    }}
+                  >
+                    <FileSearch size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">匹配歌词</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mm-row"
+                    onClick={() => {
+                      closeMoreNow()
+                      saveCover().catch(() => undefined)
+                    }}
+                  >
+                    <ImageDown size={21} strokeWidth={1.6} />
+                    <span className="mm-row-label">保存当前封面到相册</span>
+                    <ChevronRight size={18} className="mm-row-arrow" />
+                  </button>
+                  <div className="mm-group-divider" aria-hidden="true" />
                   <button
                     type="button"
                     className="mm-row"
@@ -2087,7 +2154,7 @@ export function MobileFullPlayer() {
                       toggleLandscape().catch(() => undefined)
                     }}
                   >
-                    <MonitorPlay size={21} strokeWidth={1.6} />
+                    <RotateCw size={21} strokeWidth={1.6} />
                     <span className="mm-row-label">横屏模式</span>
                   </button>
                   <button
@@ -2112,14 +2179,6 @@ export function MobileFullPlayer() {
                   <button
                     type="button"
                     className="mm-row"
-                    onClick={() => setMoreSub('settings')}
-                  >
-                    <Settings2 size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">播放设置</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
                     onClick={() => setMoreSub('volume')}
                   >
                     <Volume2 size={21} strokeWidth={1.6} />
@@ -2127,93 +2186,24 @@ export function MobileFullPlayer() {
                     <em className="mm-row-value mm-row-volume">{Math.round(volume * 100)}%</em>
                   </button>
                   {downloadedLocalFile?.filePath && (
-                    <button
-                      type="button"
-                      className="mm-row mm-row-danger"
-                      onClick={() => {
-                        handleDeleteCurrentLocalFile().catch(() => undefined)
-                      }}
-                    >
-                      <Trash2 size={21} strokeWidth={1.6} />
-                      <span className="mm-row-label">删除本地文件</span>
-                      <span className="mm-row-hint">{downloadedLocalFile.fileName || '永久删除'}</span>
-                      <ChevronRight size={18} className="mm-row-arrow" />
-                    </button>
+                    <>
+                      <div className="mm-group-divider" aria-hidden="true" />
+                      <button
+                        type="button"
+                        className="mm-row mm-row-danger"
+                        onClick={() => {
+                          handleDeleteCurrentLocalFile().catch(() => undefined)
+                        }}
+                      >
+                        <Trash2 size={21} strokeWidth={1.6} />
+                        <span className="mm-row-label">删除本地文件</span>
+                        <span className="mm-row-hint">{downloadedLocalFile.fileName || '永久删除'}</span>
+                        <ChevronRight size={18} className="mm-row-arrow" />
+                      </button>
+                    </>
                   )}
                 </div>
               </>
-            ) : moreSub === 'settings' ? (
-              <div className="mm-sub">
-                <div className="mm-sub-head">
-                  <button type="button" className="mm-sub-back" onClick={() => setMoreSub('main')} aria-label="返回更多菜单">
-                    <ChevronLeft size={24} />
-                  </button>
-                  <strong>播放设置</strong>
-                  <span className="mm-sub-placeholder" />
-                </div>
-                <div className="mm-list mm-sub-list">
-                  <button type="button" className="mm-row mm-setting-row" onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}>
-                    <MonitorPlay size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">桌面歌词</span>
-                    <span className="mm-row-hint">{desktopLyricVisible ? '已开启' : '已关闭'}</span>
-                    <span className={cn('mm-switch', desktopLyricVisible && 'on')}><i /></span>
-                  </button>
-                  <button type="button" className="mm-row mm-setting-row" onClick={toggleLyricTranslation}>
-                    <Languages size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">歌词翻译</span>
-                    <span className="mm-row-hint">{showLyricTranslation ? '已开启' : '已关闭'}</span>
-                    <span className={cn('mm-switch', showLyricTranslation && 'on')}><i /></span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => {
-                      closeMoreNow()
-                      openCoverPicker()
-                    }}
-                  >
-                    <ImageIcon size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">更换歌曲封面</span>
-                    <span className="mm-row-hint">{coverOverride?.url ? '已自定义' : '默认封面'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => {
-                      closeMoreNow()
-                      openSourcePicker()
-                    }}
-                  >
-                    <RefreshCw size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">手动换源</span>
-                    <span className="mm-row-hint">{sourceTagOf(currentTrack)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => {
-                      closeMoreNow()
-                      openLyricMatch(currentTrack)
-                    }}
-                  >
-                    <MicVocal size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">匹配歌词</span>
-                    <ChevronRight size={18} className="mm-row-arrow" />
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-row"
-                    onClick={() => {
-                      closeMoreNow()
-                      saveCover().catch(() => undefined)
-                    }}
-                  >
-                    <ImageIcon size={21} strokeWidth={1.6} />
-                    <span className="mm-row-label">保存当前封面到相册</span>
-                    <ChevronRight size={18} className="mm-row-arrow" />
-                  </button>
-                </div>
-              </div>
             ) : moreSub === 'bgEffect' ? (
               <div className="mm-sub mm-bgfx-sub">
                 <div className="mm-sub-head">
@@ -2321,7 +2311,7 @@ export function MobileFullPlayer() {
                     <ChevronRight size={18} className="mm-row-arrow" />
                   </button>
                   <button type="button" className="mm-row mm-setting-row" onClick={() => setDesktopLyricVisible(!desktopLyricVisible)}>
-                    <MonitorPlay size={21} strokeWidth={1.6} />
+                    <QqDesktopLyric size={21} />
                     <span className="mm-row-label">桌面歌词</span>
                     <span className="mm-row-hint">{desktopLyricVisible ? '已开启' : '已关闭'}</span>
                     <span className={cn('mm-switch', desktopLyricVisible && 'on')}><i /></span>

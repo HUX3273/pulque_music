@@ -5,7 +5,8 @@ import {
   getTitleInfo,
   getTitleLookupKeys,
   localTrackQualityScore,
-  titlesCompatible
+  titlesCompatible,
+  titlesFuzzyCompatible
 } from '@shared/localCleanup'
 import { repairMojibakeText } from '@shared/mojibake'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
@@ -93,7 +94,10 @@ export function repairSwappedLocalTrackOrientations(tracks: Track[]): Track[] {
   return changed ? out : tracks
 }
 
-export function localSyncId(track: Pick<Track, 'name' | 'artist' | 'album' | 'duration'>): string {
+export function localSyncId(track: Pick<Track, 'name' | 'artist' | 'album' | 'duration'> & { cloud?: Track['cloud'] }): string {
+  // 已绑定自建云端曲库的曲目使用上传时固化的稳定同步身份，跨端/元数据微调都不会漂移
+  if (track.cloud?.syncId) return track.cloud.syncId
+  if (track.cloud?.entryId) return `cloud:${track.cloud.entryId}`
   const key = [normalizeText(track.name), artistKey(track), normalizeText(track.album || ''), String(durationSec(track))].join('|')
   return `local:sync:${hash(key)}`
 }
@@ -108,11 +112,13 @@ export function isLocalPlaceholder(track: Track | null | undefined): boolean {
 
 export function toSyncLocalTrack(track: Track): Track {
   if (track.source !== 'local') return track
+  const cloudRemotePic =
+    track.cloud && typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : ''
   return {
     ...track,
     id: localSyncId(track),
     filePath: undefined,
-    pic: track.downloadSource?.pic || track.online?.pic || null,
+    pic: cloudRemotePic || track.downloadSource?.pic || track.online?.pic || null,
     url_id: undefined,
     lyric_id: undefined,
     mtimeMs: undefined,
@@ -161,8 +167,12 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
   const byNameArtist = new Map<string, Track>()
   const byId = new Map<string, Track>()
   const byRef = new Map<string, Track[]>()
+  const byCloudEntry = new Map<string, Track>()
+  const byCloudHash = new Map<string, Track>()
   for (const t of localTracks) {
     if (t.source !== 'local' || !t.filePath) continue
+    if (t.cloud?.entryId && !byCloudEntry.has(t.cloud.entryId)) byCloudEntry.set(t.cloud.entryId, t)
+    if (t.cloud?.contentHash && !byCloudHash.has(t.cloud.contentHash)) byCloudHash.set(t.cloud.contentHash, t)
     if (t.fileName) {
       const fk = t.fileName.toLowerCase()
       const list = byFile.get(fk)
@@ -173,6 +183,7 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
     const na = nameArtistKey(t)
     if (!byNameArtist.has(na)) byNameArtist.set(na, t)
     byId.set(t.id, t)
+    byId.set(localSyncId(t), t)
     for (const ref of [t.downloadSource, t.online]) {
       for (const key of refLookupKeys(ref)) {
         const list = byRef.get(key)
@@ -184,6 +195,11 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
   }
   const findLocal = (fav: Track): Track | null => {
     if (fav.source !== 'local') return fav
+    // 云端曲库条目绑定精确优先：同一 entryId/contentHash 的本地文件就是它在本机的实体
+    if (fav.cloud?.entryId) {
+      const directCloud = byCloudEntry.get(fav.cloud.entryId) || byCloudHash.get(fav.cloud.contentHash)
+      if (directCloud) return directCloud
+    }
     // 来源引用优先：即使云端占位元数据与本机扫描标签不一致，只要 downloadSource/online 精确匹配就能绑定本机文件
     for (const ref of [fav.downloadSource, fav.online]) {
       for (const key of refLookupKeys(ref)) {
@@ -229,12 +245,14 @@ function buildLocalResolver(localTracks: Track[]): (fav: Track) => Track | null 
 }
 
 function placeholder(track: Track): Track {
+  const cloudRemotePic =
+    track.cloud && typeof track.pic === 'string' && /^https?:\/\//i.test(track.pic) ? track.pic : ''
   return {
     ...track,
     id: localSyncId(track),
     source: 'local',
     filePath: undefined,
-    pic: track.downloadSource?.pic || track.online?.pic || null,
+    pic: cloudRemotePic || track.downloadSource?.pic || track.online?.pic || track.pic || null,
     url_id: undefined,
     lyric_id: undefined,
     mtimeMs: undefined
@@ -251,7 +269,12 @@ function mergeLocalMatch(track: Track, match: Track): Track {
     pic: localPic || cachedPic || match.pic || track.pic || track.online?.pic || null,
     online: track.online || match.online,
     downloadSource: track.downloadSource || match.downloadSource,
-    manualCoverUrl: track.manualCoverUrl || match.manualCoverUrl
+    manualCoverUrl: track.manualCoverUrl || match.manualCoverUrl,
+    ...(track.cloud
+      ? { cloud: { ...track.cloud, ...(match.cloud || {}) } }
+      : match.cloud
+        ? { cloud: match.cloud }
+        : {})
   }
   // 云端条目与本地文件标签写法不完全一致（例如本地元数据被修正/未补全）时，
   // 保留云端的逻辑身份 overrideKey，让手动封面/歌词/偏移仍能按原歌找到。
@@ -505,10 +528,22 @@ export function findCompatibleLocalTrack(track: Track | null | undefined, localT
   return index.find(track)
 }
 
+/** 云端曲库绑定精确匹配本机已上传/已扫描到的同一文件 */
+export function findLocalTrackByCloud(track: Track | null | undefined, localTracks: Track[]): Track | null {
+  if (!track?.cloud?.entryId) return null
+  for (const local of localTracks || []) {
+    if (!local || local.source !== 'local' || !local.filePath) continue
+    if (local.cloud?.entryId === track.cloud.entryId || local.cloud?.contentHash === track.cloud.contentHash) return local
+  }
+  return null
+}
+
 /** 本地占位/在线曲目优先绑定本机文件：来源引用精确匹配 > 严格元数据匹配 > 受控宽松匹配 */
 export function findLocalTrackForPlaceholder(track: Track | null | undefined, localTracks: Track[]): Track | null {
   if (!track) return null
   if (track.source === 'local' && track.filePath) return track
+  const cloudExact = findLocalTrackByCloud(track, localTracks)
+  if (cloudExact) return cloudExact
   const exact = findLocalTrackByDownloadSource(track, localTracks)
   if (exact) return exact
   const strict = track.name ? getLocalMatchIndex(localTracks).find(track) : null
@@ -523,6 +558,8 @@ export function findPreferredLocalTrack(
 ): Track | null {
   if (!track) return null
   if (track.source === 'local') return track.filePath ? track : findLocalTrackForPlaceholder(track, localTracks)
+  const cloudExact = findLocalTrackByCloud(track, localTracks)
+  if (cloudExact) return cloudExact
   return (() => {
     const exact = findLocalTrackByDownloadSource(track, localTracks)
     if (exact) return exact
@@ -567,13 +604,16 @@ export interface OnlineMatchResult {
 }
 
 const onlineMatchCache = new Map<string, OnlineMatchResult | null>()
+const onlineMatchNegativeUntil = new Map<string, number>()
+const NEGATIVE_MEMORY_TTL_MS = 60_000
 let onlineMatchCooldownUntil = 0
 
 // 本地歌曲的线上匹配结果（含封面/歌词对应的 online 元信息）跨重启持久化：
-// 同一本地文件匹配成功后再次播放、扫描或重启都不再发起搜索请求；确实没有匹配的也记住一段时间避免反复查。
+// 同一本地文件匹配成功后再次播放、扫描或重启都不再发起搜索请求。
+// 只持久化正向结果：旧版本曾把一次网络抖动/超时的 null 结果缓存 24 小时，
+// 导致跨端新设备一直误报“仅原设备可用”；读取时忽略历史负缓存并允许显式播放强制重查。
 const ONLINE_MATCH_PERSIST_KEY = 'qiyin_local_online_match_v2'
 const MATCH_POSITIVE_TTL_MS = 90 * 24 * 60 * 60_000
-const MATCH_NEGATIVE_TTL_MS = 24 * 60 * 60_000
 const MAX_PERSISTED_MATCHES = 300
 type PersistedMatchEntry = { result: OnlineMatchResult | null; savedAt: number }
 let persistedMatches: Record<string, PersistedMatchEntry> | null = null
@@ -614,14 +654,23 @@ function savePersistedMatches(): void {
 
 function readPersistedMatch(key: string): { found: boolean; result: OnlineMatchResult | null } {
   const entry = loadPersistedMatches()[key]
-  if (!entry || typeof entry !== 'object' || !Number.isFinite(entry.savedAt)) return { found: false, result: null }
-  const ttl = entry.result ? MATCH_POSITIVE_TTL_MS : MATCH_NEGATIVE_TTL_MS
-  if (Date.now() - entry.savedAt > ttl) return { found: false, result: null }
-  return { found: true, result: entry.result || null }
+  if (!entry || typeof entry !== 'object' || !Number.isFinite(entry.savedAt) || !entry.result) {
+    // 历史负缓存（result=null）一律忽略：无法区分“搜索结果为空”与“当时网络失败”，不能让一次失败卡死 24 小时
+    return { found: false, result: null }
+  }
+  if (Date.now() - entry.savedAt > MATCH_POSITIVE_TTL_MS) return { found: false, result: null }
+  return { found: true, result: entry.result }
 }
 
 function writePersistedMatch(key: string, result: OnlineMatchResult | null): void {
   const map = loadPersistedMatches()
+  if (!result) {
+    if (map[key]) {
+      delete map[key]
+      savePersistedMatches()
+    }
+    return
+  }
   map[key] = { result, savedAt: Date.now() }
   savePersistedMatches()
 }
@@ -634,7 +683,8 @@ export function clearOnlineMatchCache(track?: Track): void {
   onlineMatchCooldownUntil = 0
   if (!track) {
     onlineMatchCache.clear()
-    persistedMatches = {}
+    onlineMatchNegativeUntil.clear()
+    persistedMatches = null
     try {
       if (typeof localStorage !== 'undefined') localStorage.removeItem(ONLINE_MATCH_PERSIST_KEY)
     } catch {
@@ -643,6 +693,7 @@ export function clearOnlineMatchCache(track?: Track): void {
     return
   }
   onlineMatchCache.delete(localSyncId(track))
+  onlineMatchNegativeUntil.delete(localSyncId(track))
   const map = loadPersistedMatches()
   const fileKey = localFileMatchKey(track)
   if (map[fileKey]) {
@@ -665,28 +716,35 @@ function pickBestOnlineMatch(localTrack: Track, items: Track[]): Track | null {
   if (!targetName) return null
   const targetArtists = knownArtists(localTrack).map(normalizeText).filter(Boolean)
   let best: Track | null = null
-  let bestScore = -1
+  let bestScore = -Infinity
+  const seen = new Set<string>()
   for (const item of items) {
-    if (item.source === 'local') continue
-    const name = normalizeText(item.name)
-    if (!name) continue
-    const titleMatch = name === targetName || name.includes(targetName) || targetName.includes(name)
-    if (!titleMatch) continue
-    const artists = (item.artist || []).map(normalizeText).filter(Boolean)
-    const artistMatch =
-      targetArtists.length === 0 ||
-      artists.length === 0 ||
-      targetArtists.some((a) => artists.some((b) => b === a || b.includes(a) || a.includes(b)))
-    if (!artistMatch) continue
-    const durDiff = localTrack.duration && item.duration ? Math.abs(localTrack.duration - item.duration) : 0
-    if (localTrack.duration && item.duration && durDiff > 12000) continue
-    let score = 1
-    if (name === targetName) score += 5
-    if (targetArtists.length && artists.some((b) => targetArtists.includes(b))) score += 3
+    if (!item || item.source === 'local' || !item.name) continue
+    const dedupeKey = item.id ? `${item.source}:${item.id}` : ''
+    if (dedupeKey && seen.has(dedupeKey)) continue
+    if (dedupeKey) seen.add(dedupeKey)
+    const titleExact = titlesCompatible(item.name, localTrack.name, item.artist, localTrack.artist)
+    const titleFuzzy = !titleExact && titlesFuzzyCompatible(item.name, localTrack.name, item.artist, localTrack.artist)
+    if (!titleExact && !titleFuzzy) continue
+    // 歌手未知（本地文件名/标签缺失）时允许放行；双方歌手都已知但没有交集则拒绝，避免匹配到同名不同歌手
+    if (targetArtists.length && !artistsCompatible(targetArtists, item.artist)) continue
+    const itemArtists = knownArtists(item).map(normalizeText).filter(Boolean)
+    let score = titleExact ? 8 : 5
+    if (normalizeText(item.name) === targetName) score += 2
+    if (targetArtists.length && itemArtists.some((b) => targetArtists.includes(b))) score += 4
     if (localTrack.album && item.album && normalizeText(localTrack.album) === normalizeText(item.album)) score += 2
-    if (durDiff <= 1500) score += 3
-    else if (durDiff <= 5000) score += 1
+    // 时长改为“软惩罚”：跨端本地完整版 4:16 对应的线上条目可能只有 2:46，不能用 12 秒硬阈值直接判无结果；
+    // 同版本（Live/伴奏/Remix 已在歌名兼容里排除）下优先选时长最接近的候选。
+    if (localTrack.duration && item.duration) {
+      const durDiff = Math.abs(localTrack.duration - item.duration)
+      if (durDiff <= 1500) score += 4
+      else if (durDiff <= 5000) score += 2
+      else if (durDiff <= 15000) score += 1
+      else if (durDiff > 90_000) score -= 3
+      else if (durDiff > 30_000) score -= 1
+    }
     if (item.source === 'netease') score += 1
+    if (item.pic) score += 0.2
     if (score > bestScore) {
       best = item
       bestScore = score
@@ -708,16 +766,30 @@ function orientationCandidates(track: Track): { name: string; artist: string[] }
     out.push({ name: n, artist: a })
   }
   const artists = knownArtists(track)
-  push(track.name, artists)
-  if (artists.length) {
-    push(artists[0], [track.name])
-  }
-  const match = (track.name || '').match(/^(.+?)\s+[-–—]\s+(.+)$/)
+  const rawName = String(track.name || '').trim()
+  push(rawName, artists)
+  // 常见本地文件名结构：去扩展名、去音轨序号前缀；歌名/歌手被写反或没有空格分隔（歌手-歌名）时增加反序候选
+  const cleaned = rawName
+    .replace(/\.(?:mp3|flac|wav|m4a|aac|ogg|opus|ape|wma|wav)$/i, '')
+    .replace(/^\s*(?:track\s*)?\d{1,3}\s*[.\-、_\s]+\s*/i, '')
+    .trim()
+  if (cleaned && cleaned !== rawName) push(cleaned, artists)
+  const spaced = cleaned.match(/^(.+?)\s+[-–—－]\s+(.+)$/)
+  const tight = !spaced && (!artists.length || /[\u4e00-\u9fff\u3040-\u30ff]/.test(cleaned))
+    ? cleaned.match(/^(.+?)[-–—－](.+)$/)
+    : null
+  const match = spaced || tight
   if (match) {
     const left = match[1].trim()
     const right = match[2].trim()
-    push(left, [right])
-    push(right, [left])
+    if (left && right) {
+      push(left, [right])
+      push(right, [left])
+    }
+  }
+  if (artists.length) {
+    push(artists[0], [rawName])
+    if (cleaned !== rawName) push(artists[0], [cleaned])
   }
   return out
 }
@@ -750,43 +822,110 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   })
 }
 
-async function searchLocalCandidate(keyword: string): Promise<Track[]> {
-  const api = window.pulque.api as any
-  if (typeof api.searchFast === 'function') {
-    const res = await withTimeout(api.searchFast(keyword, 8), 5500, { items: [] as Track[] })
-    return Array.isArray(res?.items) ? res.items : []
+async function searchFastItems(keyword: string, timeoutMs: number): Promise<Track[]> {
+  const api = window.pulque?.api as any
+  if (!api || typeof api.searchFast !== 'function') return []
+  try {
+    const res = await withTimeout(Promise.resolve().then(() => api.searchFast(keyword, 12)), Math.max(800, timeoutMs), null)
+    return Array.isArray(res?.items) ? (res.items as Track[]) : []
+  } catch {
+    return []
   }
-  const res = await withTimeout(api.search(keyword, 'netease', 1, 8), 6500, { items: [] as Track[] })
-  return Array.isArray(res?.items) ? res.items : []
 }
 
-export async function matchOnlineTrackDetailed(localTrack: Track): Promise<OnlineMatchResult | null> {
+/**
+ * 聚合多音源搜索：searchFast 只是网易云快速搜索（4.5 秒超时且内部吞异常），
+ * 跨端新设备遇到非网易云曲目或网易云接口抖动时必须继续查 joox / flac / musicfree，
+ * 否则会错误落到“该歌曲仅原设备可用”。各源并行且有独立超时，避免整条播放被单个慢源卡住。
+ */
+async function searchFallbackProviders(
+  keyword: string,
+  timeoutMs: number
+): Promise<{ items: Track[]; transient: boolean }> {
+  const api = window.pulque?.api as any
+  if (!api || typeof api.search !== 'function') return { items: [], transient: true }
+  const sources: Array<{ source: string; limit: number; timeoutMs: number }> = [
+    { source: 'netease', limit: 10, timeoutMs: 4000 },
+    { source: 'joox', limit: 10, timeoutMs: 4500 },
+    { source: 'flac', limit: 10, timeoutMs: 4000 },
+    { source: 'musicfree', limit: 10, timeoutMs: 6000 }
+  ]
+  const results = await Promise.all(
+    sources.map(async ({ source, limit, timeoutMs: cap }) => {
+      const budget = Math.max(800, Math.min(cap, timeoutMs))
+      try {
+        const res = await withTimeout(
+          Promise.resolve().then(() => api.search(keyword, source, 1, limit)),
+          budget,
+          null
+        )
+        if (!res || !Array.isArray(res.items)) return { items: [] as Track[], transient: true }
+        return { items: res.items as Track[], transient: false }
+      } catch {
+        return { items: [] as Track[], transient: true }
+      }
+    })
+  )
+  const items: Track[] = []
+  const seen = new Set<string>()
+  let transient = false
+  for (const result of results) {
+    if (result.transient) transient = true
+    for (const item of result.items) {
+      if (!item || item.source === 'local') continue
+      const key = `${item.source}:${item.id}`
+      if (key && seen.has(key)) continue
+      if (key) seen.add(key)
+      items.push(item)
+    }
+  }
+  return { items, transient }
+}
+
+export interface MatchOnlineTrackOptions {
+  /** 用户显式点击播放/一键匹配时跳过负缓存、冷却与历史失败结果，强制重新联网匹配 */
+  force?: boolean
+}
+
+export async function matchOnlineTrackDetailed(
+  localTrack: Track,
+  options?: MatchOnlineTrackOptions
+): Promise<OnlineMatchResult | null> {
   if (localTrack.source !== 'local') return null
-  if (Date.now() < onlineMatchCooldownUntil) return null
+  const force = Boolean(options?.force)
   const key = localSyncId(localTrack)
-  if (onlineMatchCache.has(key)) return onlineMatchCache.get(key) || null
+  const positiveCached = onlineMatchCache.get(key)
+  if (positiveCached) return positiveCached
+  if (!force) {
+    if (Date.now() < onlineMatchCooldownUntil) return null
+    const negativeUntil = onlineMatchNegativeUntil.get(key) || 0
+    if (negativeUntil > Date.now()) return null
+  }
   const fileKey = localFileMatchKey(localTrack)
   const persisted = readPersistedMatch(fileKey)
-  if (persisted.found) {
+  if (persisted.found && persisted.result) {
     onlineMatchCache.set(key, persisted.result)
     return persisted.result
   }
   const candidates = orientationCandidates(localTrack)
   if (!candidates.length) return null
+  const deadline = Date.now() + (force ? 14_000 : 8_000)
+  let hadTransient = false
   try {
     for (const cand of candidates) {
+      if (Date.now() >= deadline) break
       const probe: Track = { ...localTrack, name: cand.name, artist: cand.artist.length ? cand.artist : ['未知歌手'] }
       const keyword = [cand.name, ...cand.artist].filter(Boolean).join(' ').trim()
       if (!keyword) continue
-      const fastApi = typeof (window.pulque.api as any).searchFast === 'function'
-      let best = pickBestOnlineMatch(probe, await searchLocalCandidate(keyword))
-      if (!best && !fastApi) {
-        const joox = await withTimeout(window.pulque.api.search(keyword, 'joox', 1, 6).catch(() => null), 5000, null)
-        best = pickBestOnlineMatch(probe, joox?.items || [])
-      }
-      if (!best && !fastApi) {
-        const flac = await withTimeout(window.pulque.api.search(keyword, 'flac', 1, 8).catch(() => null), 5000, null)
-        best = pickBestOnlineMatch(probe, flac?.items || [])
+      const fastBudget = Math.min(4500, Math.max(1000, deadline - Date.now()))
+      const fastItems = await searchFastItems(keyword, fastBudget)
+      let best = pickBestOnlineMatch(probe, fastItems)
+      if (!best && Date.now() < deadline - 800) {
+        const remaining = deadline - Date.now()
+        const fallback = await searchFallbackProviders(keyword, Math.min(6500, remaining))
+        if (fallback.transient) hadTransient = true
+        best = pickBestOnlineMatch(probe, [...fastItems, ...fallback.items])
+        if (!best && fallback.items.length) best = pickBestOnlineMatch(probe, fallback.items)
       }
       if (best) {
         const result: OnlineMatchResult = { match: best }
@@ -800,21 +939,25 @@ export async function matchOnlineTrackDetailed(localTrack: Track): Promise<Onlin
           }
         }
         onlineMatchCache.set(key, result)
+        onlineMatchNegativeUntil.delete(key)
         writePersistedMatch(fileKey, result)
         return result
       }
     }
-    onlineMatchCache.set(key, null)
-    writePersistedMatch(fileKey, null)
+    if (!hadTransient) {
+      // 只做 60 秒会话内短负缓存；绝不写入持久化，下次显式播放会强制重查
+      onlineMatchNegativeUntil.set(key, Date.now() + NEGATIVE_MEMORY_TTL_MS)
+    }
     return null
   } catch {
-    onlineMatchCooldownUntil = Date.now() + 30_000
+    // 临时异常不再全局冷却 30 秒；只设置极短冷却避免自动补全在故障期间反复打请求，显式播放 force 可绕过
+    onlineMatchCooldownUntil = Date.now() + 10_000
     return null
   }
 }
 
-export async function matchOnlineTrack(localTrack: Track): Promise<Track | null> {
-  const result = await matchOnlineTrackDetailed(localTrack)
+export async function matchOnlineTrack(localTrack: Track, options?: MatchOnlineTrackOptions): Promise<Track | null> {
+  const result = await matchOnlineTrackDetailed(localTrack, options)
   return result?.match || null
 }
 

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import type { CloudMusicEntry, CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
+import { materializeCloudTrack } from '@shared/cloudMusic'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
 import { applyLibrarySourceOverride, applySourceOverride, effectiveCoverOverrideForTrack, isSameLogicalSong, logicalSongKey, sameSourceTrackRef, trackFromSourceRef } from '@shared/songOverrides'
 import { buildRemovedLyricOverride, canonicalizeLyricOverrides, findLyricOverride, withoutLyricOverrideAliases } from '@/lib/lyricOverrides'
@@ -9,7 +10,7 @@ import { requestCloudAutoSync } from '@/lib/autoSync'
 import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, inheritMissingSourceMeta, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, inheritMissingSourceMeta, isSameTrack, localSyncId, normalizeLocalTrackMeta, onlineRefFromTrack, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 import { SYNC_SETTING_KEYS } from '@shared/syncProtocol'
 const SYNC_SETTING_KEY_SET = new Set<string>(SYNC_SETTING_KEYS as string[])
 
@@ -66,6 +67,8 @@ interface LibraryState extends LibraryData {
   /** 清除歌单重复歌曲；传入 indices 时只移除确认弹层中用户勾选的重复项下标 */
   dedupePlaylist: (playlistId: string, indices?: number[]) => number
   replaceLocalTrack: (oldTrack: Track, newTrack: Track) => void
+  /** 绑定/更新云端曲库资源：把本地曲目、收藏、歌单、历史全部切到稳定的 cloud 引用 */
+  bindCloudTrack: (oldTrack: Track, entry: CloudMusicEntry) => void
   resolveLocalPlaceholder: (oldTrack: Track, localTrack: Track) => boolean
   replaceTrack: (oldTrack: Track, newTrack: Track) => boolean
   /** 手动换源下载新资源替换旧本地文件后，把旧本地文件的曲目引用迁移到扫描入库的新本地曲目 */
@@ -1393,6 +1396,99 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     schedulePersist()
     return true
   },
+  bindCloudTrack: (oldTrack, entry) => {
+    if (!oldTrack || !entry) return
+    const state = get()
+    const oldSyncId = localSyncId(oldTrack)
+    const cloudRef = { entryId: entry.id, contentHash: entry.contentHash, syncId: entry.syncId }
+    const sameLocalIdentity = (t: Track): boolean => {
+      if (!t || t.source !== 'local') return false
+      if (t.cloud?.entryId === entry.id) return true
+      if (t.cloud?.syncId && t.cloud.syncId === entry.syncId) return true
+      if (localSyncId(t) === entry.syncId || localSyncId(t) === oldSyncId) return true
+      if (oldTrack.source === 'local') {
+        if (oldTrack.filePath && t.filePath && t.filePath === oldTrack.filePath) return true
+        if (oldTrack.id && t.id === oldTrack.id && t.cloud?.entryId !== entry.id && !t.cloud?.syncId) return true
+      }
+      return false
+    }
+    const buildBound = (t: Track): Track => {
+      const filePath =
+        t.filePath || (oldTrack.source === 'local' && oldTrack.filePath ? oldTrack.filePath : undefined)
+      const baseForMaterialize: Track = {
+        ...t,
+        cloud: cloudRef,
+        ...(t.overrideKey || oldTrack.overrideKey ? { overrideKey: t.overrideKey || oldTrack.overrideKey } : {}),
+        ...(t.manualCoverUrl || oldTrack.manualCoverUrl
+          ? { manualCoverUrl: t.manualCoverUrl || oldTrack.manualCoverUrl }
+          : {}),
+        ...(t.online || oldTrack.online ? { online: t.online || oldTrack.online } : {}),
+        ...(t.downloadSource || oldTrack.downloadSource
+          ? { downloadSource: t.downloadSource || oldTrack.downloadSource }
+          : {})
+      }
+      const materialized = materializeCloudTrack(entry, baseForMaterialize, {
+        filePath,
+        ...(t.pic && isLocalCoverUrl(t.pic) ? { pic: t.pic } : {})
+      })
+      return {
+        ...materialized,
+        // 本机仍保留真实本地文件/缓存路径；跨端同步时 toSyncLocalTrack 会剥离
+        filePath,
+        ...(t.overrideKey || oldTrack.overrideKey ? { overrideKey: t.overrideKey || oldTrack.overrideKey } : {}),
+        ...(t.manualCoverUrl || oldTrack.manualCoverUrl
+          ? { manualCoverUrl: t.manualCoverUrl || oldTrack.manualCoverUrl }
+          : {}),
+        ...(t.pic && isLocalCoverUrl(t.pic) && filePath ? { pic: t.pic } : {})
+      }
+    }
+    const nextLocalTracks = state.localTracks.map((t) => {
+      if (!sameLocalIdentity(t)) return t
+      return {
+        ...t,
+        cloud: { ...(t.cloud || {}), ...cloudRef },
+        ...(t.fileName ? {} : { fileName: entry.fileName || t.fileName })
+      }
+    })
+    const favorites = state.favorites.map((t) => (sameLocalIdentity(t) ? buildBound(t) : t))
+    const playlists = state.playlists.map((p) => {
+      let changed = false
+      const tracks = p.tracks.map((t) => {
+        if (!sameLocalIdentity(t)) return t
+        changed = true
+        return buildBound(t)
+      })
+      return changed ? { ...p, updatedAt: Date.now(), tracks } : p
+    })
+    const history = state.history.map((h) =>
+      sameLocalIdentity(h.track) ? { ...h, track: buildBound(h.track) } : h
+    )
+    const meta = state.syncMeta || {}
+    const favoriteMeta = { ...(meta.favoriteMeta || {}) }
+    const oldFavKey = favoriteKey(oldTrack)
+    const newFavKey = favoriteKey(buildBound(oldTrack.source === 'local' ? oldTrack : { ...oldTrack, source: 'local' }))
+    if (oldFavKey !== newFavKey) {
+      if (favoriteMeta[oldFavKey]) {
+        favoriteMeta[newFavKey] = favoriteMeta[oldFavKey]
+        delete favoriteMeta[oldFavKey]
+      }
+    }
+    const lyricOverrides = { ...(state.lyricOverrides || {}) }
+    if (oldFavKey !== newFavKey && lyricOverrides[oldFavKey]) {
+      lyricOverrides[newFavKey] = lyricOverrides[oldFavKey]
+      delete lyricOverrides[oldFavKey]
+    }
+    set({
+      localTracks: nextLocalTracks,
+      favorites,
+      playlists,
+      history,
+      syncMeta: { ...meta, favoriteMeta },
+      lyricOverrides
+    })
+    schedulePersist()
+    requestCloudAutoSync?.()
+  },
   replaceLocalTrack: (oldTrack, newTrack) => {
     if (oldTrack.source !== 'local' || newTrack.source === 'local') return
     const oldKey = localSyncId(oldTrack)
@@ -1413,7 +1509,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           ? { downloadSource: { ...oldTrack.downloadSource } }
           : legacyOnlineRef
             ? { downloadSource: { ...legacyOnlineRef } }
-            : {})
+            : // 无来源记录的云端本地占位被自动在线匹配后，把解析结果固定成来源绑定并随云同步，
+              // 其它端直接按 downloadSource 播放，不再重复搜索或退化为“仅原设备可用”
+              { downloadSource: onlineRefFromTrack(newTrack) })
     }
     const favorites = state.favorites.map((t) => (sameLocal(t) ? replacement : t))
     const playlists = state.playlists.map((p) => {

@@ -32,6 +32,7 @@ import { DownloadManager } from './downloader'
 import { LocalLibrary } from './local'
 import { registerPulqueProtocol } from './media'
 import { SyncService } from './sync'
+import { CloudMusicService } from './cloudMusic'
 import { CoverDiskCache } from './coverCache'
 
 if (process.env.QIYIN_USER_DATA) {
@@ -87,6 +88,7 @@ let downloads: DownloadManager
 let localLib: LocalLibrary
 let coverCache: CoverDiskCache
 let syncService: SyncService
+let cloudMusicService: CloudMusicService
 let settings: Settings
 let isQuitting = false
 let windowSaveTimer: NodeJS.Timeout | null = null
@@ -673,7 +675,17 @@ function registerIpc(): void {
     api.getComments(String(id), Number(limit) || 20, Number(offset) || 0)
   )
   ipcMain.handle('api:lyric', (_event, track: Track, force?: boolean) => api.getLyric(track, Boolean(force)))
-  ipcMain.handle('api:pic', (_event, track: Track, size: number) => api.getPic(track, Number(size) || 500))
+  ipcMain.handle('api:pic', async (_event, track: Track, size: number) => {
+    if (track?.cloud && !track.pic) {
+      try {
+        const cover = await cloudMusicService.cover(track.cloud.entryId)
+        if (cover?.dataUrl) return cover.dataUrl
+      } catch {
+        // fall through
+      }
+    }
+    return api.getPic(track, Number(size) || 500)
+  })
   ipcMain.handle('api:bestCover', (_event, track: Track, size: number) => api.bestCover(track, Number(size) || 1000))
   ipcMain.handle('api:coverCandidates', (_event, track: Track, size: number) =>
     api.coverCandidates(track, Number(size) || 1000)
@@ -892,7 +904,11 @@ function registerIpc(): void {
   ipcMain.handle('settings:defaultDownloadDir', () => defaultSettings().downloadDir)
 
   ipcMain.handle('sync:status', () => syncService.getStatus())
-  ipcMain.handle('sync:login', (_event, input: any) => syncService.login(input))
+  ipcMain.handle('sync:login', (_event, input: any) => {
+    const result = syncService.login(input)
+    cloudMusicService?.resetMemoryCache()
+    return result
+  })
   ipcMain.handle('sync:saveConfig', (_event, input: any) => syncService.saveConfig(input))
   ipcMain.handle('sync:test', (_event, input: any) => syncService.test(input))
   ipcMain.handle('sync:pull', () => syncService.pull())
@@ -902,7 +918,18 @@ function registerIpc(): void {
     syncService.setLastSync(Number(ts) || Date.now())
     return true
   })
-  ipcMain.handle('sync:logout', () => syncService.logout())
+  ipcMain.handle('sync:logout', () => {
+    const result = syncService.logout()
+    cloudMusicService?.resetMemoryCache()
+    return result
+  })
+  ipcMain.handle('cloudMusic:manifest', (_event, options?: any) => cloudMusicService.manifest(options || {}))
+  ipcMain.handle('cloudMusic:uploadTrack', (_event, request: any) => cloudMusicService.uploadTrack(request))
+  ipcMain.handle('cloudMusic:ensureAudio', (_event, entryId: string) => cloudMusicService.ensureAudio(entryId))
+  ipcMain.handle('cloudMusic:cover', (_event, entryId: string) => cloudMusicService.cover(entryId))
+  ipcMain.handle('cloudMusic:deleteEntry', (_event, entryId: string) => cloudMusicService.deleteEntry(entryId))
+  ipcMain.handle('cloudMusic:cacheStats', () => cloudMusicService.cacheStats())
+  ipcMain.handle('cloudMusic:clearCache', () => cloudMusicService.clearCache())
 
   ipcMain.handle('update:check', async (_event, currentVersion: string) => {
     const auth = syncService.getUpdateAuth()
@@ -1034,6 +1061,7 @@ app.whenReady().then(() => {
   localLib = new LocalLibrary(path.join(app.getPath('userData'), 'cache'))
   coverCache = new CoverDiskCache(app.getPath('userData'))
   syncService = new SyncService(store)
+  cloudMusicService = new CloudMusicService(store, syncService)
   downloads = new DownloadManager(api, store, () => settings)
 
   downloads.on('tasks', (tasks) => {

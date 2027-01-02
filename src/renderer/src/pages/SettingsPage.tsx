@@ -139,6 +139,7 @@ export function SettingsPage() {
   const clearSyncDiagnostics = useSyncStore((s) => s.clearDiagnostics)
   const restoreSyncSnapshot = useSyncStore((s) => s.restoreLastSnapshot)
   const openLogin = useAppStore((s) => s.openLogin)
+  const navigate = useAppStore((s) => s.navigate)
   const [syncAuto, setSyncAuto] = useState(true)
 
   useEffect(() => {
@@ -879,6 +880,15 @@ export function SettingsPage() {
                 PQ 云使用自建加密云服务，账号由开发者手动开通，应用内不提供注册入口。登录密码不会上传到云端，也不会以明文保存；同步数据在离开本机前使用由密码派生的密钥进行 PBKDF2 + AES-256-GCM 端到端加密，云端只保存密文。每个账号使用独立云端空间并校验数据归属，互相不会混淆。{mobile ? '登录凭据保存在应用私有存储中。' : '登录凭据通过系统安全存储加密保存在本机。'}同步内容包含歌单、喜欢、最近播放、搜索历史、手动选择过的封面/音源/歌词与可同步设置，不包含本地音乐路径与下载目录。
               </span>
             </div>
+            <SettingRow
+              title="自建云端曲库"
+              desc="管理员可将本地音乐手动加密上传到 80GB 自建云端；跨端收藏与播放默认优先匹配自建云端音源"
+            >
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate({ name: 'cloud-library' })}>
+                <CloudUpload size={15} />
+                打开云端曲库
+              </button>
+            </SettingRow>
           </SectionCard>
 
           <SectionCard icon={<Database size={20} />} title="数据与备份" desc="导出或恢复设置、歌单、喜欢列表与播放队列">

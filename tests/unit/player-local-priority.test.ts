@@ -8,6 +8,8 @@ let useLibraryStore: typeof import('@/store/library').useLibraryStore
 let useSettingsStore: typeof import('@/store/settings').useSettingsStore
 let audioEngine: typeof import('@/lib/audio').audioEngine
 let playUrlMock: ReturnType<typeof vi.fn>
+let searchFastMock: ReturnType<typeof vi.fn>
+let searchMock: ReturnType<typeof vi.fn>
 
 beforeAll(async () => {
   ;(globalThis as any).Audio = class {
@@ -53,12 +55,16 @@ beforeAll(async () => {
     quality: '标准',
     expiresAt: Date.now() + 60_000
   }))
+  searchFastMock = vi.fn(async () => ({ items: [], hasMore: false }))
+  searchMock = vi.fn(async () => ({ items: [], hasMore: false }))
   ;(globalThis as any).localStorage = localStorageMock
   ;(globalThis as any).window = {
     pulque: {
       store: { set: vi.fn(async () => true) },
       api: {
         playUrl: playUrlMock,
+        searchFast: searchFastMock,
+        search: searchMock,
         prefetch: vi.fn(async () => undefined)
       },
       playback: { stop: vi.fn(async () => undefined) }
@@ -121,6 +127,8 @@ const localVipFull: Track = {
 beforeEach(() => {
   storage.clear()
   playUrlMock.mockClear()
+  searchFastMock.mockClear()
+  searchMock.mockClear()
   useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, preferLocal: true } } as any)
   useLibraryStore.setState({
     favorites: [],
@@ -190,5 +198,39 @@ describe('1.9.5 本地完整音频优先（避免 VIP 试听/短版）', () => {
     expect(useLibraryStore.getState().favorites[0].source).toBe('local')
     expect(useLibraryStore.getState().favorites[0].filePath).toBe(localFull.filePath)
     expect(playUrlMock.mock.calls[0][0].source).toBe('local')
+  })
+
+  it('新设备收藏里无 downloadSource 的本地占位：多音源在线匹配成功后固定 downloadSource 并自动播放', async () => {
+    const placeholder: Track = {
+      source: 'local',
+      id: 'local:sync:online-only-195',
+      name: 'OnlineOnlySong',
+      artist: ['测试歌手'],
+      album: '跨端专辑',
+      duration: 198_000
+    }
+    const matchedOnline: Track = {
+      source: 'joox',
+      id: 'joox-195',
+      name: 'OnlineOnlySong',
+      artist: ['测试歌手'],
+      album: '跨端专辑',
+      duration: 198_000,
+      pic: 'https://example.test/j.jpg'
+    }
+    searchMock.mockImplementation(async (_keyword: string, source: string) =>
+      source === 'joox' ? { items: [matchedOnline], hasMore: false } : { items: [], hasMore: false }
+    )
+    useLibraryStore.setState({ localTracks: [], favorites: [placeholder], sourceOverrides: {} } as any)
+    await usePlayerStore.getState().playTrack(placeholder, [placeholder])
+    const state = usePlayerStore.getState()
+    expect(state.currentTrack?.source).toBe('joox')
+    expect(state.currentTrack?.id).toBe('joox-195')
+    expect(state.currentTrack?.downloadSource?.source).toBe('joox')
+    expect(state.currentTrack?.downloadSource?.id).toBe('joox-195')
+    const favs = useLibraryStore.getState().favorites
+    expect(favs[0].source).toBe('joox')
+    expect(favs[0].downloadSource?.id).toBe('joox-195')
+    expect(playUrlMock.mock.calls[0][0].source).toBe('joox')
   })
 })

@@ -14,6 +14,7 @@ import type {
   Track,
   UserPlaylist
 } from './types'
+import { sanitizeCloudMusicRef } from './cloudMusic'
 
 /**
  * 云同步协议 v2 领域内核（平台无关纯 TypeScript）。
@@ -204,6 +205,11 @@ export function sanitizeTrack(raw: unknown): Track | null {
     } else {
       delete track.downloadSource
     }
+  }
+  if (raw.cloud !== undefined) {
+    const cloud = sanitizeCloudMusicRef(raw.cloud)
+    if (cloud) track.cloud = cloud
+    else delete track.cloud
   }
   return track
 }
@@ -631,6 +637,8 @@ export interface CoverBlobFileContent {
   mime: string
   size: number
   dataUrl: string
+  /** 适配层（如 parseCoverBlobFile）已按 hash 校验过内容，hydrate 时无需再跑一次纯 JS SHA-256 */
+  hashVerified?: boolean
 }
 
 export function coverBlobRemotePath(remotePath: string, hash: string): string {
@@ -674,6 +682,21 @@ export interface ExternalizeCoverResult {
   skipped: number
 }
 
+// 手动封面 data URL 较大（常见 100KB+）且每次推送都会重新遍历全部 coverOverrides：
+// 同一字符串引用/内容的纯 JS SHA-256 结果做会话内缓存，避免每次同步都对所有封面重新哈希造成主线程卡顿。
+const coverDataUrlHashCache = new Map<string, string>()
+export function cachedCoverDataUrlHash(dataUrl: string): string {
+  const cached = coverDataUrlHashCache.get(dataUrl)
+  if (cached) return cached
+  const hash = sha256Hex(dataUrl)
+  if (coverDataUrlHashCache.size >= 32) {
+    const first = coverDataUrlHashCache.keys().next().value
+    if (first !== undefined) coverDataUrlHashCache.delete(first)
+  }
+  coverDataUrlHashCache.set(dataUrl, hash)
+  return hash
+}
+
 /**
  * 上传前把 coverOverrides 中的 data URL 封面外置：云端主载荷只保留 blob 引用。
  * uploadBlob 由平台适配层实现（WebDAV PUT + HEAD 去重），本函数不直接接触网络。
@@ -695,7 +718,7 @@ export async function externalizeCoverOverrides(
         nextOverrides[key] = entry
         continue
       }
-      const hash = sha256Hex(entry.url)
+      const hash = cachedCoverDataUrlHash(entry.url)
       const ref: SyncCoverBlobRef = { hash, mime: parsed.mime, size: parsed.size, encoding: 'base64' }
       const content: CoverBlobFileContent = { version: 1, hash, mime: parsed.mime, size: parsed.size, dataUrl: entry.url }
       try {
@@ -733,28 +756,57 @@ export async function hydrateCoverOverrides(
   downloadBlob: (ref: SyncCoverBlobRef) => Promise<CoverBlobFileContent | null>
 ): Promise<HydrateCoverResult> {
   const overrides = payload.data?.coverOverrides || {}
+  const entries = Object.entries(overrides)
+  const pending: Array<{ key: string; entry: CoverOverride; blob: SyncCoverBlobRef }> = []
+  for (const [key, entry] of entries) {
+    if (entry && !entry.url && entry.blob && isCoverBlobRef(entry.blob)) {
+      pending.push({ key, entry, blob: entry.blob })
+    }
+  }
+  if (!pending.length) {
+    return { payload, hydrated: 0, missingHashes: [] }
+  }
+  // 同一 hash 只下载一次；所有缺失封面并行拉取，避免多个 blob 顺序等待拖慢同步
+  const downloads = new Map<string, Promise<CoverBlobFileContent | null>>()
+  for (const item of pending) {
+    if (downloads.has(item.blob.hash)) continue
+    downloads.set(
+      item.blob.hash,
+      Promise.resolve()
+        .then(() => downloadBlob(item.blob))
+        .catch(() => null)
+    )
+  }
+  const resolved = await Promise.all(
+    pending.map(async (item) => {
+      const content = await downloads.get(item.blob.hash)!
+      const hash = item.blob.hash
+      let ok = false
+      if (content) {
+        if (content.hashVerified === true && content.hash === hash) ok = true
+        else ok = sha256Hex(content.dataUrl) === hash
+      }
+      return { ...item, content, ok }
+    })
+  )
   let hydrated = 0
   const missingHashes: string[] = []
   const nextOverrides: Record<string, CoverOverride> = {}
-  for (const [key, entry] of Object.entries(overrides)) {
+  const byKey = new Map(resolved.map((r) => [r.key, r]))
+  for (const [key, entry] of entries) {
     if (!entry) continue
-    if (!entry.url && entry.blob && isCoverBlobRef(entry.blob)) {
-      try {
-        const content = await downloadBlob(entry.blob)
-        if (content && sha256Hex(content.dataUrl) === entry.blob.hash) {
-          nextOverrides[key] = { ...entry, url: content.dataUrl }
-          hydrated += 1
-        } else {
-          nextOverrides[key] = entry
-          if (!missingHashes.includes(entry.blob.hash)) missingHashes.push(entry.blob.hash)
-        }
-      } catch {
-        nextOverrides[key] = entry
-        if (!missingHashes.includes(entry.blob.hash)) missingHashes.push(entry.blob.hash)
-      }
+    const result = byKey.get(key)
+    if (!result) {
+      nextOverrides[key] = entry
       continue
     }
-    nextOverrides[key] = entry
+    if (result.ok && result.content) {
+      nextOverrides[key] = { ...entry, url: result.content.dataUrl }
+      hydrated += 1
+    } else {
+      nextOverrides[key] = entry
+      if (!missingHashes.includes(result.blob.hash)) missingHashes.push(result.blob.hash)
+    }
   }
   return {
     payload: hydrated || missingHashes.length ? { ...payload, data: { ...payload.data, coverOverrides: nextOverrides } } : payload,

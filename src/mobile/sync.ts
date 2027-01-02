@@ -28,6 +28,7 @@ import {
   cloudAccountRemotePath,
   findCloudAccountById,
   findCloudAccountByPhone,
+  isCloudAdminAccount,
   timingSafeEqualHex
 } from '@shared/cloudAccounts'
 import { PulqueNative } from './native'
@@ -41,6 +42,15 @@ const LOGIN_GUARD_KEY = 'qiyin_sync_login_guard'
 const PBKDF2_ITERATIONS = 210_000
 const DUMMY_AUTH_SALT = '9a7c3f1e5b2d4860a1c3e5f708192b4d'
 const LOGIN_MAX_FAILURES = 5
+
+// 会话内性能缓存：避免每次切页/轮询/推送都跨桥读 Preferences、重复执行 PBKDF2 210k 次迭代或重复下载+校验封面 blob
+let configCache: SyncConfig | null = null
+let secretsCache: Secrets | null = null
+let encryptKeyCache: { passphrase: string; salt: Uint8Array; saltB64: string; key: CryptoKey } | null = null
+const decryptKeyCache = new Map<string, CryptoKey>()
+const coverBlobCache = new Map<string, CoverBlobFileContent>()
+const uploadedCoverBlobs = new Set<string>()
+const ensuredParents = new Set<string>()
 
 interface LoginGuard {
   phone: string
@@ -110,14 +120,18 @@ function joinUrl(base: string, remotePath: string): string {
   return `${root}/${segments.join('/')}`
 }
 
-function authHeader(username: string, password: string): string {
+export function joinCloudUrl(base: string, remotePath: string): string {
+  return joinUrl(base, remotePath)
+}
+
+export function authHeader(username: string, password: string): string {
   const bytes = new TextEncoder().encode(`${username}:${password}`)
   let bin = ''
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
   return `Basic ${btoa(bin)}`
 }
 
-function bufToB64(input: ArrayBuffer | Uint8Array): string {
+export function bufToB64(input: ArrayBuffer | Uint8Array): string {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
   let bin = ''
   const chunk = 0x8000
@@ -127,7 +141,7 @@ function bufToB64(input: ArrayBuffer | Uint8Array): string {
   return btoa(bin)
 }
 
-function b64ToBuf(input: string): Uint8Array {
+export function b64ToBuf(input: string): Uint8Array {
   const bin = atob(input)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
@@ -145,19 +159,30 @@ async function deriveKey(passphrase: string, salt: Uint8Array, usages: KeyUsage[
   )
 }
 
-async function encryptPayload(payload: SyncPayload, passphrase: string): Promise<string> {
-  const salt = crypto.getRandomValues(new Uint8Array(16))
+export async function encryptEnvelopeJson(value: unknown, passphrase: string): Promise<string> {
+  if (!encryptKeyCache || encryptKeyCache.passphrase !== passphrase) {
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    encryptKeyCache = {
+      passphrase,
+      salt,
+      saltB64: bufToB64(salt),
+      key: await deriveKey(passphrase, salt, ['encrypt'])
+    }
+  }
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const key = await deriveKey(passphrase, salt, ['encrypt'])
-  const plain = new TextEncoder().encode(JSON.stringify(payload))
+  const plain = new TextEncoder().encode(JSON.stringify(value))
   const encrypted = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as unknown as BufferSource, tagLength: 128 }, key, plain)
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: iv as unknown as BufferSource, tagLength: 128 },
+      encryptKeyCache.key,
+      plain
+    )
   )
   const tag = encrypted.slice(encrypted.length - 16)
   const data = encrypted.slice(0, encrypted.length - 16)
   const envelope: SyncEnvelope = {
     format: ENVELOPE_FORMAT,
-    salt: bufToB64(salt),
+    salt: encryptKeyCache.saltB64,
     iv: bufToB64(iv),
     tag: bufToB64(tag),
     data: bufToB64(data)
@@ -165,7 +190,21 @@ async function encryptPayload(payload: SyncPayload, passphrase: string): Promise
   return JSON.stringify(envelope)
 }
 
-async function decryptPayload(text: string, passphrase: string): Promise<SyncPayload> {
+async function encryptPayload(payload: SyncPayload, passphrase: string): Promise<string> {
+  return encryptEnvelopeJson(payload, passphrase)
+}
+
+async function getDecryptKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+  const id = `${passphrase.length}:${passphrase}|${bufToB64(salt)}`
+  const cached = decryptKeyCache.get(id)
+  if (cached) return cached
+  const key = await deriveKey(passphrase, salt, ['decrypt'])
+  if (decryptKeyCache.size >= 6) decryptKeyCache.clear()
+  decryptKeyCache.set(id, key)
+  return key
+}
+
+export async function decryptEnvelopeJson<T = unknown>(text: string, passphrase: string): Promise<T> {
   let envelope: SyncEnvelope
   try {
     envelope = JSON.parse(text) as SyncEnvelope
@@ -183,21 +222,27 @@ async function decryptPayload(text: string, passphrase: string): Promise<SyncPay
     const combined = new Uint8Array(data.length + tag.length)
     combined.set(data, 0)
     combined.set(tag, data.length)
-    const key = await deriveKey(passphrase, salt, ['decrypt'])
+    const key = await getDecryptKey(passphrase, salt)
     const plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: iv as unknown as BufferSource, tagLength: 128 },
       key,
       combined as unknown as BufferSource
     )
-    const payload = JSON.parse(new TextDecoder().decode(plain)) as SyncPayload
-    if (!payload || typeof payload !== 'object' || !payload.data) throw new Error('invalid payload')
-    return payload
+    return JSON.parse(new TextDecoder().decode(plain)) as T
   } catch {
     throw new Error('同步密码不正确，或云端数据已损坏')
   }
 }
 
-async function davRequest(
+async function decryptPayload(text: string, passphrase: string): Promise<SyncPayload> {
+  const payload = await decryptEnvelopeJson<SyncPayload>(text, passphrase)
+  if (!payload || typeof payload !== 'object' || !payload.data) {
+    throw new Error('同步密码不正确，或云端数据已损坏')
+  }
+  return payload
+}
+
+export async function davRequest(
   url: string,
   options: { method: string; headers?: Record<string, string>; data?: string; timeout?: number }
 ): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: number }> {
@@ -232,6 +277,7 @@ function randomDeviceId(): string {
 }
 
 async function loadConfig(): Promise<SyncConfig> {
+  if (configCache) return { ...configCache }
   let saved: Partial<SyncConfig> = {}
   try {
     const { value } = await Preferences.get({ key: CONFIG_KEY })
@@ -260,37 +306,50 @@ async function loadConfig(): Promise<SyncConfig> {
     deviceName
   }
   if (!saved.deviceId || !saved.deviceName) await saveConfigStore(config)
-  return config
+  else configCache = { ...config }
+  return { ...config }
 }
 
 async function saveConfigStore(config: SyncConfig): Promise<void> {
+  configCache = { ...config }
   await Preferences.set({ key: CONFIG_KEY, value: JSON.stringify(config) })
 }
 
 async function loadSecrets(): Promise<Secrets> {
+  if (secretsCache) return { ...secretsCache }
   try {
     const { value } = await Preferences.get({ key: SECRETS_KEY })
-    if (!value) return {}
+    if (!value) return (secretsCache = {})
     const parsed = JSON.parse(value) as Secrets
-    return { password: parsed.password, passphrase: parsed.passphrase }
+    secretsCache = { password: parsed.password, passphrase: parsed.passphrase }
+    return { ...secretsCache }
   } catch {
-    return {}
+    return (secretsCache = {})
   }
 }
 
 async function saveSecrets(secrets: Secrets): Promise<void> {
+  const changed = !secretsCache || secretsCache.passphrase !== secrets.passphrase
+  secretsCache = { ...secrets }
+  if (changed) {
+    decryptKeyCache.clear()
+    encryptKeyCache = null
+  }
   await Preferences.set({ key: SECRETS_KEY, value: JSON.stringify(secrets) })
 }
 
-async function ensureParent(url: string, remotePath: string, auth: string): Promise<void> {
+export async function ensureParent(url: string, remotePath: string, auth: string): Promise<void> {
   const segments = remotePath.split('/').filter(Boolean)
   for (let i = 1; i < segments.length; i++) {
     const parent = joinUrl(url, `${segments.slice(0, i).join('/')}/`)
+    const cacheKey = `${parent}|${auth}`
+    if (ensuredParents.has(cacheKey)) continue
     const res = await davRequest(parent, { method: 'MKCOL', headers: { Authorization: auth } })
     if (res.status === 401 || res.status === 403) throw new Error('WebDAV 账号或应用密码错误，或没有写入权限')
     if (![200, 201, 204, 301, 302, 405, 409].includes(res.status)) {
       throw new Error(`创建云端目录失败（HTTP ${res.status}）`)
     }
+    ensuredParents.add(cacheKey)
   }
 }
 
@@ -322,6 +381,31 @@ async function requireCredentials(): Promise<{
     }
   }
   return { config, auth: authHeader(config.username, secrets.password), passphrase: secrets.passphrase }
+}
+
+export interface MobileCloudSession {
+  config: SyncConfig
+  auth: string
+  passphrase: string
+  accountId: string
+  account: ReturnType<typeof findCloudAccountById>
+  isAdmin: boolean
+  deviceId: string
+}
+
+export async function mobileCloudSession(): Promise<MobileCloudSession> {
+  const creds = await requireCredentials()
+  const account = creds.config.accountId ? findCloudAccountById(creds.config.accountId) : null
+  if (!creds.accountId || !account) throw new Error('云端曲库仅支持 PQ 云账号登录后使用')
+  return {
+    config: creds.config,
+    auth: creds.auth,
+    passphrase: creds.passphrase,
+    accountId: creds.accountId,
+    account,
+    isAdmin: isCloudAdminAccount(account),
+    deviceId: creds.config.deviceId || ''
+  }
 }
 
 async function loadLoginGuard(): Promise<LoginGuard> {
@@ -375,7 +459,8 @@ export const mobileSync = {
       configured: Boolean(config.url && config.username && hasPassword && hasPassphrase && accountOk),
       hasPassword,
       hasPassphrase,
-      config
+      config,
+      isAdmin: Boolean(accountOk && account && isCloudAdminAccount(account))
     }
   },
 
@@ -420,6 +505,9 @@ export const mobileSync = {
       deviceName: current.deviceName
     }
     await saveConfigStore(next)
+    ensuredParents.clear()
+    if (switched || !sameAccount) coverBlobCache.clear()
+    uploadedCoverBlobs.clear()
     return { status: await this.status(), switched }
   },
 
@@ -434,6 +522,11 @@ export const mobileSync = {
       accountId: nextProvider === 'qiyin' ? current.accountId : undefined,
       remotePath: normalizeRemotePath(input.remotePath),
       autoSync: Boolean(input.autoSync)
+    }
+    if (next.url !== current.url || next.username !== current.username || next.remotePath !== current.remotePath) {
+      ensuredParents.clear()
+      coverBlobCache.clear()
+      uploadedCoverBlobs.clear()
     }
     await saveConfigStore(next)
     const secrets = await loadSecrets()
@@ -522,11 +615,16 @@ export const mobileSync = {
   ): Promise<void> {
     const blobPath = coverBlobRemotePath(remotePath, ref.hash)
     const blobUrl = joinUrl(config.url, blobPath)
+    const blobCacheKey = `${blobUrl}|${auth}`
+    if (uploadedCoverBlobs.has(blobCacheKey)) return
     const head = await davRequest(blobUrl, {
       method: 'HEAD',
       headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
     })
-    if (head.status === 200 || head.status === 204) return
+    if (head.status === 200 || head.status === 204) {
+      uploadedCoverBlobs.add(blobCacheKey)
+      return
+    }
     await ensureParent(config.url, blobPath, auth)
     const res = await davRequest(blobUrl, {
       method: 'PUT',
@@ -540,6 +638,7 @@ export const mobileSync = {
     if (![200, 201, 204].includes(res.status)) {
       throw new Error(`上传封面资源失败（HTTP ${res.status}）`)
     }
+    uploadedCoverBlobs.add(blobCacheKey)
   },
 
   async downloadCoverBlob(
@@ -548,14 +647,23 @@ export const mobileSync = {
     remotePath: string,
     ref: SyncCoverBlobRef
   ): Promise<CoverBlobFileContent | null> {
+    const url = joinUrl(config.url, coverBlobRemotePath(remotePath, ref.hash))
+    const cacheKey = `${url}|${auth}|${ref.hash}`
+    const cached = coverBlobCache.get(cacheKey)
+    if (cached) return cached
     try {
-      const url = joinUrl(config.url, coverBlobRemotePath(remotePath, ref.hash))
       const res = await davRequest(url, {
         method: 'GET',
         headers: { Authorization: auth, 'Cache-Control': 'no-cache' }
       })
       if (res.status < 200 || res.status >= 300) return null
-      return parseCoverBlobFile(res.text, ref.hash)
+      const parsed = parseCoverBlobFile(res.text, ref.hash)
+      if (!parsed) return null
+      // parseCoverBlobFile 已校验 SHA-256，这里标记 hashVerified，hydrateCoverOverrides 可跳过二次纯 JS 哈希
+      const verified = { ...parsed, hashVerified: true }
+      if (coverBlobCache.size >= 48) coverBlobCache.clear()
+      coverBlobCache.set(cacheKey, verified)
+      return verified
     } catch {
       return null
     }
@@ -653,6 +761,12 @@ export const mobileSync = {
     // 保留绑定的 accountId 作为切换账号标记：下次登录不同账号时启用本机数据隔离
     await saveConfigStore(config)
     await Preferences.remove({ key: SECRETS_KEY })
+    secretsCache = {}
+    decryptKeyCache.clear()
+    encryptKeyCache = null
+    ensuredParents.clear()
+    uploadedCoverBlobs.clear()
+    coverBlobCache.clear()
     return this.status()
   },
 

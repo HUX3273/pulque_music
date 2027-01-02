@@ -55,10 +55,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
@@ -76,11 +80,16 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okio.BufferedSink;
 
 @CapacitorPlugin(name = "PulqueNative")
 public class PulqueNativePlugin extends Plugin {
@@ -2949,6 +2958,477 @@ public class PulqueNativePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("WebDAV 请求失败：" + e.getMessage());
+        }
+    }
+
+    // ==================== 自建云端曲库：流式加密上传 / 断点续传下载 + AES-GCM 解密缓存 ====================
+
+    private static final long CLOUD_AUDIO_CACHE_MAX_BYTES = 1536L * 1024L * 1024L;
+    private static final ConcurrentHashMap<String, Object> cloudAudioLocks = new ConcurrentHashMap<>();
+
+    private File cloudAudioCacheDir() {
+        File dir = new File(getContext().getFilesDir(), "cloud-music-cache");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private InputStream openCloudAudioSource(String path, String uriStr) throws IOException {
+        if (path != null && !path.isEmpty()) {
+            File f = new File(path);
+            if (f.exists() && f.isFile() && f.canRead()) return new FileInputStream(f);
+        }
+        if (uriStr != null && !uriStr.isEmpty()) {
+            Uri uri = Uri.parse(uriStr);
+            InputStream in = null;
+            if ("content".equalsIgnoreCase(uri.getScheme())) {
+                in = getContext().getContentResolver().openInputStream(uri);
+            } else if ("file".equalsIgnoreCase(uri.getScheme())) {
+                File f = new File(uri.getPath() == null ? "" : uri.getPath());
+                if (f.exists() && f.isFile()) in = new FileInputStream(f);
+            } else {
+                File f = new File(uriStr);
+                if (f.exists() && f.isFile()) in = new FileInputStream(f);
+            }
+            if (in != null) return in;
+        }
+        throw new IOException("找不到可读取的本地音频文件");
+    }
+
+    @PluginMethod
+    public void cloudHashAudioFile(PluginCall call) {
+        InputStream in = null;
+        try {
+            String path = call.getString("path");
+            String uri = call.getString("uri");
+            in = openCloudAudioSource(path, uri);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+                total += n;
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b & 0xff));
+            JSObject ret = new JSObject();
+            ret.put("sha256", sb.toString());
+            ret.put("size", total);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("计算本地音频哈希失败：" + e.getMessage());
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static String hexOf(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private OkHttpClient cloudHttpClient(long callTimeoutMs) {
+        OkHttpClient.Builder b = new OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true);
+        if (callTimeoutMs > 0) b.callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS);
+        return b.build();
+    }
+
+    @PluginMethod
+    public void cloudUploadAudioFile(PluginCall call) {
+        InputStream in = null;
+        try {
+            final String url = call.getString("url");
+            final String sourcePath = call.getString("sourcePath");
+            final String sourceUri = call.getString("sourceUri");
+            final String keyB64 = call.getString("keyB64");
+            final String ivB64 = call.getString("ivB64");
+            final String mime = call.getString("mime", "application/octet-stream");
+            final Double expectedSizeObj = call.getDouble("expectedSize", 0.0);
+            final long expectedSize = expectedSizeObj == null ? 0L : expectedSizeObj.longValue();
+            JSObject headers = call.getObject("headers");
+            if (url == null || url.isEmpty()) {
+                call.reject("云端上传地址为空");
+                return;
+            }
+            if (keyB64 == null || ivB64 == null) {
+                call.reject("缺少云端音频加密参数");
+                return;
+            }
+            final byte[] key = Base64.decode(keyB64, Base64.DEFAULT);
+            final byte[] iv = Base64.decode(ivB64, Base64.DEFAULT);
+            if (key.length != 32 || iv.length != 12) {
+                call.reject("云端音频加密参数无效");
+                return;
+            }
+            if (expectedSize <= 0) {
+                call.reject("缺少音频大小，无法流式加密上传");
+                return;
+            }
+            final long contentLength = expectedSize + 16L;
+            final MediaType mediaType = MediaType.parse(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+
+            RequestBody body = new RequestBody() {
+                @Override
+                public MediaType contentType() {
+                    return mediaType;
+                }
+
+                @Override
+                public long contentLength() {
+                    return contentLength;
+                }
+
+                @Override
+                public void writeTo(BufferedSink sink) throws IOException {
+                    InputStream stream = null;
+                    long total = 0;
+                    try {
+                        stream = openCloudAudioSource(sourcePath, sourceUri);
+                        // OkHttp 在连接失败时可能重试 writeTo，每次都必须使用全新的 Cipher 状态
+                        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+                        byte[] buf = new byte[64 * 1024];
+                        int n;
+                        while ((n = stream.read(buf)) > 0) {
+                            byte[] out = cipher.update(buf, 0, n);
+                            if (out != null && out.length > 0) sink.write(out);
+                            total += n;
+                        }
+                        if (total != expectedSize) {
+                            throw new IOException("本地音频在上传过程中发生变化（大小不一致）");
+                        }
+                        byte[] tail = cipher.doFinal();
+                        if (tail != null && tail.length > 0) sink.write(tail);
+                        sink.flush();
+                    } catch (java.security.GeneralSecurityException e) {
+                        throw new IOException("本地音频加密失败: " + e.getMessage());
+                    } finally {
+                        if (stream != null) {
+                            try { stream.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            };
+
+            Request.Builder rb = new Request.Builder().url(url).put(body);
+            if (headers != null) {
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = headers.getString(k);
+                    if (v == null) continue;
+                    if (k.equalsIgnoreCase("Content-Type") || k.equalsIgnoreCase("Content-Length")) continue;
+                    rb.header(k, v);
+                }
+            }
+            OkHttpClient client = cloudHttpClient(0);
+            Response response = client.newCall(rb.build()).execute();
+            int status = response.code();
+            String etag = response.header("ETag");
+            String errText = "";
+            if (status < 200 || status >= 300) {
+                try {
+                    if (response.body() != null) errText = response.body().string();
+                } catch (Exception ignored) {}
+                if (errText.length() > 200) errText = errText.substring(0, 200);
+            }
+            response.close();
+            if (status == 401 || status == 403) {
+                call.reject("云端曲库写入凭据无效或无写入权限");
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("status", status);
+            ret.put("etag", etag != null ? etag : "");
+            ret.put("plainSize", expectedSize);
+            ret.put("encryptedSize", contentLength);
+            ret.put("errorText", errText);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("云端音频上传失败：" + e.getMessage());
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void pruneCloudAudioCache(File dir, String keepHash) {
+        try {
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            List<File> audios = new ArrayList<>();
+            long total = 0;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (name.endsWith(".part") || name.endsWith(".tmp") || name.endsWith(".ok")) continue;
+                if (keepHash != null && name.startsWith(keepHash + ".")) {
+                    total += f.length();
+                    continue;
+                }
+                audios.add(f);
+                total += f.length();
+            }
+            if (total <= CLOUD_AUDIO_CACHE_MAX_BYTES) return;
+            audios.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (File f : audios) {
+                if (total <= CLOUD_AUDIO_CACHE_MAX_BYTES) break;
+                long len = f.length();
+                String name = f.getName();
+                int dot = name.lastIndexOf('.');
+                String base = dot > 0 ? name.substring(0, dot) : name;
+                if (f.delete()) {
+                    total -= len;
+                    File marker = new File(dir, base + ".ok");
+                    if (marker.exists()) marker.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void cloudDownloadAudioFile(PluginCall call) {
+        try {
+            final String url = call.getString("url");
+            final String keyB64 = call.getString("keyB64");
+            final String ivB64 = call.getString("ivB64");
+            final String contentHash = call.getString("contentHash");
+            final String extRaw = call.getString("ext", "mp3");
+            final Double encSizeObj = call.getDouble("encSize", 0.0);
+            final Double plainSizeObj = call.getDouble("plainSize", 0.0);
+            final long encSize = encSizeObj == null ? 0L : encSizeObj.longValue();
+            final long plainSize = plainSizeObj == null ? 0L : plainSizeObj.longValue();
+            JSObject headers = call.getObject("headers");
+            if (url == null || url.isEmpty() || keyB64 == null || ivB64 == null || contentHash == null) {
+                call.reject("云端音频下载参数不完整");
+                return;
+            }
+            if (!contentHash.matches("^[a-f0-9]{64}$")) {
+                call.reject("云端音频内容哈希无效");
+                return;
+            }
+            if (encSize <= 16 || plainSize <= 0 || encSize != plainSize + 16) {
+                call.reject("云端音频大小参数无效");
+                return;
+            }
+            String ext = extRaw == null ? "mp3" : extRaw.toLowerCase().replaceAll("[^a-z0-9]", "");
+            if (ext.isEmpty() || ext.length() > 6) ext = "mp3";
+            byte[] key = Base64.decode(keyB64, Base64.DEFAULT);
+            byte[] iv = Base64.decode(ivB64, Base64.DEFAULT);
+            if (key.length != 32 || iv.length != 12) {
+                call.reject("云端音频解密参数无效");
+                return;
+            }
+            File dir = cloudAudioCacheDir();
+            final File finalFile = new File(dir, contentHash + "." + ext);
+            final File marker = new File(dir, contentHash + ".ok");
+            Object lock = cloudAudioLocks.computeIfAbsent(contentHash, k -> new Object());
+            synchronized (lock) {
+                if (finalFile.exists() && marker.exists() && finalFile.length() == plainSize) {
+                    finalFile.setLastModified(System.currentTimeMillis());
+                    JSObject cachedRet = new JSObject();
+                    cachedRet.put("path", finalFile.getAbsolutePath());
+                    cachedRet.put("size", plainSize);
+                    cachedRet.put("cached", true);
+                    call.resolve(cachedRet);
+                    return;
+                }
+                final File partFile = new File(dir, contentHash + "." + ext + ".part");
+                final File tmpFile = new File(dir, contentHash + "." + ext + ".tmp");
+                Exception lastErr = null;
+                boolean downloaded = false;
+                for (int attempt = 0; attempt < 3 && !downloaded; attempt++) {
+                    try {
+                        long existing = partFile.exists() ? partFile.length() : 0L;
+                        if (existing > encSize) {
+                            //noinspection ResultOfMethodCallIgnored
+                            partFile.delete();
+                            existing = 0L;
+                        }
+                        if (existing == encSize) {
+                            downloaded = true;
+                            break;
+                        }
+                        Request.Builder rb = new Request.Builder().url(url);
+                        if (headers != null) {
+                            Iterator<String> keys = headers.keys();
+                            while (keys.hasNext()) {
+                                String k = keys.next();
+                                String v = headers.getString(k);
+                                if (v != null) rb.header(k, v);
+                            }
+                        }
+                        if (existing > 0) rb.header("Range", "bytes=" + existing + "-");
+                        Response response = cloudHttpClient(0).newCall(rb.build()).execute();
+                        int status = response.code();
+                        if (status == 404) {
+                            response.close();
+                            throw new IOException("云端音频对象不存在（可能已被管理员删除）");
+                        }
+                        if (status == 401 || status == 403) {
+                            response.close();
+                            throw new IOException("云端曲库读取凭据失效，请重新登录");
+                        }
+                        if (status == 416) {
+                            response.close();
+                            if (partFile.exists() && partFile.length() == encSize) {
+                                downloaded = true;
+                                break;
+                            }
+                            //noinspection ResultOfMethodCallIgnored
+                            partFile.delete();
+                            throw new IOException("断点续传范围无效，正在重试");
+                        }
+                        if (status != 200 && status != 206) {
+                            response.close();
+                            throw new IOException("HTTP " + status);
+                        }
+                        boolean append = status == 206 && existing > 0 && partFile.exists();
+                        FileOutputStream fos = new FileOutputStream(partFile, append);
+                        try {
+                            if (response.body() != null) {
+                                InputStream bodyIn = response.body().byteStream();
+                                byte[] buf = new byte[64 * 1024];
+                                int n;
+                                while ((n = bodyIn.read(buf)) > 0) fos.write(buf, 0, n);
+                            }
+                            fos.flush();
+                        } finally {
+                            try { fos.close(); } catch (Exception ignored) {}
+                            response.close();
+                        }
+                        if (partFile.length() == encSize) downloaded = true;
+                        else throw new IOException("云端音频下载未完整（" + partFile.length() + "/" + encSize + "）");
+                    } catch (Exception e) {
+                        lastErr = e;
+                        if (e.getMessage() != null && (e.getMessage().contains("凭据") || e.getMessage().contains("不存在"))) break;
+                        if (attempt < 2) {
+                            try { Thread.sleep(500L * (attempt + 1)); } catch (InterruptedException ignored) {}
+                        }
+                    }
+                }
+                if (!downloaded) {
+                    throw new IOException(lastErr != null ? lastErr.getMessage() : "云端音频下载失败");
+                }
+                // AES-GCM 流式解密 + 同步校验明文 SHA-256，全部通过后才原子落盘
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                long plainTotal = 0;
+                try (InputStream encIn = new FileInputStream(partFile); OutputStream out = new FileOutputStream(tmpFile, false)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = encIn.read(buf)) > 0) {
+                        byte[] plain = cipher.update(buf, 0, n);
+                        if (plain != null && plain.length > 0) {
+                            out.write(plain);
+                            md.update(plain);
+                            plainTotal += plain.length;
+                        }
+                    }
+                    byte[] tail = cipher.doFinal();
+                    if (tail != null && tail.length > 0) {
+                        out.write(tail);
+                        md.update(tail);
+                        plainTotal += tail.length;
+                    }
+                    out.flush();
+                }
+                String actualHash = hexOf(md.digest());
+                if (!contentHash.equals(actualHash) || plainTotal != plainSize) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new IOException("云端音频完整性校验失败，请重试");
+                }
+                if (finalFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    finalFile.delete();
+                }
+                if (!tmpFile.renameTo(finalFile)) {
+                    try (InputStream tin = new FileInputStream(tmpFile); OutputStream fout = new FileOutputStream(finalFile, false)) {
+                        byte[] buf = new byte[64 * 1024];
+                        int n;
+                        while ((n = tin.read(buf)) > 0) fout.write(buf, 0, n);
+                        fout.flush();
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                }
+                try (FileOutputStream markerOut = new FileOutputStream(marker, false)) {
+                    markerOut.write(contentHash.getBytes(StandardCharsets.UTF_8));
+                }
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+                finalFile.setLastModified(System.currentTimeMillis());
+                pruneCloudAudioCache(dir, contentHash);
+                JSObject ret = new JSObject();
+                ret.put("path", finalFile.getAbsolutePath());
+                ret.put("size", plainSize);
+                ret.put("cached", false);
+                call.resolve(ret);
+            }
+        } catch (Exception e) {
+            call.reject("云端音频下载失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void cloudAudioCacheStats(PluginCall call) {
+        try {
+            File dir = cloudAudioCacheDir();
+            File[] files = dir.listFiles();
+            long bytes = 0;
+            int count = 0;
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String name = f.getName();
+                    if (name.endsWith(".part") || name.endsWith(".tmp") || name.endsWith(".ok")) continue;
+                    bytes += f.length();
+                    count++;
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("count", count);
+            ret.put("bytes", bytes);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("读取云端音频缓存信息失败：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void clearCloudAudioCache(PluginCall call) {
+        try {
+            File dir = cloudAudioCacheDir();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("清理云端音频缓存失败：" + e.getMessage());
         }
     }
 

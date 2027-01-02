@@ -4,6 +4,7 @@ import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
 import { useDownloadsStore } from '@/store/downloads'
+import { useCloudMusicStore } from '@/store/cloudMusic'
 import { toast } from '@/store/toast'
 import { formatBytes, formatDuration, safeError } from '@/lib/utils'
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
@@ -20,6 +21,9 @@ import {
   QqAddPlaylist,
   QqCheckList,
   QqChevronLeft,
+  QqCloudCheck,
+  QqCloudSync,
+  QqCloudUpload,
   QqDiamond,
   QqDownload,
   QqFilter,
@@ -86,6 +90,10 @@ export function MobileLocalPage() {
   const playTrack = usePlayerStore((s) => s.playTrack)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const tasks = useDownloadsStore((s) => s.tasks)
+  const cloudIndex = useCloudMusicStore((s) => s.index)
+  const cloudIsAdmin = useCloudMusicStore((s) => s.isAdmin)
+  const cloudAvailable = useCloudMusicStore((s) => s.available)
+  const cloudUpload = useCloudMusicStore((s) => s.upload)
 
   const [scanning, setScanning] = useState(false)
   const [pendingDeleteKeys, setPendingDeleteKeys] = useState<Set<string>>(() => new Set())
@@ -362,8 +370,7 @@ export function MobileLocalPage() {
     }
   }
 
-  const batchDelete = async () => {
-    const targets = selectedTracks.slice()
+  const batchDelete = async () => {    const targets = selectedTracks.slice()
     if (!targets.length) return
     const ok = window.confirm(`确定永久删除选中的 ${targets.length} 个本地音频文件吗？\n文件将从磁盘删除，无法恢复。`)
     if (!ok) return
@@ -385,6 +392,45 @@ export function MobileLocalPage() {
       toast.error('批量删除文件失败', safeError(err))
     } finally {
       updatePendingDelete(pendingKeys, false)
+    }
+  }
+
+  /** 管理员手动把本地音频加密上传到自建云端曲库（不自动触发，仅用户明确点击时执行） */
+  const uploadTracksToCloud = async (tracks: Track[], options?: { exitAfter?: boolean }) => {
+    const targets = tracks.filter((t) => t.source === 'local' && Boolean(t.filePath))
+    if (!targets.length) {
+      toast.info('没有可上传的本地歌曲', '请选择已扫描到且带有本地文件路径的歌曲')
+      return
+    }
+    if (!cloudAvailable) {
+      toast.warning('自建云端曲库不可用', '请先登录云账号并确认当前账号具备云端曲库权限')
+      return
+    }
+    if (!cloudIsAdmin) {
+      toast.warning('仅管理员可上传', '当前云账号没有自建云端曲库上传权限')
+      return
+    }
+    if (cloudUpload.active) {
+      toast.info('正在上传中', '请等待当前上传任务完成')
+      return
+    }
+    try {
+      const summary = await useCloudMusicStore.getState().uploadTracks(targets)
+      if (summary.failed > 0) {
+        toast.warning(
+          `上传完成：成功 ${summary.uploaded + summary.deduped} 首`,
+          `失败 ${summary.failed} 首${summary.errors[0] ? `：${summary.errors[0]}` : ''}`
+        )
+        if (options?.exitAfter && summary.failed < targets.length) exitSelection()
+      } else {
+        toast.success(
+          '已上传到自建云端曲库',
+          `新上传 ${summary.uploaded} 首${summary.deduped ? ` · 已存在 ${summary.deduped} 首` : ''} · 跨端播放将优先使用云端音源`
+        )
+        if (options?.exitAfter) exitSelection()
+      }
+    } catch (err) {
+      toast.error('上传到云端曲库失败', safeError(err))
     }
   }
 
@@ -498,6 +544,18 @@ export function MobileLocalPage() {
             toast.success('已交换歌名与歌手', `${nextName} - ${nextArtist[0]}`)
           }
         },
+        ...(cloudIsAdmin && cloudAvailable
+          ? [
+              {
+                id: 'cloud-upload',
+                label: cloudIndex?.find(track) ? '已在自建云端曲库' : '上传到自建云端曲库',
+                icon: <QqCloudUpload size={16} />,
+                disabled: Boolean(cloudIndex?.find(track)),
+                onClick: () => uploadTracksToCloud([track]).catch(() => undefined)
+              }
+            ]
+          : []),
+        { id: 'cloud-library', label: '管理自建云端曲库', icon: <QqCloudCheck size={16} />, onClick: () => navigate({ name: 'cloud-library' }) },
         { id: 'delete', label: '删除本地文件', icon: <QqDownload size={16} />, danger: true, onClick: () => deleteLocalFile(track).catch(() => undefined) }
       ]
     })
@@ -537,6 +595,7 @@ export function MobileLocalPage() {
     { key: 'match-covers', label: '一键匹配最高质量封面', hint: '自动检索多平台高清封面并应用（保留已手动指定的封面）' },
     { key: 'pick-folder', label: '选择指定文件夹', hint: '只扫描你选择的文件夹' },
     { key: 'cleanup', label: '本地音乐体检清理', hint: '检查试听片段、低码率、小文件与重复歌曲' },
+    { key: 'cloud-library', label: '自建云端曲库', hint: cloudIsAdmin ? '管理员手动上传本地音乐到云端，跨端播放优先使用云端音源' : '查看自建云端曲库与云端缓存' },
     { key: 'downloads', label: '下载管理', hint: '查看正在下载与已完成的任务' },
     ...localFolders.map((folder, idx) => ({
       key: `folder:${idx}`,
@@ -550,6 +609,10 @@ export function MobileLocalPage() {
     else if (key === 'match-covers') setManageOpen(false), matchBestCovers().catch(() => undefined)
     else if (key === 'pick-folder') pickFolder().catch(() => undefined)
     else if (key === 'cleanup') setCleanupOpen(true)
+    else if (key === 'cloud-library') {
+      setManageOpen(false)
+      navigate({ name: 'cloud-library' })
+    }
     else if (key === 'downloads') navigate({ name: 'downloads' })
     else if (key.startsWith('folder:')) {
       const idx = Number(key.slice(7))
@@ -669,9 +732,32 @@ export function MobileLocalPage() {
             {matchingCovers ? <Loader2 size={26} className="spin" /> : <ImageIcon size={27} />}
           </button>
           <button type="button" onClick={() => setCleanupOpen(true)} aria-label="体检清理" title="体检清理"><Sparkles size={26} /></button>
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'cloud-library' })}
+            aria-label="自建云端曲库"
+            title="自建云端曲库"
+          >
+            <QqCloudCheck size={29} />
+          </button>
           <button type="button" className={selectionMode ? 'active' : ''} onClick={() => (selectionMode ? exitSelection() : setSelectionMode(true))} aria-label="多选"><QqCheckList size={30} /></button>
         </div>
       </div>
+
+      {(cloudUpload.active || cloudUpload.done > 0) && (
+        <div className="qq-cloud-upload-bar">
+          {cloudUpload.active ? <QqCloudSync size={16} className="spin" /> : <QqCloudCheck size={16} />}
+          <span>
+            {cloudUpload.active
+              ? `正在上传 ${Math.min(cloudUpload.done + 1, cloudUpload.total)} / ${cloudUpload.total}${cloudUpload.currentName ? ` · ${cloudUpload.currentName}` : ''}`
+              : `云端上传完成：成功 ${cloudUpload.done - cloudUpload.failed} 首${cloudUpload.failed ? ` · 失败 ${cloudUpload.failed} 首` : ''}`}
+          </span>
+          <div className="bar">
+            <span style={{ width: `${cloudUpload.total ? Math.round((cloudUpload.done / cloudUpload.total) * 100) : 0}%` }} />
+          </div>
+          <strong>{cloudUpload.total ? Math.round((cloudUpload.done / cloudUpload.total) * 100) : 0}%</strong>
+        </div>
+      )}
 
       {(matchingCovers || matchProgress) && (
         <div className="qq-local-cover-progress">
@@ -692,6 +778,15 @@ export function MobileLocalPage() {
             <button type="button" onClick={() => setSelected(new Set())}>取消</button>
             <button type="button" onClick={batchLike} disabled={!selectedTracks.length}>喜欢</button>
             <button type="button" onClick={() => openAddToPlaylist(selectedTracks)} disabled={!selectedTracks.length}>歌单</button>
+            {cloudIsAdmin && cloudAvailable && (
+              <button
+                type="button"
+                onClick={() => uploadTracksToCloud(selectedTracks, { exitAfter: true }).catch(() => undefined)}
+                disabled={!selectedTracks.length || cloudUpload.active}
+              >
+                {cloudUpload.active ? '上传中…' : '上传云端'}
+              </button>
+            )}
             <button type="button" className="danger" onClick={batchDelete} disabled={!selectedTracks.length}>删除</button>
           </div>
         </div>
@@ -720,6 +815,7 @@ export function MobileLocalPage() {
             const checked = selected.has(key)
             const plays = playCounts.get(key) || 0
             const vip = Number(track.fee || 0) === 1 || Number(track.fee || 0) === 4
+            const inCloud = Boolean(track.cloud?.entryId || cloudIndex?.find(track))
             return (
               <div
                 key={key}
@@ -742,6 +838,11 @@ export function MobileLocalPage() {
                 <div className="qq-local-item-body">
                   <div className="qq-local-item-head">
                     <span className="qq-local-item-title">{track.name}</span>
+                    {inCloud && (
+                      <em className="qq-local-badge cloud" title="已绑定自建云端曲库音源">
+                        <QqCloudCheck size={11} /> 云端
+                      </em>
+                    )}
                     {vip && <em className="qq-local-badge vip">VIP</em>}
                     {track.lossless && <em className="qq-local-badge hq">SQ</em>}
                   </div>

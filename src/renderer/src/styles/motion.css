@@ -71,10 +71,6 @@
   .mobile-shell .mobile-full-bg img {
     animation: motionBgDrift 20s var(--ease-motion-inout) infinite alternate;
   }
-  .mobile-shell .mobile-nav-item.active .mobile-nav-icon {
-    animation: motionNavBounce 0.42s var(--ease-motion-spring);
-    transform-origin: 50% 70%;
-  }
   .mobile-shell .qq-sheet-backdrop,
   .mobile-shell .mobile-sheet-backdrop,
   .mobile-shell .lyric-match-backdrop,
@@ -138,7 +134,6 @@
   background: rgba(30, 215, 96, 0.15);
   transform: translate(-50%, -50%) scale(0.55);
   opacity: 0;
-  transition: transform 0.28s var(--ease-motion-spring), opacity 0.22s ease;
   pointer-events: none;
 }
 .mobile-shell .mobile-nav-item.active .mobile-nav-icon::before {

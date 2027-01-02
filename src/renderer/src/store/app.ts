@@ -16,6 +16,7 @@ export type Page =
   | { name: 'liked' }
   | { name: 'history' }
   | { name: 'local' }
+  | { name: 'cloud-library' }
   | { name: 'downloads' }
   | { name: 'settings'; sub?: 'profile' }
   | { name: 'artist'; id: string; title?: string; artistName?: string }

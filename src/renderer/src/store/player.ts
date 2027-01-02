@@ -1,10 +1,11 @@
 import { create } from 'zustand'
-import type { PlayMode, PlayUrlResult, PlayerPersist, Settings, Track } from '@shared/types'
+import type { CloudMusicEntry, PlayMode, PlayUrlResult, PlayerPersist, Settings, Track, SourceOverride } from '@shared/types'
 import { audioEngine, isPlaybackBackgrounded } from '@/lib/audio'
 import { clamp, safeError } from '@/lib/utils'
 import { shuffleTrackKey, smartShuffle, smartShuffleRemaining } from '@/lib/smartShuffle'
 import { useSettingsStore } from './settings'
 import { useLibraryStore } from './library'
+import { useCloudMusicStore, buildCloudPlayableTrack } from './cloudMusic'
 import { ensureCloudFreshBeforePlayback } from './sync'
 import { findPreferredLocalTrack, inheritMissingSourceMeta, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
@@ -413,13 +414,25 @@ function refreshLocalTrackFromLibrary(track: Track): Track {
   )
   if (!match) return track
   const pic = localCoverOf(match) || localCoverOf(track) || match.pic || track.pic || null
-  const merged: Track = {
-    ...track,
-    ...match,
-    filePath: match.filePath || track.filePath,
-    fileName: match.fileName || track.fileName,
-    pic
-  }
+  const isCloudTrack = Boolean(track.cloud?.entryId && track.cloud?.contentHash)
+  const merged: Track = isCloudTrack
+    ? {
+        // 自建云端曲目：音频缓存路径、云端清单元数据与 cloud 引用优先级最高，
+        // 本机曲库里同曲旧文件/旧元数据绝不能把缓存路径覆盖回已失效的原设备路径。
+        ...track,
+        filePath: track.filePath || match.filePath || track.filePath,
+        fileName: track.fileName || match.fileName || track.fileName,
+        downloadSource: track.downloadSource || match.downloadSource,
+        cloud: track.cloud,
+        pic: track.pic || pic
+      }
+    : {
+        ...track,
+        ...match,
+        filePath: match.filePath || track.filePath,
+        fileName: match.fileName || track.fileName,
+        pic
+      }
   const same =
     merged.name === track.name &&
     (merged.artist || []).join('/') === (track.artist || []).join('/') &&
@@ -468,23 +481,58 @@ export async function ensureLocalTrackCover(track: Track | null | undefined): Pr
   return cover
 }
 
+function hasNewerManualSourceOverride(
+  track: Track,
+  cloudUploadedAt: number,
+  overrides: Record<string, SourceOverride> | undefined
+): boolean {
+  if (!track || !overrides) return false
+  const keys = new Set<string>()
+  if (track.overrideKey) keys.add(track.overrideKey)
+  const logical = logicalSongKey(track, overrides)
+  if (logical) keys.add(logical)
+  const identity = songIdentityKey(track)
+  if (identity) keys.add(identity)
+  for (const key of keys) {
+    const ov = overrides[key]
+    if (ov?.track && Number(ov.updatedAt || 0) > Number(cloudUploadedAt || 0)) return true
+  }
+  return false
+}
+
+function patchCloudTrackCover(entryId: string, dataUrl: string): void {
+  if (!dataUrl) return
+  const cur = usePlayerStore.getState()
+  const matches = (t: Track) => t.cloud?.entryId === entryId
+  let changed = false
+  const queue = cur.queue.map((t) => {
+    if (!matches(t) || t.pic === dataUrl) return t
+    changed = true
+    return { ...t, pic: dataUrl }
+  })
+  const currentTrack = cur.currentTrack && matches(cur.currentTrack) && cur.currentTrack.pic !== dataUrl
+    ? { ...cur.currentTrack, pic: dataUrl }
+    : cur.currentTrack
+  if (currentTrack !== cur.currentTrack) changed = true
+  if (changed) {
+    usePlayerStore.setState({ queue, currentTrack })
+    persistPlayer()
+  }
+  if (currentTrack) {
+    try {
+      useLibraryStore.getState().enrichLocalTrack(currentTrack, { pic: dataUrl })
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function startTrack(index: number, startAt = 0, forceRefresh = false, skipLocal = false): Promise<void> {
   if (appExiting) return
   const s = usePlayerStore.getState()
   const sourceOverrides = useLibraryStore.getState().sourceOverrides || {}
   const requestedTrack = s.queue[index]
   if (!requestedTrack) return
-  // 每次起播都从云同步后的最新音源覆盖解析一次：历史列表/持久化队列/搜索缓存里的曲目快照可能早于云端数据。
-  let track = applySourceOverride(requestedTrack, sourceOverrides)
-  if (!track.overrideKey) {
-    const logical = logicalSongKey(track, sourceOverrides)
-    if (logical && logical !== songIdentityKey(track)) track = { ...track, overrideKey: logical }
-  }
-  if (track !== requestedTrack) {
-    const queue = [...s.queue]
-    queue[index] = track
-    usePlayerStore.setState({ queue })
-  }
   clearAutoNext()
   // 用户切歌视为一次新的播放意图：清除上一次音频焦点/seek 保护状态
   focusInterrupted = false
@@ -499,17 +547,81 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   lastForceRefresh = forceRefresh
   usePlayerStore.setState({
     currentIndex: index,
-    currentTrack: track,
+    currentTrack: requestedTrack,
     isLoading: true,
     isPlaying: false,
     isBuffering: false,
     error: null,
     currentTime: Math.max(0, startAt * 1000),
-    duration: track.duration || 0,
+    duration: requestedTrack.duration || 0,
     buffered: 0,
     playSource: null
   })
   persistPlayer()
+
+  let track: Track = requestedTrack
+  let cloudResolved = false
+  let cloudWarning = ''
+  // 自建云端曲库最高优先级：命中云端条目时默认直接走云端音源（手动换源且晚于上传的显式覆盖除外），
+  // 在旧的 sourceOverrides/downloadSource/在线匹配之前解析，彻底避免跨端漂移到低质音源或误报仅原设备可用。
+  if (!skipLocal) {
+    const cloudStore = useCloudMusicStore.getState()
+    const cloudEntry: CloudMusicEntry | null = cloudStore.entryForTrack(requestedTrack)
+    if (cloudEntry && !hasNewerManualSourceOverride(requestedTrack, cloudEntry.uploadedAt, sourceOverrides)) {
+      try {
+        const filePath = await cloudStore.ensureAudio(cloudEntry.id)
+        if (requestId !== playRequestId) return
+        const cloudTrack = buildCloudPlayableTrack(cloudEntry, requestedTrack, { filePath })
+        const latestQueue = [...usePlayerStore.getState().queue]
+        latestQueue[index] = cloudTrack
+        track = cloudTrack
+        cloudResolved = true
+        usePlayerStore.setState({
+          queue: latestQueue,
+          currentTrack: cloudTrack,
+          duration: cloudTrack.duration || 0,
+          isLoading: true,
+          isPlaying: false,
+          error: null,
+          playSource: null
+        })
+        if (requestedTrack.source === 'local') {
+          try {
+            useLibraryStore.getState().bindCloudTrack(requestedTrack, cloudEntry)
+          } catch {
+            // ignore library binding failure
+          }
+        }
+        persistPlayer()
+        if (!cloudTrack.pic || !isLocalCoverUrl(cloudTrack.pic)) {
+          void useCloudMusicStore
+            .getState()
+            .ensureCover(cloudEntry.id)
+            .then((dataUrl) => {
+              if (dataUrl) patchCloudTrackCover(cloudEntry.id, dataUrl)
+            })
+            .catch(() => undefined)
+        }
+      } catch (err: any) {
+        if (requestId !== playRequestId) return
+        cloudWarning = String(err?.message || err || '自建云端音源获取失败')
+      }
+    }
+  }
+  if (!cloudResolved) {
+    // 每次起播都从云同步后的最新音源覆盖解析一次：历史列表/持久化队列/搜索缓存里的曲目快照可能早于云端数据。
+    track = applySourceOverride(requestedTrack, sourceOverrides)
+    if (!track.overrideKey) {
+      const logical = logicalSongKey(track, sourceOverrides)
+      if (logical && logical !== songIdentityKey(track)) track = { ...track, overrideKey: logical }
+    }
+    if (track !== requestedTrack) {
+      const queue = [...usePlayerStore.getState().queue]
+      queue[index] = track
+      usePlayerStore.setState({ queue, currentTrack: track, duration: track.duration || 0 })
+      persistPlayer()
+    }
+  }
 
   if (track.source === 'local' && !track.filePath) {
     const latestLib = useLibraryStore.getState()
@@ -536,9 +648,16 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     // 本机没有对应文件：再按实际下载来源 downloadSource → 云端选定音源 sourceOverrides → 旧 online 引用解析线上
     let matched: Track | null = resolveLocalPlaceholderTrack(track, overrides)
     if (!matched) {
-      matched = await matchOnlineTrack(track)
+      // 显式播放必须绕过历史失败缓存/自动补全冷却，重新做多音源在线匹配（含非网易云曲目与跨时长版本）
+      matched = await matchOnlineTrack(track, { force: true })
       if (requestId !== playRequestId) return
       if (matched) {
+        const ref = onlineRefFromTrack(matched)
+        matched = {
+          ...matched,
+          ...(matched.downloadSource ? {} : { downloadSource: ref }),
+          ...(matched.online ? {} : { online: ref })
+        }
         const hasExplicitOverride = Boolean(
           (logical && overrides?.[logical]?.track) || (track.overrideKey && overrides?.[track.overrideKey]?.track)
         )
@@ -549,7 +668,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
     }
     if (requestId !== playRequestId) return
     if (!matched) {
-      failPlayback('该本地歌曲仅原设备可用，未找到匹配的在线音源')
+      failPlayback(cloudWarning ? `自建云端音源获取失败：${cloudWarning}` : '未找到可用的在线音源，请检查网络后重试')
       return
     }
     useLibraryStore.getState().replaceLocalTrack(track, matched)
@@ -585,7 +704,7 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   }
 
   if (track.source === 'local' && track.filePath) {
-    const refreshed = refreshLocalTrackFromLibrary(track)
+    const refreshed = track.cloud?.entryId ? track : refreshLocalTrackFromLibrary(track)
     if (refreshed !== track) {
       track = refreshed
       const cur = usePlayerStore.getState()
@@ -599,9 +718,22 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
       ensureLocalTrackCover(target)
         .then((cover) => {
           // 本地内嵌/同目录封面存在时已由 ensureLocalTrackCover 更新并结束，绝不发起线上匹配请求；
-          // 只有本地确实没有任何封面时，才保留线上匹配兜底。
+          // 自建云端曲目的元数据以云端清单为准，只从云端封面 blob 补图，不拿在线搜索结果覆盖标题/歌手。
           if (cover) return undefined
+          if (target.cloud) {
+            if (!target.pic) {
+              void useCloudMusicStore
+                .getState()
+                .ensureCover(target.cloud.entryId)
+                .then((dataUrl) => {
+                  if (dataUrl) patchCloudTrackCover(target.cloud!.entryId, dataUrl)
+                })
+                .catch(() => undefined)
+            }
+            return undefined
+          }
           if (target.pic && target.online && target.metaVerified) return undefined
+          // 只有本地确实没有任何封面时，才保留线上匹配兜底。
           return matchOnlineTrackDetailed(target)
             .then((result) => {
               if (!result) return undefined
@@ -733,13 +865,17 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   if (res.trial) {
     toast.warning('VIP 试听', '该歌曲当前仅提供试听片段，完整版可能需要登录或更换音源')
   }
+  if (cloudWarning) {
+    toast.warning('已回退其他音源', `自建云端音源不可用：${cloudWarning}`)
+  }
   const nextIdx = nextIndexFor(false)
   if (nextIdx >= 0 && nextIdx !== index) {
     const nextTrack = usePlayerStore.getState().queue[nextIdx]
     if (nextTrack && nextTrack.source !== 'local') {
       // 下一首若本机已有本地文件，播放时会直接走本地资源，不提前联网解析/预取，避免无效流量。
       const localNext = findPreferredLocalTrack(nextTrack, useLibraryStore.getState().localTracks || [])
-      if (!localNext) Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
+      const cloudNext = useCloudMusicStore.getState().entryForTrack(nextTrack)
+      if (!localNext && !cloudNext) Promise.resolve(window.pulque.api.prefetch(nextTrack, quality)).catch(() => undefined)
     }
   }
   persistPlayer()

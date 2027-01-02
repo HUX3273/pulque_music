@@ -28,7 +28,6 @@ function MiniProgressRing() {
         pathLength={100}
         strokeDasharray="100"
         strokeDashoffset={100 - Math.max(0.01, pct)}
-        style={{ transition: 'stroke-dashoffset 0.25s linear' }}
       />
     </svg>
   )

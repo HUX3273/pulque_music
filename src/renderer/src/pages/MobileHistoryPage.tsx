@@ -1,11 +1,11 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import type { Track } from '@shared/types'
 import { useAppStore } from '@/store/app'
 import { useLibraryStore } from '@/store/library'
 import { usePlayerStore } from '@/store/player'
-import { refreshCloudFromRemote } from '@/store/sync'
 import { toast } from '@/store/toast'
 import { Cover } from '@/components/Cover'
+import { CloudTrackBadge } from '@/components/CloudTrackBadge'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { VirtualList } from '@/components/VirtualList'
 import {
@@ -42,11 +42,6 @@ export function MobileHistoryPage() {
 
   const tracks = useMemo(() => history.map((h) => h.track), [history])
   const favoriteLookup = useMemo(() => buildFavoriteLookup(favorites), [favorites])
-
-  useEffect(() => {
-    // 打开最近播放页立即轻量校准云端，保证看到/点击的历史歌曲能拿到另一端的封面、歌词、音源覆盖
-    refreshCloudFromRemote().catch(() => undefined)
-  }, [])
 
   const openMenu = (e: React.MouseEvent, entry: (typeof history)[number]) => {
     e.stopPropagation()
@@ -140,7 +135,7 @@ export function MobileHistoryPage() {
                   <span><QqPlay size={14} /></span>
                 </div>
                 <div className="qq-history-info">
-                  <strong>{track.name}</strong>
+                  <strong>{track.name}<CloudTrackBadge track={track} /></strong>
                   <span>
                     {track.artist.join(' / ') || '未知歌手'} · {timeLabel(entry.playedAt)}
                     {entry.playCount > 1 ? ` · 播放 ${entry.playCount} 次` : ''}

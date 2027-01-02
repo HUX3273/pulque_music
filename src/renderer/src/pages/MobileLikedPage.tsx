@@ -8,6 +8,7 @@ import { toast } from '@/store/toast'
 import { shareText } from '@/lib/share'
 import { Search as SearchIcon } from 'lucide-react'
 import { Cover } from '@/components/Cover'
+import { CloudTrackBadge } from '@/components/CloudTrackBadge'
 import { MobileQqHeader } from '@/components/MobileQqHeader'
 import { LocatePlayingButton } from '@/components/LocatePlayingButton'
 import { MobileSortSheet, type MobileSortOption } from '@/components/MobileSortSheet'
@@ -405,7 +406,7 @@ export function MobileLikedPage() {
                       <span className="qq-ref-index">{idx + 1}</span>
                     )}
                     <div className="qq-ref-row-body">
-                      <div className="qq-ref-row-title">{track.name}</div>
+                      <div className="qq-ref-row-title">{track.name}<CloudTrackBadge track={track} /></div>
                       <div className="qq-ref-row-sub">
                         <span className="qq-ref-row-artist">{track.artist.join(' / ') || '未知歌手'}</span>
                         {vip && <em className="qq-mini-badge vip">VIP</em>}

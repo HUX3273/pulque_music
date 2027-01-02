@@ -28,6 +28,7 @@ import { isLocalPlaceholder, isOnlineMatchCoolingDown, matchOnlineTrackDetailed,
 import { useAutoEnrichLocalTracks } from '@/lib/useAutoEnrichLocalTracks'
 import { trackSelectKey } from '@/lib/selection'
 import { Cover } from '@/components/Cover'
+import { CloudTrackBadge } from '@/components/CloudTrackBadge'
 import { QqLoading } from '@/components/QqLoading'
 import { TrackList } from '@/components/TrackList'
 import { BatchBar } from '@/components/BatchBar'
@@ -238,8 +239,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
             continue
           }
         }
-        if (isOnlineMatchCoolingDown()) break
-        const result = await matchOnlineTrackDetailed(t)
+        const result = await matchOnlineTrackDetailed(t, { force: true })
         if (!result) {
           if (isLocalPlaceholder(t)) placeholdersLeft++
           await new Promise((resolve) => setTimeout(resolve, 450))
@@ -262,9 +262,9 @@ export function UserPlaylistPage({ id }: { id: string }) {
       }
       if (matched > 0) {
         const rest = Math.max(0, allTargets.length - matched)
-        toast.success(`已补全 ${matched} 首歌曲信息`, rest > 0 ? `还有 ${rest} 首待补全，可再次点击一键匹配` : placeholdersLeft > 0 ? `还有 ${placeholdersLeft} 首仅原设备可用` : undefined)
+        toast.success(`已补全 ${matched} 首歌曲信息`, rest > 0 ? `还有 ${rest} 首待补全，可再次点击一键匹配` : placeholdersLeft > 0 ? `还有 ${placeholdersLeft} 首待匹配在线音源` : undefined)
       } else if (placeholdersLeft > 0) {
-        toast.info('没有找到匹配的在线音源', '这些本地歌曲仅原设备可用')
+        toast.info('暂时没有找到匹配的在线音源', '请检查网络后重试，或点击歌曲手动选择音源')
       } else if (isOnlineMatchCoolingDown()) {
         toast.info('接口繁忙，请稍后再试', '已暂停自动匹配，避免触发限流')
       }
@@ -442,7 +442,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
               <div className="qqp-tip-main">
                 {localPlaceholders.length > 0 ? (
                   <>
-                    <strong>有 {localPlaceholders.length} 首本地歌曲仅原设备可用</strong>
+                    <strong>有 {localPlaceholders.length} 首本地歌曲待匹配在线音源</strong>
                     <span>{matching ? '正在自动匹配在线音源…' : '播放时自动匹配在线音源，也可一键匹配'}</span>
                   </>
                 ) : (
@@ -556,7 +556,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
                         )}
                         <Cover src={localMatch?.pic || track.pic} seed={track.name} track={localMatch || track} className="qqp-row-cover" radius={10} />
                         <div className="qqp-row-main">
-                          <strong>{track.name}</strong>
+                          <strong>{track.name}<CloudTrackBadge track={track} /></strong>
                           <span>
                             {(track.artist || []).join(' / ') || '未知歌手'}
                             {track.album ? ` · ${track.album}` : ''}
@@ -790,7 +790,7 @@ export function UserPlaylistPage({ id }: { id: string }) {
           <div className="local-match-text">
             {localPlaceholders.length > 0 ? (
               <>
-                <strong>有 {localPlaceholders.length} 首本地歌曲仅原设备可用</strong>
+                <strong>有 {localPlaceholders.length} 首本地歌曲待匹配在线音源</strong>
                 <span>{matching ? '正在自动匹配在线音源…' : '点击播放会自动匹配在线音源，也可以一键匹配'}</span>
               </>
             ) : (

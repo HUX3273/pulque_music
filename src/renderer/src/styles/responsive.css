@@ -368,7 +368,6 @@
     font-size: 10px;
     font-weight: 500;
     color: var(--text-3);
-    transition: color 0.15s;
   }
   .mobile-nav-item.active {
     color: var(--accent-text);

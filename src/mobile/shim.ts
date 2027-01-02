@@ -7,6 +7,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem'
 import type { BackupData } from '@shared/types'
 import { DEFAULT_AI_MODEL } from '@shared/aiModels'
 import { mobileSync } from './sync'
+import { mobileCloudMusic } from './cloudMusic'
 import { mobileLocal } from './local'
 import { PulqueNative } from './native'
 
@@ -741,14 +742,31 @@ export function installMobileShim(): void {
     },
     sync: {
       status: () => mobileSync.status(),
-      login: (input: any) => mobileSync.login(input),
+      login: async (input: any) => {
+        const result = await mobileSync.login(input)
+        mobileCloudMusic.resetMemoryCache()
+        return result
+      },
       saveConfig: (input: any) => mobileSync.saveConfig(input),
       test: (input?: any) => mobileSync.test(input),
       pull: () => mobileSync.pull(),
       remoteMeta: () => mobileSync.remoteMeta(),
       push: (payload: any, options?: any) => mobileSync.push(payload, options),
       setLastSync: (ts: number) => mobileSync.setLastSync(ts),
-      logout: () => mobileSync.logout()
+      logout: async () => {
+        const result = await mobileSync.logout()
+        mobileCloudMusic.resetMemoryCache()
+        return result
+      }
+    },
+    cloudMusic: {
+      manifest: (options?: { revalidate?: boolean; force?: boolean }) => mobileCloudMusic.manifest(options),
+      uploadTrack: (request: any) => mobileCloudMusic.uploadTrack(request),
+      ensureAudio: (entryId: string) => mobileCloudMusic.ensureAudio(entryId),
+      cover: (entryId: string) => mobileCloudMusic.cover(entryId),
+      deleteEntry: (entryId: string) => mobileCloudMusic.deleteEntry(entryId),
+      cacheStats: () => mobileCloudMusic.cacheStats(),
+      clearCache: () => mobileCloudMusic.clearCache()
     },
     backup: {
       export: async (data: BackupData) => {

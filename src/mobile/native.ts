@@ -82,6 +82,29 @@ export interface PulqueNativePlugin {
     body?: string
     timeoutMs?: number
   }): Promise<{ status: number; text: string; etag?: string; lastModified?: string; contentLength?: string; retryAfter?: string }>
+  cloudHashAudioFile(options: { path?: string; uri?: string }): Promise<{ sha256: string; size: number }>
+  cloudUploadAudioFile(options: {
+    url: string
+    headers?: Record<string, string>
+    sourcePath?: string
+    sourceUri?: string
+    keyB64: string
+    ivB64: string
+    expectedSize: number
+    mime?: string
+  }): Promise<{ status: number; etag?: string; plainSize: number; encryptedSize: number; errorText?: string }>
+  cloudDownloadAudioFile(options: {
+    url: string
+    headers?: Record<string, string>
+    keyB64: string
+    ivB64: string
+    contentHash: string
+    encSize: number
+    plainSize: number
+    ext?: string
+  }): Promise<{ path: string; size: number; cached: boolean }>
+  cloudAudioCacheStats(): Promise<{ count: number; bytes: number }>
+  clearCloudAudioCache(): Promise<{ ok: boolean }>
 }
 
 export const PulqueNative = registerPlugin<PulqueNativePlugin>('PulqueNative')

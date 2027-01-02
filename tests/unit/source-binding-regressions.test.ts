@@ -396,6 +396,33 @@ describe('P0/P1 来源绑定回归（修复前应先失败）', () => {
     expect(fav.overrideKey).toBe(KEY)
   })
 
+  it('1.9.6 无来源记录的云端本地占位在线匹配后，replaceLocalTrack 自动固定 downloadSource', () => {
+    const placeholder: Track = {
+      source: 'local',
+      id: 'local:sync:no-source-195',
+      name: F.name,
+      artist: F.artist,
+      album: F.album,
+      duration: F.duration
+    }
+    const matched: Track = {
+      source: 'joox',
+      id: 'joox-no-source-195',
+      name: F.name,
+      artist: F.artist,
+      album: F.album,
+      duration: F.duration,
+      pic: F.pic
+    }
+    useLibraryStore.setState({ favorites: [placeholder], localTracks: [], playlists: [], history: [] })
+    useLibraryStore.getState().replaceLocalTrack(placeholder, matched)
+    const fav = useLibraryStore.getState().favorites[0]
+    expect(fav.source).toBe('joox')
+    expect(fav.id).toBe('joox-no-source-195')
+    expect(fav.downloadSource?.source).toBe('joox')
+    expect(fav.downloadSource?.id).toBe('joox-no-source-195')
+  })
+
   it('P1-6 下载来源关系判断：同来源/不同来源/未知来源', () => {
     const local = localDownload()
     expect(localTrackSourceRelation(local, D1)).toBe('same')
