@@ -357,3 +357,22 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 ### 重新搜词长歌手名不挤占时长（`LyricMatchSheet.tsx`、`styles/mobile.css`）
 - 歌曲元信息行拆为 `.lm-card-meta-main`（歌手 · 专辑，`flex:1 1 auto; min-width:0; white-space:nowrap; text-overflow:ellipsis`）与 `.lm-card-meta-duration`（`flex:0 0 auto` 等宽数字），卡片增加 `min-width:0; max-width:100%; overflow:hidden`。
 - 超长歌手/专辑名单行省略，时长始终固定显示在卡片右侧内部，页面不产生横向滚动。
+
+## 13. 1.9.2 本地文件收藏绑定下载来源（换源后下载 → 收藏 → 跨端一致）
+
+### 本地曲目保留下载来源（`lib/localTrackFromDownload.ts`、`shared/types.ts`、`lib/localSync.ts`、`store/library.ts`）
+- `Track['online']` 新增可选 `mfPlatform` / `mfId`，`onlineRefFromTrack` 完整写入 MusicFree 平台信息，保证聚合音源下载的本地文件跨端可还原具体平台与 id。
+- `localTrackFromCompletedTask` 构造本地曲目时保留 `src.overrideKey || task.track.overrideKey`（手动换源后下载的音频带有逻辑键）与下载来源 `online` 引用；不再在下载完成瞬间丢掉来源信息。
+- 本地曲目的扫描合并全链路保留 `overrideKey` 与 `online`：`setLocalTracks`、`mergeIncrementalLocalTrack`、`upsertLocalTrack`、`enrichLocalTrack` 均采用“旧值优先、缺失才补”的策略；播放本地文件补封面时 `online: target.online || onlineRefFromTrack(matched)`，不会被通用自动匹配覆盖下载来源。
+
+### 逻辑键与收藏解析（`shared/songOverrides.ts`、`store/library.ts`、`store/sync.ts`、`store/player.ts`）
+- 新增 `localOriginMatchesTrack(local, target)` 与 `trackMatchesSourceTarget`：本地曲目可用下载来源 `online` 的 `source/id`（MusicFree 比对平台）直接命中 `sourceOverrides` 目标，即使本地文件名/标签与在线曲目完全不同。
+- `matchingOverrideKeys` 在 `sameSourceTrackRef` / `localOriginMatchesTrack` 精确命中后追加 `isSameLogicalSong` 模糊命中；`logicalSongKey` 不再对本地曲目提前返回 direct，本地收藏也能解析到逻辑 overrideKey。
+- `applyLibrarySourceOverride` 对本地条目改为**保留本地来源**：不再把本地收藏替换成在线目标，而是补上/保留逻辑 `overrideKey`；在线条目逻辑不变。`buildLocalPayload` 因此上传“本地占位 + overrideKey + 下载来源 online”，原设备云同步回来仍绑定本地文件，新端无本地文件时用这份来源还原。
+- `toggleFavorite` 保存本地曲目前先经 `applyLibrarySourceOverride` 固化逻辑 `overrideKey` 与下载来源；`buildSourceOverrideAliasMap` 使用 `trackMatchesSourceTarget` 匹配本地条目，覆盖键迁移不再漏掉本地收藏。
+- `startTrack` 本地占位分支重排解析顺序：先取逻辑键对应的云端 `sourceOverrides` 目标（存在时直接使用，不再先做通用搜索）；否则优先用本地收藏的 `online` 下载来源重构同一来源曲目（含 `mfPlatform/mfId`）；最后才调用 `matchOnlineTrack` 自动匹配。修复“已有下载/云端来源却先搜索到换源前旧来源或因搜索失败直接报错”的问题。
+- `replaceLocalTrack` / `applySyncData` 继续统一对队列、收藏、歌单、历史做本地→在线解析与覆盖键迁移；`mergePayloads` 合并本地收藏时保持本地条目与下载来源不被改写成在线其它来源。
+
+### 回归测试
+- `tests/unit/sync-cross-device.test.ts` 新增 5 例：① 本地标签完全不同仍通过 `online` 引用解析到换源后音源；② 本地收藏后云端载荷保留本地绑定+`overrideKey`+下载来源；③ 旧云端本地收藏缺少 `online` 引用时仍按逻辑键命中目标；④ 新客户端 `applySyncData` 后占位条目保留下载来源/逻辑键并解析到目标音源；⑤ `mergePayloads` 不把本地收藏改写成在线条目且不丢下载来源。
+- `tests/unit/local-track-from-download.test.ts` 新增下载任务保留 `overrideKey`、MusicFree `mfPlatform/mfId` 与 `online` 来源引用断言。

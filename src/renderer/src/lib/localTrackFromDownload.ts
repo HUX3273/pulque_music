@@ -47,7 +47,15 @@ export function localTrackFromCompletedTask(task: DownloadTask | null | undefine
     size: size > 0 ? size : undefined,
     mtimeMs: task.completedAt || Date.now(),
     metaVerified: true,
-    online: sourceIsOnline ? onlineRefFromTrack(src) : undefined
+    ...(function () {
+      // 下载时若是手动换源后的音源，保留逻辑 overrideKey 与下载来源 online 引用，
+      // 本地文件在收藏/云端同步/其它端解析时都绑定到这次下载的实际来源，而不是换源前的旧来源。
+      const overrideKey = String((src as Track).overrideKey || task.track?.overrideKey || '').trim()
+      return {
+        ...(overrideKey ? { overrideKey } : {}),
+        online: sourceIsOnline ? onlineRefFromTrack(src) : undefined
+      }
+    })()
   }
   return normalizeLocalTrackMeta(track)
 }

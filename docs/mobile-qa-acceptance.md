@@ -131,3 +131,15 @@
 
 ### 长歌手名布局 E2E
 - 在重新搜词页对候选卡片注入超长歌手/专辑文本（`超长歌手名称测试`×20 + `超长专辑名称测试`×8）后测量布局：卡片右边界 394px，时长 `0:12` 右边界 380px、左边界 355px，完全位于卡片内；歌手文本容器 `scrollWidth > clientWidth` 触发省略号；`.lyric-match-sheet` 与 `.lm-scroll` 的 `scrollWidth === clientWidth === 412`，无横向溢出。截图见 `docs/screenshots/1.9.1-lyric-sheet-local-restore.png`。
+
+## 13. 1.9.2 本地文件收藏绑定下载来源验收
+
+### 环境与自动化
+- Android 16 模拟器 `emulator-5554`，`com.qiyin.music` **1.9.2 versionCode 63**；APK 7,642,560 bytes，sha256 `f10e88cf15a1c57559e9a2b04d7421340b302b7ebb1808df946a8b731988bc69`。
+- `npm run typecheck`、`npm run check:static`、`npm run version:check` 通过；`npm test` **42 文件 / 263 用例全部通过**。新增 `sync-cross-device` 5 例与 `local-track-from-download` 1 例，覆盖本地标签与目标源完全不同、下载来源 `online` 引用、旧云端无 `overrideKey` 本地收藏、新端 `applySyncData` 占位解析、`mergePayloads` 不改写本地收藏等场景。
+
+### 本地文件收藏跨端 E2E（模拟器真实运行）
+- 构造旧版手机端同步到云端的本地文件收藏（`D:\AndroidDev\make-qa-191-payload.mjs` 的后续脚本 `D:\AndroidDev\make-qa-192-payload.mjs` → 本地 QA WebDAV `/Qiyin/qa-sync.json`）：`favorites` 为 `source:'local'` 占位条目（无 `filePath`、**故意不写 `overrideKey`**，本地文件名标签为 `Lemon 本地文件名`），但携带下载来源 `online:{source:'joox', id:'good-joox', pic:'https://img.example/good.jpg'}`；`sourceOverrides["lemon|米津玄師"]` 指向换源后的 `joox:good-joox`（`Lemon-《Unnatural》日剧主题曲`）；同时带手机手动封面/歌词覆盖。
+- 模拟器新客户端（`pm clear`，1.9.2）配置 custom WebDAV 后点击「立即同步」：合并成功 1 首喜欢；`qiyin_cache_library` 中收藏保持 `source:'local'` 占位（未变成其它在线音源），并自愈补上 `overrideKey:'lemon|米津玄師'`、保留 `online.source='joox'`、`online.id='good-joox'`。
+- 进入「我的 → 收藏」点击该本地收藏播放：收藏条目与播放队列/当前曲目解析为 `source:'joox', id:'good-joox'`（`Lemon-《Unnatural》日剧主题曲`），`overrideKey:'lemon|米津玄師'`；`qiyin_cache_player` 队列为 `joox:good-joox`，页面标题同步为下载来源曲目，不再匹配到手动换源前的音源。验收截图 `D:\AndroidDev\v192-local-fav-good-source.png`（另存 `docs/screenshots/1.9.2-local-favorite-download-source.png`）。
+- 手机端上传路径（store 单测覆盖）：`localTrackFromCompletedTask` 保留下载任务的 `overrideKey` 与 `online`（含 MusicFree `mfPlatform/mfId`）；`toggleFavorite(localTrack)` 后 `buildLocalPayload` 上传的收藏仍为本地占位但带 `overrideKey` + 下载来源 `online`；`mergePayloads` 不会把它改写成在线条目。

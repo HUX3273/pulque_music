@@ -44,7 +44,7 @@ import {
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
-import { applyLibrarySourceOverride, collectTracksFromSyncData, isSameLogicalSong, logicalSongKey } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, collectTracksFromSyncData, logicalSongKey, trackMatchesSourceTarget } from '@shared/songOverrides'
 import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
 
 const pickSettings = pickSyncSettings
@@ -358,12 +358,13 @@ function fingerprint(payload: SyncPayload): string {
   return cyrb53(canonical)
 }
 
-function buildLocalPayload(status: SyncStatus | null): SyncPayload {
+export function buildLocalPayload(status: SyncStatus | null): SyncPayload {
   const lib = useLibraryStore.getState()
   const settings = useSettingsStore.getState().settings
   const meta = lib.syncMeta || {}
   const sourceOverrides = lib.sourceOverrides || {}
-  // 上传前统一切到用户选定的云端音源：其它端收到的收藏/歌单/历史直接就是同一份音频，不再依赖本机残留条目
+  // 上传前统一规范化：在线条目切到用户选定的云端音源；本地文件收藏保留本地来源，
+  // 但带上逻辑 overrideKey 与下载来源 online 引用，其它端无本地文件时按这份来源解析，不误指到换源前音源。
   const resolveTrack = (t: Track) => applyLibrarySourceOverride(t, sourceOverrides)
   const favorites = lib.favorites.map((t) => toSyncLocalTrack(resolveTrack(t)))
   const favoriteMeta: Record<string, FavoriteMetaEntry> = {}
@@ -501,7 +502,7 @@ function buildSourceOverrideAliasMap(
     add(favoriteKey(ov.track), key)
     for (const track of tracks) {
       if (!track) continue
-      if (isSameLogicalSong(track, ov.track) || songIdentityKey(track) === key) {
+      if (trackMatchesSourceTarget(track, ov.track) || songIdentityKey(track) === key || track.overrideKey === key) {
         add(songIdentityKey(track), key)
         add(favoriteKey(track), key)
       }

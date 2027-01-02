@@ -71,6 +71,24 @@ export function sameSourceTrackRef(a: Track | null | undefined, b: Track | null 
   return true
 }
 
+/** 本地文件下载来源（online 引用）是否就是某个在线音源曲目：不依赖本地标签被改写 */
+export function localOriginMatchesTrack(localTrack: Track | null | undefined, target: Track | null | undefined): boolean {
+  if (!localTrack || !target || localTrack.source !== 'local') return false
+  const o = localTrack.online
+  if (!o || !o.source || o.source === 'local' || !o.id) return false
+  if (o.source !== target.source || String(o.id) !== String(target.id)) return false
+  if (o.source === 'musicfree' && o.mfPlatform && target.mfPlatform && String(o.mfPlatform) !== String(target.mfPlatform)) {
+    return false
+  }
+  return true
+}
+
+export function trackMatchesSourceTarget(track: Track, target: Track): boolean {
+  if (sameSourceTrackRef(track, target)) return true
+  if (localOriginMatchesTrack(track, target)) return true
+  return isSameLogicalSong(track, target)
+}
+
 function directOverrideKey(track: Track | null | undefined): string {
   if (!track) return ''
   const stored = String((track as Track & { overrideKey?: string }).overrideKey || '').trim()
@@ -84,7 +102,7 @@ function matchingOverrideKeys(track: Track, sourceOverrides: Record<string, Sour
   const fuzzy: string[] = []
   for (const [key, ov] of Object.entries(sourceOverrides)) {
     if (!key || !ov?.track) continue
-    if (sameSourceTrackRef(ov.track, track)) out.push(key)
+    if (sameSourceTrackRef(ov.track, track) || localOriginMatchesTrack(track, ov.track)) out.push(key)
     else if (isSameLogicalSong(track, ov.track)) fuzzy.push(key)
   }
   for (const key of fuzzy) {
@@ -112,8 +130,9 @@ export function logicalSongKey(track: Track | null | undefined, sourceOverrides?
   const stored = String((track as Track & { overrideKey?: string }).overrideKey || '').trim()
   if (stored) return stored
   const direct = songIdentityKey(track)
-  if (track.source === 'local' || !sourceOverrides) return direct
+  if (!sourceOverrides) return direct
   if (sourceOverrides[direct]?.track) return direct
+  // 本地文件（如手动换源后下载的音频）也要能通过下载来源 online 引用或逻辑同曲匹配，找到用户选定的音源
   const matched = matchingOverrideKeys(track, sourceOverrides)
   if (!matched.length) return direct
   return newestOverrideKey(matched, sourceOverrides) || direct
@@ -151,11 +170,20 @@ export function applySourceOverride(track: Track, overrides: Record<string, Sour
 }
 
 /**
- * 曲库（收藏/歌单/历史）解析专用：即使云端收藏里残留的是本地占位曲目或其它音源条目，
- * 只要用户为逻辑同一首歌手动选过音源，也统一切换到选定音源；本地音乐页播放本地文件不经过这里。
+ * 曲库（收藏/歌单/历史）解析专用：在线条目按手动音源覆盖切换；
+ * 本地文件条目保留本地来源（本机仍播放本地文件），但补上/保留逻辑 overrideKey 与下载来源 online 引用，
+ * 供其它端在没有本地文件时还原到下载该文件时的音源，绝不误指到手动换源前的旧音源。
  */
 export function applyLibrarySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
-  return applySourceOverrideInternal(track, overrides, true)
+  if (!track || !overrides) return track
+  if (track.source === 'local') {
+    const logical = logicalSongKey(track, overrides)
+    if (logical && logical !== songIdentityKey(track) && overrides[logical]?.track && track.overrideKey !== logical) {
+      return { ...track, overrideKey: logical }
+    }
+    return track
+  }
+  return applySourceOverrideInternal(track, overrides, false)
 }
 
 function applySourceOverrideInternal(

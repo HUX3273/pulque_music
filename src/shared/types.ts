@@ -60,6 +60,9 @@ export interface Track {
     flacSign?: string;
     flacPlatform?: string;
     flacSize?: number;
+    /** MusicFree 聚合音源平台标识：云端同步的本地收藏在新端还原下载来源时需要 */
+    mfPlatform?: string;
+    mfId?: string;
   };
 }
 

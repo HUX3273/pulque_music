@@ -513,18 +513,49 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   persistPlayer()
 
   if (track.source === 'local' && !track.filePath) {
-    let matched = await matchOnlineTrack(track)
+    const latestLib = useLibraryStore.getState()
+    const logical = logicalSongKey(track, latestLib.sourceOverrides) || songIdentityKey(track)
+    const cloudTarget = logical ? latestLib.sourceOverrides?.[logical]?.track : undefined
+    const hasExplicitOverride = Boolean(
+      (logical && latestLib.sourceOverrides?.[logical]?.track) ||
+        (track.overrideKey && latestLib.sourceOverrides?.[track.overrideKey]?.track)
+    )
+    let matched: Track | null = null
+    if (cloudTarget && cloudTarget.source !== 'local') {
+      // 用户手动换源（或下载该本地文件时）选定的云端音源优先级最高，不能用通用搜索重新猜一个旧来源
+      matched = { ...cloudTarget, overrideKey: logical }
+    } else if (track.online && track.online.source !== 'local' && track.online.id) {
+      // 其次认本地收藏携带的下载来源 online 引用：本地文件是谁下载来的，其它端就播放同一来源
+      const o = track.online
+      matched = {
+        source: o.source,
+        id: o.id,
+        name: track.name,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+        pic: o.pic || track.pic || null,
+        lyric_id: o.lyric_id,
+        url_id: o.url_id,
+        flacTime: o.flacTime,
+        flacSign: o.flacSign,
+        flacPlatform: o.flacPlatform,
+        flacSize: o.flacSize,
+        ...(o.mfPlatform ? { mfPlatform: o.mfPlatform } : {}),
+        ...(o.mfId ? { mfId: o.mfId } : {}),
+        ...(hasExplicitOverride || track.overrideKey ? { overrideKey: track.overrideKey || logical } : {})
+      }
+    } else {
+      matched = await matchOnlineTrack(track)
+      if (requestId !== playRequestId) return
+      if (matched && (hasExplicitOverride || track.overrideKey)) {
+        matched = { ...matched, overrideKey: track.overrideKey || logical }
+      }
+    }
     if (requestId !== playRequestId) return
     if (!matched) {
       failPlayback('该本地歌曲仅原设备可用，未找到匹配的在线音源')
       return
-    }
-    // 云端为这首歌指定过播放音源时，优先采用云端选定音源而不是自动匹配到的默认来源
-    const latestLib = useLibraryStore.getState()
-    const logical = logicalSongKey(track, latestLib.sourceOverrides) || songIdentityKey(track)
-    const cloudTarget = logical ? latestLib.sourceOverrides?.[logical]?.track : undefined
-    if (cloudTarget && cloudTarget.source !== 'local') {
-      matched = { ...cloudTarget, overrideKey: logical }
     }
     useLibraryStore.getState().replaceLocalTrack(track, matched)
     const queue = [...usePlayerStore.getState().queue]
@@ -582,7 +613,8 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
               const matched = result.match
               const patch: Partial<Track> = {
                 pic: target.pic || matched.pic || null,
-                online: onlineRefFromTrack(matched),
+                // 保留下载时的来源引用（手动换源后的好音源），不被自动补封面/匹配到的通用来源覆盖
+                online: target.online || onlineRefFromTrack(matched),
                 metaVerified: true
               }
               if (result.corrected) {

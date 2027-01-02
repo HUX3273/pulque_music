@@ -626,7 +626,9 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
     flacTime: track.flacTime,
     flacSign: track.flacSign,
     flacPlatform: track.flacPlatform,
-    flacSize: track.flacSize
+    flacSize: track.flacSize,
+    ...(track.mfPlatform ? { mfPlatform: track.mfPlatform } : {}),
+    ...(track.mfId ? { mfId: track.mfId } : {})
   }
 }
 

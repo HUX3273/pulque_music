@@ -7,6 +7,8 @@ import { canonicalizeLyricOverrides, findLyricOverride } from '@/lib/lyricOverri
 
 let useLibraryStore: typeof import('@/store/library').useLibraryStore
 let mergePayloads: typeof import('@/store/sync').mergePayloads
+let buildLocalPayload: typeof import('@/store/sync').buildLocalPayload
+let toSyncLocalTrack: typeof import('@/lib/localSync').toSyncLocalTrack
 
 beforeAll(async () => {
   ;(globalThis as any).window = {
@@ -17,7 +19,8 @@ beforeAll(async () => {
   }
   ;(globalThis as any).document = { visibilityState: 'visible', addEventListener: () => undefined }
   ;({ useLibraryStore } = await import('@/store/library'))
-  ;({ mergePayloads } = await import('@/store/sync'))
+  ;({ mergePayloads, buildLocalPayload } = await import('@/store/sync'))
+  ;({ toSyncLocalTrack } = await import('@/lib/localSync'))
 })
 
 const A: Track = {
@@ -778,5 +781,160 @@ describe('跨端歌单并发编辑合并', () => {
     const afterRemove = useLibraryStore.getState().playlists.find((p) => p.id === created.id)!
     expect(afterRemove.tracks.map((t) => t.id)).toEqual([D.id])
     expect(afterRemove.trackMeta?.[songIdentityKey(A)]?.removedAt).toBeGreaterThan(0)
+  })
+})
+
+describe('本地文件收藏绑定下载来源（换源后下载 → 收藏 → 跨端）', () => {
+  const Good: Track = {
+    source: 'joox',
+    id: 'good-joox',
+    name: '夜に駆ける (Good Audio)',
+    artist: ['YOASOBI'],
+    album: 'THE BOOK',
+    duration: 262_000,
+    pic: 'https://img.example/good.jpg',
+    lyric_id: 'lyric-good',
+    url_id: 'url-good'
+  }
+  const goodOverrides: Record<string, SourceOverride> = {
+    [KEY]: { track: { ...Good, overrideKey: KEY }, updatedAt: 6000 }
+  }
+  // 模拟“手动换源到好音源 → 下载该音源 → 本地文件标签被改写/扫描后只剩文件名”的本地曲目：
+  // 标签与在线目标完全不同，只能通过下载来源 online 引用识别。
+  const downloadedLocal: Track = {
+    source: 'local',
+    id: 'local:downloaded-good',
+    name: '本地文件名 - 完全不同的标签',
+    artist: ['其它歌手'],
+    album: '本地专辑',
+    duration: 180_000,
+    filePath: '/storage/emulated/0/Music/PQ音乐/夜に駆ける.mp3',
+    fileName: '夜に駆ける.mp3',
+    format: 'FLAC',
+    lossless: true,
+    pic: 'https://img.example/good.jpg',
+    metaVerified: true,
+    online: {
+      source: 'joox',
+      id: 'good-joox',
+      lyric_id: 'lyric-good',
+      url_id: 'url-good',
+      pic: 'https://img.example/good.jpg'
+    }
+  }
+
+  it('本地曲目即使标签不同，也通过下载来源 online 引用解析到手动换源后的音源', () => {
+    expect(logicalSongKey(downloadedLocal, goodOverrides)).toBe(KEY)
+    const mapped = applyLibrarySourceOverride(downloadedLocal, goodOverrides)
+    expect(mapped.source).toBe('local')
+    expect(mapped.id).toBe(downloadedLocal.id)
+    expect(mapped.overrideKey).toBe(KEY)
+    expect(mapped.online?.id).toBe('good-joox')
+  })
+
+  it('本地文件收藏后同步到云端仍保留本地绑定 + 下载来源，不变成换源前音源', () => {
+    useLibraryStore.setState({
+      localTracks: [downloadedLocal],
+      sourceOverrides: goodOverrides
+    })
+    useLibraryStore.getState().toggleFavorite(downloadedLocal)
+    const fav = useLibraryStore.getState().favorites[0]
+    expect(fav.source).toBe('local')
+    expect(fav.filePath).toBe(downloadedLocal.filePath)
+    expect(fav.overrideKey).toBe(KEY)
+    expect(fav.online?.source).toBe('joox')
+    expect(fav.online?.id).toBe('good-joox')
+
+    const cloud = buildLocalPayload(null)
+    expect(cloud.data.favorites).toHaveLength(1)
+    const synced = cloud.data.favorites[0]
+    expect(synced.source).toBe('local')
+    expect(synced.filePath).toBeUndefined()
+    expect(synced.id).toBe(localSyncId(downloadedLocal))
+    expect(synced.overrideKey).toBe(KEY)
+    expect(synced.online?.source).toBe('joox')
+    expect(synced.online?.id).toBe('good-joox')
+    expect(synced.online?.pic).toBe('https://img.example/good.jpg')
+  })
+
+  it('旧云端本地收藏缺少 online 下载来源引用时，仍按逻辑同曲匹配到手动换源后的目标音源', () => {
+    const legacyNoOrigin: Track = {
+      source: 'local',
+      id: 'local:sync:legacy-no-origin',
+      name: 'Lemon 本地文件名',
+      artist: ['米津玄師'],
+      album: 'LEMON',
+      duration: 256_000,
+      overrideKey: KEY
+    }
+    expect(logicalSongKey(legacyNoOrigin, goodOverrides)).toBe(KEY)
+    // 即便本地标签写法与目标音源有差异，只要 overrideKey 在，也直接命中目标
+    const legacyDifferentName: Track = {
+      ...legacyNoOrigin,
+      id: 'local:sync:legacy-no-origin-2',
+      name: '完全不同的旧标签',
+      artist: ['某歌手']
+    }
+    const resolved = applyLibrarySourceOverride(legacyDifferentName, goodOverrides)
+    expect(resolved.source).toBe('local')
+    expect(resolved.overrideKey).toBe(KEY)
+    expect(goodOverrides[resolved.overrideKey!]?.track.id).toBe('good-joox')
+  })
+
+  it('新客户端没有本地文件时，同步后的本地收藏仍携带下载来源与逻辑键，不会退化成旧音源', () => {
+    useLibraryStore.setState({
+      localTracks: [downloadedLocal],
+      favorites: [],
+      sourceOverrides: goodOverrides
+    })
+    useLibraryStore.getState().toggleFavorite(downloadedLocal)
+    const cloudPayload = buildLocalPayload(null)
+    const cloudFavorites = JSON.parse(JSON.stringify(cloudPayload.data.favorites)) as Track[]
+
+    // 新客户端：本地曲库为空，只有云端同步数据与 sourceOverrides
+    useLibraryStore.setState({
+      localTracks: [],
+      favorites: [],
+      playlists: [],
+      history: [],
+      sourceOverrides: {},
+      lyricOverrides: {},
+      coverOverrides: {},
+      lyricOffsets: {}
+    })
+    useLibraryStore.getState().applySyncData({
+      favorites: cloudFavorites,
+      playlists: [],
+      history: [],
+      searchHistory: [],
+      syncMeta: {},
+      sourceOverrides: JSON.parse(JSON.stringify(goodOverrides)),
+      lyricOverrides: {},
+      coverOverrides: {},
+      lyricOffsets: {}
+    })
+    const placeholder = useLibraryStore.getState().favorites[0]
+    expect(placeholder.source).toBe('local')
+    expect(placeholder.filePath).toBeUndefined()
+    expect(placeholder.overrideKey).toBe(KEY)
+    expect(placeholder.online?.source).toBe('joox')
+    expect(placeholder.online?.id).toBe('good-joox')
+    // 播放分支解析：逻辑键为原曲 KEY → 云端目标必须是换源后的 Good，而不是 A 或其它自动搜索来源
+    const logical = logicalSongKey(placeholder, useLibraryStore.getState().sourceOverrides)
+    expect(logical).toBe(KEY)
+    expect(useLibraryStore.getState().sourceOverrides?.[logical!]?.track.id).toBe('good-joox')
+  })
+
+  it('同步合并不会把本地收藏改写成在线条目，也不会在另一端丢下载来源', () => {
+    const localFavorite = toSyncLocalTrack({
+      ...downloadedLocal,
+      overrideKey: KEY
+    })
+    const merged = mergePayloads(payload({ data: { favorites: [localFavorite] } }), payload({ deviceId: 'device-b' }))
+    const mergedFav = merged.payload.data.favorites[0]
+    expect(mergedFav.source).toBe('local')
+    expect(mergedFav.overrideKey).toBe(KEY)
+    expect(mergedFav.online?.source).toBe('joox')
+    expect(mergedFav.online?.id).toBe('good-joox')
   })
 })

@@ -85,6 +85,43 @@ describe('下载完成后即时生成本地曲目', () => {
     expect(track.online?.source).toBe('musicfree')
   })
 
+  it('下载手动换源后的音源：本地曲目保留逻辑 overrideKey、下载来源 online 引用与 MusicFree 平台信息', () => {
+    const task = completedTask({
+      track: {
+        id: 'mf-good-song',
+        name: '夜に駆ける (好音源)',
+        artist: ['YOASOBI'],
+        album: 'THE BOOK',
+        source: 'musicfree',
+        mfPlatform: '拾光·酷我音乐',
+        mfId: 'good-song',
+        duration: 262_000,
+        overrideKey: '夜に駆ける|yoasobi'
+      },
+      resolvedTrack: {
+        id: 'mf-good-song',
+        name: '夜に駆ける (好音源)',
+        artist: ['YOASOBI'],
+        album: 'THE BOOK',
+        source: 'musicfree',
+        mfPlatform: '拾光·酷我音乐',
+        mfId: 'good-song',
+        pic: 'https://example.com/good-cover.jpg',
+        lyric_id: 'good-lyric',
+        url_id: 'good-url',
+        duration: 262_000
+      }
+    })
+    const track = localTrackFromCompletedTask(task)!
+    expect(track.source).toBe('local')
+    expect(track.overrideKey).toBe('夜に駆ける|yoasobi')
+    expect(track.online?.source).toBe('musicfree')
+    expect(track.online?.id).toBe('mf-good-song')
+    expect(track.online?.mfPlatform).toBe('拾光·酷我音乐')
+    expect(track.online?.mfId).toBe('good-song')
+    expect(track.online?.pic).toBe('https://example.com/good-cover.jpg')
+  })
+
   it('未完成或缺少文件路径的任务不会插入本地曲目', () => {
     expect(localTrackFromCompletedTask(completedTask({ status: 'downloading' }))).toBeNull()
     expect(localTrackFromCompletedTask(completedTask({ filePath: '' }))).toBeNull()

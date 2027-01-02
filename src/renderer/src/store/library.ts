@@ -170,7 +170,8 @@ function mergeIncrementalLocalTrack(old: Track, incoming: Track): Track {
     ...incoming,
     ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
     pic: incoming.pic || oldLocalPic || old.pic || incoming.online?.pic || null,
-    online: incoming.online || old.online,
+    online: old.online || incoming.online,
+    overrideKey: old.overrideKey || incoming.overrideKey,
     metaVerified: incoming.metaVerified || old.metaVerified
   }
 }
@@ -335,22 +336,25 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
   },
   toggleFavorite: (track) => {
+    // 本地文件收藏时固化逻辑 overrideKey 与下载来源 online 引用：
+    // 换源后下载的音频，收藏/云端同步必须绑定这次下载的来源，而不是换源前或其它自动匹配来源。
+    const savedTrack = track.source === 'local' ? applyLibrarySourceOverride(track, get().sourceOverrides) : track
     const current = get().favorites
-    const key = favoriteKey(track)
+    const key = favoriteKey(savedTrack)
     // 收藏态仍按“同一首歌”判断（跨来源/繁简/别名也能正确识别红心），
     // 但取消喜欢只移除被点击的那一条收藏，避免同一首歌在收藏里存在多个来源条目时被连带删除。
-    const fuzzyMatches = current.filter((t) => isSameTrack(t, track))
+    const fuzzyMatches = current.filter((t) => isSameTrack(t, savedTrack))
     const exists = fuzzyMatches.length > 0
     const exactMatches = current.filter((t) => favoriteKey(t) === key)
     const toRemove = exists
-      ? current.includes(track)
+      ? current.includes(track) || current.includes(savedTrack)
         ? [track]
         : exactMatches.length
           ? exactMatches
           : [fuzzyMatches[0]]
       : []
     const removeRefs = new Set(toRemove)
-    const favorites = exists ? current.filter((t) => !removeRefs.has(t)) : [track, ...current]
+    const favorites = exists ? current.filter((t) => !removeRefs.has(t)) : [savedTrack, ...current]
     const now = Date.now()
     const meta = get().syncMeta || {}
     const favoriteMeta = { ...(meta.favoriteMeta || {}) }
@@ -364,14 +368,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         }
       }
     } else {
-      favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(track) }
+      favoriteMeta[key] = { addedAt: now, track: favoriteTrackSnapshot(savedTrack) }
       // 旧文件/旧来源留下的取消墓碑不能删掉这次新的收藏
-      supersedeFavoriteTombstones(favoriteMeta, track, now, key)
+      supersedeFavoriteTombstones(favoriteMeta, savedTrack, now, key)
     }
     set({ favorites, syncMeta: { ...meta, favoriteMeta } })
     persistNow()
     markFavoriteAction(now)
-    if (!exists) emitFavoriteAdded([track])
+    if (!exists) emitFavoriteAdded([savedTrack])
     return !exists
   },
   addFavorites: (tracks) => {
@@ -953,7 +957,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ...t,
         ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
         pic: t.pic || oldLocalPic || old.pic || old.online?.pic || null,
-        online: t.online || old.online,
+        online: old.online || t.online,
+        overrideKey: old.overrideKey || t.overrideKey,
         metaVerified: t.metaVerified || old.metaVerified
       }
     })
@@ -1075,6 +1080,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ...normalized,
         pic: normalized.pic || old.pic || null,
         online: old.online || normalized.online,
+        overrideKey: old.overrideKey || normalized.overrideKey,
         metaVerified: old.metaVerified || normalized.metaVerified
       }
       const localTracks = state.localTracks.map((t, i) => (i === idx ? merged : t))
@@ -1214,7 +1220,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (oldTrack.source !== 'local') return
     const key = localSyncId(oldTrack)
     const same = (t: Track) => t.source === 'local' && localSyncId(t) === key
-    const apply = (t: Track) => (same(t) ? { ...t, ...patch } : t)
+    const apply = (t: Track) => (same(t) ? { ...t, ...patch, overrideKey: t.overrideKey || patch.overrideKey } : t)
     const state = get()
     const now = Date.now()
     const updatedTrack = { ...oldTrack, ...patch }
