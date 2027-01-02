@@ -195,6 +195,16 @@ export function sanitizeTrack(raw: unknown): Track | null {
     if (key) track.overrideKey = key
     else delete track.overrideKey
   }
+  if (raw.downloadSource !== undefined) {
+    const ds = raw.downloadSource
+    const dsSource = isRecord(ds) ? String(ds.source || '').trim() : ''
+    const dsId = isRecord(ds) && ds.id !== undefined && ds.id !== null ? String(ds.id).trim() : ''
+    if (isRecord(ds) && dsSource && dsSource !== 'local' && dsId) {
+      track.downloadSource = { ...(ds as any), source: dsSource as Track['source'], id: dsId }
+    } else {
+      delete track.downloadSource
+    }
+  }
   return track
 }
 

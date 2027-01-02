@@ -29,6 +29,8 @@ export function localTrackFromCompletedTask(task: DownloadTask | null | undefine
       : undefined
   const size = Math.max(Number(task.totalBytes || 0), Number(task.receivedBytes || 0))
   const sourceIsOnline = src.source && src.source !== 'local'
+  const onlineRef = sourceIsOnline ? onlineRefFromTrack(src) : undefined
+  const overrideKey = String((src as Track).overrideKey || task.track?.overrideKey || '').trim()
   const track: Track = {
     id: `local:${hashLocalPath(filePath)}`,
     name: src.name || fileName.replace(/\.[^.]+$/, '') || '未知歌曲',
@@ -47,15 +49,10 @@ export function localTrackFromCompletedTask(task: DownloadTask | null | undefine
     size: size > 0 ? size : undefined,
     mtimeMs: task.completedAt || Date.now(),
     metaVerified: true,
-    ...(function () {
-      // 下载时若是手动换源后的音源，保留逻辑 overrideKey 与下载来源 online 引用，
-      // 本地文件在收藏/云端同步/其它端解析时都绑定到这次下载的实际来源，而不是换源前的旧来源。
-      const overrideKey = String((src as Track).overrideKey || task.track?.overrideKey || '').trim()
-      return {
-        ...(overrideKey ? { overrideKey } : {}),
-        online: sourceIsOnline ? onlineRefFromTrack(src) : undefined
-      }
-    })()
+    ...(overrideKey ? { overrideKey } : {}),
+    // online 仅作元数据关联；downloadSource 记录实际写入本地文件的来源（含下载解析回退后的真实来源）
+    online: onlineRef,
+    downloadSource: onlineRef ? { ...onlineRef } : undefined
   }
   return normalizeLocalTrackMeta(track)
 }

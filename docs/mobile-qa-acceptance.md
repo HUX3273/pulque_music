@@ -143,3 +143,26 @@
 - 模拟器新客户端（`pm clear`，1.9.2）配置 custom WebDAV 后点击「立即同步」：合并成功 1 首喜欢；`qiyin_cache_library` 中收藏保持 `source:'local'` 占位（未变成其它在线音源），并自愈补上 `overrideKey:'lemon|米津玄師'`、保留 `online.source='joox'`、`online.id='good-joox'`。
 - 进入「我的 → 收藏」点击该本地收藏播放：收藏条目与播放队列/当前曲目解析为 `source:'joox', id:'good-joox'`（`Lemon-《Unnatural》日剧主题曲`），`overrideKey:'lemon|米津玄師'`；`qiyin_cache_player` 队列为 `joox:good-joox`，页面标题同步为下载来源曲目，不再匹配到手动换源前的音源。验收截图 `D:\AndroidDev\v192-local-fav-good-source.png`（另存 `docs/screenshots/1.9.2-local-favorite-download-source.png`）。
 - 手机端上传路径（store 单测覆盖）：`localTrackFromCompletedTask` 保留下载任务的 `overrideKey` 与 `online`（含 MusicFree `mfPlatform/mfId`）；`toggleFavorite(localTrack)` 后 `buildLocalPayload` 上传的收藏仍为本地占位但带 `overrideKey` + 下载来源 `online`；`mergePayloads` 不会把它改写成在线条目。
+
+## 14. 1.9.3 本地收藏来源绑定系统加固验收
+
+### 复现确认（修复前）
+- 在 1.9.2 代码上先落地 `tests/unit/source-binding-regressions.test.ts` 的 7 个复现用例并运行，**7/7 全部失败**，确认以下问题均为真实 bug：① 手动换源替换本地文件收藏；② 替换本地文件保留旧 online；③ 下载 fallback 缺 downloadSource 且 overrideKey 仍指向换源前目标；④ 新端解析后同步出现本地+在线双份收藏；⑤ 收藏快照丢 overrideKey/downloadSource；⑥ 同曲不同来源本地文件被误判为已下载；⑦ pinned 在线条目被全局 sourceOverrides 改走。
+
+### 环境与自动化
+- Android 16 模拟器 `emulator-5554`，`com.qiyin.music` **1.9.3 versionCode 64**；APK 7,644,164 bytes，sha256 `ac057d7935cb77c081bd0319ea8339ddb42edced05cad955af6fc2e7ce0a5689`。
+- `npm run typecheck`、`npm run check:static`、`npm run version:check` 通过；`npm test` **43 文件 / 279 用例全部通过**（新增 `source-binding-regressions.test.ts` 16 例；含随机多端合并交换律/幂等属性测试）。
+
+### 实际下载回退来源优先 E2E（模拟器真实运行）
+- 构造云端数据（`D:\AndroidDev\make-qa-193-payload.mjs` → 本地 QA WebDAV）：`sourceOverrides["lemon|米津玄師"]` 指向 `joox:good-joox`（换源目标 D）；收藏为本地占位条目（`source:'local'`、无 `filePath`），`overrideKey` 为逻辑键，`downloadSource` 与 `online` 指向实际下载来源 `musicfree:mf-fallback-193`（`拾光·酷我音乐`），模拟“下载解析回退后的真实本地文件来源与手动换源目标不同”的场景。
+- 模拟器新客户端（`pm clear`，1.9.3）同步后：`qiyin_cache_library` 收藏保持本地占位，完整携带 `downloadSource(musicfree:mf-fallback-193)` 与 `overrideKey(lemon|米津玄師)`。
+- 进入「我的 → 收藏」点击该收藏：播放队列与当前曲目解析为 `musicfree:mf-fallback-193`（`mfPlatform=拾光·酷我音乐`）而不是 `sourceOverrides` 的 `joox:good-joox`，验证 **downloadSource 优先级高于 sourceOverrides**；收藏解析为在线条目后仍钉住 `downloadSource: mf-fallback-193`。
+- 等待自动同步（修复前该路径会走“云端未变直接上传本地”把云端覆盖成在线条目；本次确认不再走快路径）：同步后本地与 QA WebDAV 云端收藏均收敛回 **1 条本地占位收藏**（无本地+在线双份），且保留 `downloadSource: mf-fallback-193`、`overrideKey: lemon|米津玄師`。验收截图 `D:\AndroidDev\v193-pinned-source-sync.png`（另存 `docs/screenshots/1.9.3-pinned-download-source-sync.png`）。
+
+### 其余 P0/P1 自动化覆盖
+- P0-1：`setSourceOverride` 保留本地收藏（`filePath`/`downloadSource`/`overrideKey`）且不写本地收藏移除记录；本地收藏与在线重复项并存时折叠为本地条目并给在线重复项写 `removedAt`。
+- P0-2：`rebindLocalTrackFile` 新下载来源覆盖旧来源，收藏保留本地绑定，`sourceOverrides` 同步切到新来源。
+- P0-3：带 fallback `resolvedTrack` 的下载任务生成本地曲目时 `downloadSource/online` 为真实回退来源、`overrideKey` 保留逻辑键；本地占位解析优先级 downloadSource→sourceOverrides→online→自动搜索；pinned 在线条目不被 `applySourceOverride`/`applyLibrarySourceOverride` 改走；`replaceTrack` 不改写本地收藏。
+- P0-4：本地占位与在线解析条目（含旧数据无 downloadSource）合并折叠为 1 条本地收藏；云端旧在线活跃收藏事件不会自愈出重复项；手机端 `applySyncData` 仍将云端本地收藏解析为本机实际文件并保留下载来源/逻辑键。
+- P1-5：收藏快照保留 `overrideKey/downloadSource/manualCoverUrl`；同曲去重高优先级本地文件缺字段时从另一条继承。
+- P1-6：`localTrackSourceRelation` 同来源/不同来源/未知来源判定；`getDownloadedTrackInfo` 对同曲不同来源本地文件返回未下载、同来源（即使文件名被改写）返回已下载；下载弹窗对同曲不同来源显示“下载新来源并替换”并带替换参数。

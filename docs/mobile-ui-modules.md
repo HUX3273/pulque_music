@@ -376,3 +376,29 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 ### 回归测试
 - `tests/unit/sync-cross-device.test.ts` 新增 5 例：① 本地标签完全不同仍通过 `online` 引用解析到换源后音源；② 本地收藏后云端载荷保留本地绑定+`overrideKey`+下载来源；③ 旧云端本地收藏缺少 `online` 引用时仍按逻辑键命中目标；④ 新客户端 `applySyncData` 后占位条目保留下载来源/逻辑键并解析到目标音源；⑤ `mergePayloads` 不把本地收藏改写成在线条目且不丢下载来源。
 - `tests/unit/local-track-from-download.test.ts` 新增下载任务保留 `overrideKey`、MusicFree `mfPlatform/mfId` 与 `online` 来源引用断言。
+
+## 14. 1.9.3 本地收藏来源绑定系统加固（P0/P1 全量修复）
+
+### 来源模型分离（`shared/types.ts`、`shared/songOverrides.ts`、`lib/localSync.ts`、`lib/localTrackFromDownload.ts`）
+- 新增 `TrackSourceRef` 类型与 `Track.downloadSource` 字段：
+  - `downloadSource` 只在下载/替换本地文件时写入，保存实际写入音频文件的来源（下载解析回退到其它来源时记录回退后的真实来源）；自动补全/歌词匹配不会覆盖；
+  - `online` 仅作为歌词/封面等元数据关联身份；
+  - `overrideKey` 仅作为逻辑歌曲身份用于覆盖数据查找。
+- 新增 `isPinnedDownloadSource`、`sourceRefMatchesTrack`、`trackFromSourceRef`、`resolveLocalPlaceholderTrack`：无本地文件收藏解析优先级为 **downloadSource（实际下载来源）→ sourceOverrides（云端选定音源，兼容旧数据）→ online → 自动搜索**；`applySourceOverride` / `applyLibrarySourceOverride` 对钉住 downloadSource 的在线条目不再被全局换源目标改写。
+- `localTrackFromCompletedTask` 同时写入 `online` 与 `downloadSource`（均取 `resolvedTrack || track` 的实际下载来源），`overrideKey` 仍从下载任务继承；下载解析回退 F 与手动选择 D 不同时，能保持“逻辑元信息键 K + 实际音频来源 F”。
+- 本地曲目扫描/增量合并/upsert/enrich/收藏匹配全链路保留 `downloadSource`；`toSyncLocalTrack` 与同步协议 `sanitizeTrack` 保留并校验 `downloadSource`；`favoriteTrackSnapshot` 补齐 `overrideKey`/`downloadSource`/`manualCoverUrl`。
+
+### 本地绑定写路径修复（`store/library.ts`、`store/player.ts`、`store/sync.ts`、`App.tsx`）
+- `setSourceOverride`：本地文件收藏/歌单/最近播放不再被替换成在线条目，仅更新 `overrideKey`；本地收藏与旧在线重复条目并存时折叠到本地条目并把在线重复项写入移除记录；在线条目仍统一切到选定音源。
+- `rebindLocalTrackFile`：替换本地文件时新 `downloadSource`/`online` 优先生效，旧值仅兜底；同步更新该逻辑歌曲的 `sourceOverrides` 目标；本地曲目入库补全 downloadSource。
+- `replaceTrack`：本地条目不会被在线回退/临时换源替换；`startTrack` 本地占位解析改用 `resolveLocalPlaceholderTrack`；`replaceLocalTrack` 复制旧条目的 `downloadSource` 钉住实际下载来源。
+- 播放期 `playUrl` 自动回退只更新当前播放队列，不再调用 `replaceTrack` 改写持久化收藏/歌单/历史；`App.tsx` 下载解析 `resolvedTrack` 回退不再调用 `replaceTrack` 改写曲库。
+- `mergePayloads` 收藏阶段增加本地↔在线等价折叠（downloadSource/online 引用、overrideKey、sourceOverrides 目标、逻辑同曲），任一端有本地绑定时合并结果保留本地条目；活跃收藏事件自愈跳过已折叠在线键及同曲本地收藏，防止复活重复项。
+- `syncNow` 快路径保护：本地存在钉住的在线收藏时禁止“云端没变直接上传本地”覆盖另一端的本地占位；任一端存在本地绑定敏感收藏时禁止“本地没变直接采用云端”，必须走 mergePayloads 折叠，保证多端收敛为同一条本地绑定收藏。
+
+### 下载来源判断（`lib/downloadStatus.ts`、`components/DownloadQualityModal.tsx`）
+- 新增 `localTrackSourceRelation`（same/different/unknown）与 `findLocalTrackByDownloadSource`：`getDownloadedTrackInfo` 对“同曲但已知不同下载来源”的本地文件不再判定为当前来源已下载；旧数据来源未知时保留原同曲判断。
+- 下载弹窗的本地已有文件跳过判断改为来源优先：同来源跳过；同曲不同来源不再静默跳过，改为显示“下载新来源并替换”提示；单曲确认时自动带 `replaceLocalPath`/`replaceLocalTrackId` 替换旧文件并更新收藏绑定。
+
+### 回归测试（`tests/unit/source-binding-regressions.test.ts`）
+- 新增 16 个回归用例：P0-1 换源保留本地收藏/重复在线项折叠、P0-2 替换本地文件新来源/更新 sourceOverrides、P0-3 downloadSource 记录回退真实来源/解析优先级/钉住来源不被全局换源改写/播放回退不改写收藏/替换条目保留来源、P0-4 本地↔在线同步折叠/旧数据折叠/自愈抑制/手机端同步仍解析本地文件/新端解析保留 downloadSource、P1-5 快照与去重保留 overrideKey/downloadSource/manualCoverUrl、P1-6 来源关系与下载状态判断。

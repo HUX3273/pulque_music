@@ -9,7 +9,7 @@ import { ensureCloudFreshBeforePlayback } from './sync'
 import { findLocalTrackForOnline, matchOnlineTrack, matchOnlineTrackDetailed, onlineRefFromTrack } from '@/lib/localSync'
 import { ensureLocalCoverResource, hasLocalCoverResource } from '@/lib/localResources'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { applySourceOverride, logicalSongKey } from '@shared/songOverrides'
+import { applySourceOverride, logicalSongKey, resolveLocalPlaceholderTrack } from '@shared/songOverrides'
 import { normalizePlaybackTrack, planPlayAll, planPlayTrackSelection } from '@shared/playbackPlan'
 import { TRACKS_REMOVED_EVENT } from '@/lib/trackRemoval'
 import { toast } from './toast'
@@ -514,42 +514,20 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
 
   if (track.source === 'local' && !track.filePath) {
     const latestLib = useLibraryStore.getState()
-    const logical = logicalSongKey(track, latestLib.sourceOverrides) || songIdentityKey(track)
-    const cloudTarget = logical ? latestLib.sourceOverrides?.[logical]?.track : undefined
-    const hasExplicitOverride = Boolean(
-      (logical && latestLib.sourceOverrides?.[logical]?.track) ||
-        (track.overrideKey && latestLib.sourceOverrides?.[track.overrideKey]?.track)
-    )
-    let matched: Track | null = null
-    if (cloudTarget && cloudTarget.source !== 'local') {
-      // 用户手动换源（或下载该本地文件时）选定的云端音源优先级最高，不能用通用搜索重新猜一个旧来源
-      matched = { ...cloudTarget, overrideKey: logical }
-    } else if (track.online && track.online.source !== 'local' && track.online.id) {
-      // 其次认本地收藏携带的下载来源 online 引用：本地文件是谁下载来的，其它端就播放同一来源
-      const o = track.online
-      matched = {
-        source: o.source,
-        id: o.id,
-        name: track.name,
-        artist: track.artist,
-        album: track.album,
-        duration: track.duration,
-        pic: o.pic || track.pic || null,
-        lyric_id: o.lyric_id,
-        url_id: o.url_id,
-        flacTime: o.flacTime,
-        flacSign: o.flacSign,
-        flacPlatform: o.flacPlatform,
-        flacSize: o.flacSize,
-        ...(o.mfPlatform ? { mfPlatform: o.mfPlatform } : {}),
-        ...(o.mfId ? { mfId: o.mfId } : {}),
-        ...(hasExplicitOverride || track.overrideKey ? { overrideKey: track.overrideKey || logical } : {})
-      }
-    } else {
+    const overrides = latestLib.sourceOverrides
+    const logical = logicalSongKey(track, overrides) || songIdentityKey(track)
+    // 优先解析实际下载来源 downloadSource → 云端选定音源 sourceOverrides → 旧 online 引用；都没有才通用搜索
+    let matched: Track | null = resolveLocalPlaceholderTrack(track, overrides)
+    if (!matched) {
       matched = await matchOnlineTrack(track)
       if (requestId !== playRequestId) return
-      if (matched && (hasExplicitOverride || track.overrideKey)) {
-        matched = { ...matched, overrideKey: track.overrideKey || logical }
+      if (matched) {
+        const hasExplicitOverride = Boolean(
+          (logical && overrides?.[logical]?.track) || (track.overrideKey && overrides?.[track.overrideKey]?.track)
+        )
+        if (hasExplicitOverride || track.overrideKey) {
+          matched = { ...matched, overrideKey: track.overrideKey || logical }
+        }
       }
     }
     if (requestId !== playRequestId) return
@@ -659,7 +637,8 @@ async function startTrack(index: number, startAt = 0, forceRefresh = false, skip
   if (res.resolvedTrack && (res.resolvedTrack.source !== track.source || res.resolvedTrack.id !== track.id)) {
     const logicalKey = logicalSongKey(track, useLibraryStore.getState().sourceOverrides) || songIdentityKey(track)
     const resolvedTrack: Track = logicalKey ? { ...res.resolvedTrack, overrideKey: logicalKey } : res.resolvedTrack
-    useLibraryStore.getState().replaceTrack(track, resolvedTrack)
+    // 播放期自动回退只影响本次播放队列，不改写持久化收藏/歌单/历史与 sourceOverrides；
+    // 避免一次临时回退把收藏来源钉到别的音源、下次同步又漂移回来。
     const prev = usePlayerStore.getState()
     const queue = prev.queue.map((t, i) =>
       i === index || (t.source === track.source && t.id === track.id) ? resolvedTrack : t

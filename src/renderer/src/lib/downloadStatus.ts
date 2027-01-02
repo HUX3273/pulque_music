@@ -1,5 +1,5 @@
 import type { DownloadTask, Track } from '@shared/types'
-import { findLocalTrackForOnline } from '@/lib/localSync'
+import { findLocalTrackByDownloadSource, findLocalTrackForOnline, localTrackSourceRelation } from '@/lib/localSync'
 
 export interface DownloadedTrackInfo {
   name: string
@@ -26,12 +26,20 @@ export function getDownloadedTrackInfo(
   localTracks: Track[]
 ): DownloadedTrackInfo | null {
   if (!track) return null
-  const localMatch =
+  const metadataLocalMatch =
     track.source === 'local'
       ? track.filePath
         ? track
         : null
       : findLocalTrackForOnline(track, localTracks)
+  const exactSourceLocal = track.source === 'local' ? null : findLocalTrackByDownloadSource(track, localTracks)
+  // 同曲但已知来自不同下载来源的本地文件，不算作当前在线来源“已下载”；
+  // 来源未知（旧数据没有 downloadSource/online）时保留原来的同曲判断。
+  const localMatch =
+    exactSourceLocal ||
+    (metadataLocalMatch && localTrackSourceRelation(metadataLocalMatch, track) !== 'different'
+      ? metadataLocalMatch
+      : null)
   const completedDownload = downloadTasks.find((task) => {
     if (task.status !== 'completed') return false
     if (task.track.source === track.source && task.track.id === track.id) return true

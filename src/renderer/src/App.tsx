@@ -724,16 +724,11 @@ export default function App() {
         refreshLocalLibrary(task.filePath ? [task.filePath] : [])
       }
     }
-    const replacedResolved = new Set<string>()
     const offChanged = window.pulque.downloads.onChanged((tasks) => {
       useDownloadsStore.getState().setTasks(tasks)
-      const lib = useLibraryStore.getState()
+      // 下载解析自动回退到其它来源时，不把收藏/歌单/历史里的原曲目改写成回退来源；
+      // 实际下载到的来源会随本地文件的 downloadSource 绑定（跨端播放以实际文件来源为准）。
       for (const task of tasks) {
-        const resolved = task.resolvedTrack
-        if (resolved && (resolved.source !== task.track.source || resolved.id !== task.track.id) && !replacedResolved.has(task.id)) {
-          replacedResolved.add(task.id)
-          lib.replaceTrack(task.track, resolved)
-        }
         handleCompletedTask(task)
       }
     })

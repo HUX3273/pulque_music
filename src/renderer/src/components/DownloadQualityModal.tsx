@@ -8,7 +8,7 @@ import { useDownloadsStore } from '@/store/downloads'
 import { useLibraryStore } from '@/store/library'
 import { toast } from '@/store/toast'
 import { cn, safeError } from '@/lib/utils'
-import { findLocalTrackForOnline } from '@/lib/localSync'
+import { findLocalTrackByDownloadSource, findLocalTrackForOnline, localTrackSourceRelation } from '@/lib/localSync'
 import { Modal } from './Modal'
 import { Cover } from './Cover'
 
@@ -90,7 +90,15 @@ export function DownloadQualityModal() {
     [dialog]
   )
   const localFlags = useMemo(
-    () => allTracks.map((track) => Boolean(findLocalTrackForOnline(track, localTracks))),
+    () =>
+      allTracks.map((track) => {
+        const exact = findLocalTrackByDownloadSource(track, localTracks)
+        const metadata = findLocalTrackForOnline(track, localTracks)
+        const match = exact || metadata
+        if (!match) return false
+        // 同曲但已知属于其它下载来源的本地文件不跳过，允许下载用户刚换到的音源
+        return localTrackSourceRelation(match, track) !== 'different'
+      }),
     [allTracks, localTracks]
   )
   const { tracks, skippedLocal, skippedBusy } = useMemo(() => {
@@ -126,16 +134,33 @@ export function DownloadQualityModal() {
   const skippedNote = skipped > 0
     ? `已自动跳过 ${[skippedLocal ? `${skippedLocal} 首本地已有文件` : '', skippedBusy ? `${skippedBusy} 首正在下载` : ''].filter(Boolean).join('、')}的歌曲`
     : ''
+  // 同曲已有其它下载来源的本地文件时，不静默跳过也不默默新增重复文件：提示用户确认下载新来源并替换旧文件
+  const otherSourceLocal = useMemo(() => {
+    if (replaceMode || multiple || tracks.length !== 1) return null
+    const target = tracks[0]
+    if (findLocalTrackByDownloadSource(target, localTracks)) return null
+    const metadata = findLocalTrackForOnline(target, localTracks)
+    if (metadata?.filePath && localTrackSourceRelation(metadata, target) === 'different') return metadata
+    return null
+  }, [replaceMode, multiple, tracks, localTracks])
 
   const confirm = async () => {
     if (!tracks.length || busy) return
     setBusy(true)
     try {
-      if (replaceMode && dialog?.replaceLocalPath) {
+      const activeReplacePath =
+        replaceMode && dialog?.replaceLocalPath
+          ? dialog.replaceLocalPath
+          : otherSourceLocal?.filePath || undefined
+      const activeReplaceTrackId =
+        replaceMode && dialog?.replaceLocalPath
+          ? dialog.replaceLocalTrackId
+          : otherSourceLocal?.id || undefined
+      if (activeReplacePath) {
         const target = tracks[0]
         const task = await useDownloadsStore.getState().add(target, quality, {
-          replaceLocalPath: dialog.replaceLocalPath,
-          replaceLocalTrackId: dialog.replaceLocalTrackId
+          replaceLocalPath: activeReplacePath,
+          replaceLocalTrackId: activeReplaceTrackId
         })
         if (task.status === 'completed') {
           toast.info('下载任务已完成', `${target.name} 已存在下载目录`)
@@ -172,10 +197,10 @@ export function DownloadQualityModal() {
     <Modal
       open={Boolean(dialog)}
       onClose={close}
-      title={replaceMode ? '替换本地文件' : '下载音乐'}
+      title={replaceMode || otherSourceLocal ? '下载新来源并替换' : '下载音乐'}
       subtitle={
-        replaceMode
-          ? `当前已有本地文件「${dialog?.replaceLocalName || allTracks[0]?.name || ''}」，选择新音源下载音质`
+        replaceMode || otherSourceLocal
+          ? `当前已有本地文件「${dialog?.replaceLocalName || otherSourceLocal?.name || allTracks[0]?.name || ''}」，选择新来源下载音质`
           : multiple
             ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''} · 选择下载音质`
             : '选择下载音质'
@@ -184,12 +209,12 @@ export function DownloadQualityModal() {
       footer={
         <>
           <button type="button" className="btn btn-ghost" onClick={close} disabled={busy}>
-            {replaceMode ? '保留本地文件' : tracks.length ? '取消' : '关闭'}
+            {replaceMode || otherSourceLocal ? '保留本地文件' : tracks.length ? '取消' : '关闭'}
           </button>
           {tracks.length > 0 && (
             <button type="button" className="btn btn-primary" onClick={confirm} disabled={busy}>
               {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />}
-              {replaceMode ? '下载新音源并替换' : multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
+              {replaceMode || otherSourceLocal ? '下载新来源并替换' : multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
             </button>
           )}
         </>
@@ -204,11 +229,13 @@ export function DownloadQualityModal() {
           </span>
         </div>
       )}
-      {replaceMode && (
+      {(replaceMode || otherSourceLocal) && (
         <div className="dialog-note download-replace-note">
           <Download size={14} />
           <span>
-            将按所选音质下载当前新音源资源；下载并写入封面/歌词完成后，自动删除旧本地文件并用新文件替换。若取消或下载失败，旧文件会完整保留。
+            {otherSourceLocal
+              ? `本地已有同一首歌的其它来源文件「${otherSourceLocal.fileName || otherSourceLocal.name}」。确认后将按所选音质下载当前新来源并替换旧本地文件；取消或下载失败时旧文件完整保留。`
+              : '将按所选音质下载当前新音源资源；下载并写入封面/歌词完成后，自动删除旧本地文件并用新文件替换。若取消或下载失败，旧文件会完整保留。'}
           </span>
         </div>
       )}
@@ -260,7 +287,7 @@ export function DownloadQualityModal() {
       <div className="dialog-note">
         <Download size={14} />
         <span>
-          {replaceMode
+          {replaceMode || otherSourceLocal
             ? '新文件写入封面/歌词并完成发布后才会删除旧本地文件；取消或下载失败时旧文件完整保留。'
             : `无损与超清母带会优先通过备用音源解析；若当前歌曲没有对应规格，会自动回退到可用音质并在下载列表中标注。封面与歌词内嵌可在「设置 → 下载」中调整。`}
         </span>

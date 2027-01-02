@@ -11,6 +11,21 @@ export type DownloadStatus =
   | 'completed'
   | 'error';
 
+export interface TrackSourceRef {
+  source: MusicSource;
+  id: string;
+  lyric_id?: string;
+  url_id?: string;
+  pic?: string | null;
+  flacTime?: number;
+  flacSign?: string;
+  flacPlatform?: string;
+  flacSize?: number;
+  /** MusicFree 聚合音源平台标识：云端同步的本地收藏在新端还原下载来源时需要 */
+  mfPlatform?: string;
+  mfId?: string;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -50,20 +65,14 @@ export interface Track {
    * 播放的是目标音源曲目，但封面/歌词/歌词偏移仍应使用原曲身份键查找。
    */
   overrideKey?: string;
-  online?: {
-    source: MusicSource;
-    id: string;
-    lyric_id?: string;
-    url_id?: string;
-    pic?: string | null;
-    flacTime?: number;
-    flacSign?: string;
-    flacPlatform?: string;
-    flacSize?: number;
-    /** MusicFree 聚合音源平台标识：云端同步的本地收藏在新端还原下载来源时需要 */
-    mfPlatform?: string;
-    mfId?: string;
-  };
+  /** 仅表示歌词/封面等元数据关联到的在线曲目，可被自动补全更新，不代表本地音频的真实来源 */
+  online?: TrackSourceRef;
+  /**
+   * 本地文件下载时实际写入音频文件的音源快照（下载解析自动回退时记录真正下载到的来源）。
+   * 与 overrideKey（逻辑元信息键）和全局 sourceOverrides 分离；一旦写入视为该本地文件的真实来源，
+   * 自动补全不会覆盖，跨端解析本地收藏时优先使用它。
+   */
+  downloadSource?: TrackSourceRef;
 }
 
 export interface OnlinePlaylist {

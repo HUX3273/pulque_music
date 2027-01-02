@@ -9,7 +9,7 @@ import {
 } from '@shared/localCleanup'
 import { repairMojibakeText } from '@shared/mojibake'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { logicalSongKey } from '@shared/songOverrides'
+import { logicalSongKey, sourceRefMatchesTrack } from '@shared/songOverrides'
 import { normalizeText } from './utils'
 
 function hash(input: string): string {
@@ -112,7 +112,7 @@ export function toSyncLocalTrack(track: Track): Track {
     ...track,
     id: localSyncId(track),
     filePath: undefined,
-    pic: track.online?.pic || null,
+    pic: track.downloadSource?.pic || track.online?.pic || null,
     url_id: undefined,
     lyric_id: undefined,
     mtimeMs: undefined,
@@ -178,7 +178,7 @@ function placeholder(track: Track): Track {
     id: localSyncId(track),
     source: 'local',
     filePath: undefined,
-    pic: track.online?.pic || null,
+    pic: track.downloadSource?.pic || track.online?.pic || null,
     url_id: undefined,
     lyric_id: undefined,
     mtimeMs: undefined
@@ -193,7 +193,8 @@ function mergeLocalMatch(track: Track, match: Track): Track {
   const merged: Track = {
     ...match,
     pic: localPic || cachedPic || match.pic || track.pic || track.online?.pic || null,
-    online: track.online || match.online
+    online: track.online || match.online,
+    downloadSource: track.downloadSource || match.downloadSource
   }
   // 云端条目与本地文件标签写法不完全一致（例如本地元数据被修正/未补全）时，
   // 保留云端的逻辑身份 overrideKey，让手动封面/歌词/偏移仍能按原歌找到。
@@ -328,6 +329,35 @@ export function findLocalTrackForOnline(track: Track, localTracks: Track[]): Tra
   if (track.source === 'local') return track.filePath ? track : null
   if (!track.name) return null
   return getLocalMatchIndex(localTracks).find(track)
+}
+
+export type LocalSourceRelation = 'same' | 'different' | 'unknown'
+
+/**
+ * 本地文件与某个在线曲目在“实际下载来源”上的关系：
+ * - 有 downloadSource 时只认 downloadSource（真实写入音频文件的来源）；
+ * - 旧数据退回 online 引用；
+ * - 两者都没有则 unknown（调用方保留旧行为，按同曲元数据判断）。
+ */
+export function localTrackSourceRelation(localTrack: Track | null | undefined, onlineTrack: Track | null | undefined): LocalSourceRelation {
+  if (!localTrack || localTrack.source !== 'local' || !onlineTrack || onlineTrack.source === 'local') return 'unknown'
+  const ref = localTrack.downloadSource || localTrack.online
+  if (!ref || !ref.source || ref.source === 'local' || !ref.id) return 'unknown'
+  return sourceRefMatchesTrack(ref, onlineTrack) ? 'same' : 'different'
+}
+
+/** 精确按下载来源（downloadSource/旧 online 引用）查找本地文件，不依赖元数据是否被改写 */
+export function findLocalTrackByDownloadSource(track: Track | null | undefined, localTracks: Track[]): Track | null {
+  if (!track || track.source === 'local') return null
+  for (const local of localTracks || []) {
+    if (local?.source !== 'local' || !local.filePath) continue
+    if (local.downloadSource && sourceRefMatchesTrack(local.downloadSource, track)) return local
+  }
+  for (const local of localTracks || []) {
+    if (local?.source !== 'local' || !local.filePath) continue
+    if (local.online && sourceRefMatchesTrack(local.online, track)) return local
+  }
+  return null
 }
 
 /**
@@ -792,6 +822,9 @@ function mergePreferredTrack(keep: Track, other: Track): Track {
   if (!merged.filePath && other.filePath) merged.filePath = other.filePath
   if (!merged.fileName && other.fileName) merged.fileName = other.fileName
   if (!merged.online && other.online) merged.online = { ...other.online }
+  if (!merged.downloadSource && other.downloadSource) merged.downloadSource = { ...other.downloadSource }
+  if (!merged.overrideKey && other.overrideKey) merged.overrideKey = other.overrideKey
+  if (!merged.manualCoverUrl && other.manualCoverUrl) merged.manualCoverUrl = other.manualCoverUrl
   const keepArtistBad = !merged.artist?.length || merged.artist.every((a) => !a || a === '未知歌手' || a === '<unknown>')
   if (keepArtistBad && other.artist?.length) merged.artist = [...other.artist]
   return merged
@@ -899,7 +932,10 @@ export function favoriteTrackSnapshot(track: Track): Track {
     duration: track.duration || 0,
     source: track.source,
     fileName: track.fileName,
-    online: track.online ? { ...track.online } : undefined
+    online: track.online ? { ...track.online } : undefined,
+    downloadSource: track.downloadSource ? { ...track.downloadSource } : undefined,
+    overrideKey: track.overrideKey,
+    manualCoverUrl: track.manualCoverUrl
   }
 }
 

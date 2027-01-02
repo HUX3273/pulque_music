@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { CoverOverride, HistoryEntry, LibraryData, LocalCleanupWhitelistEntry, LyricOffsetOverride, LyricOverride, OnlinePlaylist, SourceOverride, SyncMeta, Track, UserPlaylist } from '@shared/types'
 import { isLocalCoverUrl, songIdentityKey } from '@shared/cover'
-import { applyLibrarySourceOverride, applySourceOverride, effectiveCoverOverrideForTrack, isSameLogicalSong, logicalSongKey, sameSourceTrackRef } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, applySourceOverride, effectiveCoverOverrideForTrack, isSameLogicalSong, logicalSongKey, sameSourceTrackRef, trackFromSourceRef } from '@shared/songOverrides'
 import { buildRemovedLyricOverride, canonicalizeLyricOverrides, findLyricOverride, withoutLyricOverrideAliases } from '@/lib/lyricOverrides'
 import { buildDuplicateCleanupPlan, localCleanupTrackKey } from '@shared/localCleanup'
 import { uid } from '@/lib/utils'
@@ -171,6 +171,7 @@ function mergeIncrementalLocalTrack(old: Track, incoming: Track): Track {
     ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
     pic: incoming.pic || oldLocalPic || old.pic || incoming.online?.pic || null,
     online: old.online || incoming.online,
+    downloadSource: old.downloadSource || incoming.downloadSource,
     overrideKey: old.overrideKey || incoming.overrideKey,
     metaVerified: incoming.metaVerified || old.metaVerified
   }
@@ -496,7 +497,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const baseOverrides = state.sourceOverrides || {}
     const key = logicalSongKey(oldTrack, baseOverrides) || songIdentityKey(oldTrack) || favoriteKey(oldTrack)
     if (!key) return
-    const canonicalTarget: Track = { ...newTrack, overrideKey: key }
+    const { downloadSource: _ignoredNewDownloadSource, ...onlineNewTrack } = newTrack
+    const canonicalTarget: Track = { ...onlineNewTrack, overrideKey: key }
     const now = Date.now()
     const nextOverrides: Record<string, SourceOverride> = {
       ...baseOverrides,
@@ -504,6 +506,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     const sameSong = (t: Track | null | undefined): boolean => {
       if (!t) return false
+      if (t.overrideKey && t.overrideKey === key) return true
       if (sameSourceTrackRef(t, oldTrack) || sameSourceTrackRef(t, newTrack)) return true
       return isSameLogicalSong(t, oldTrack) || isSameLogicalSong(t, newTrack)
     }
@@ -519,7 +522,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     addAlias(favoriteKey(oldTrack))
     addAlias(favoriteKey(newTrack))
 
-    // 收藏：所有逻辑同一首歌的条目统一切到用户选定的音源，并合并收藏元数据，避免其它来源旧条目在别的端被播放
+    // 收藏：在线条目统一切到用户选定的音源；本地文件收藏保留本机文件绑定，只更新逻辑 overrideKey。
+    // 若同一首歌同时存在本地收藏和旧的在线重复条目，以本地文件为准并把在线重复条目标记为移除，避免其它端重复/覆盖本地绑定。
     const favMeta = { ...((state.syncMeta || {}).favoriteMeta || {}) }
     const newFavKey = favoriteKey(canonicalTarget)
     const targetSnapshot = favoriteTrackSnapshot(canonicalTarget)
@@ -528,6 +532,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     let targetAddedAt = existingNewMeta?.addedAt || 0
     const alignedFavorites: Track[] = []
     const seenFavKeys = new Set<string>()
+    const onlineMatchedFavorites: Array<{ fav: Track; oldFavKey: string }> = []
+    let firstOnlinePos = -1
+    let localFavoriteCount = 0
     for (const fav of state.favorites) {
       if (!sameSong(fav)) {
         alignedFavorites.push(fav)
@@ -537,19 +544,55 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const oldFavKey = favoriteKey(fav)
       addAlias(oldFavKey)
       addAlias(songIdentityKey(fav))
+      if (fav.source === 'local') {
+        localFavoriteCount++
+        if (!seenFavKeys.has(oldFavKey)) {
+          seenFavKeys.add(oldFavKey)
+          alignedFavorites.push(fav.overrideKey === key ? fav : { ...fav, overrideKey: key })
+        }
+        // 保留本地收藏的 favoriteMeta，不删除其收藏时间
+        continue
+      }
+      if (firstOnlinePos < 0) firstOnlinePos = alignedFavorites.length
+      onlineMatchedFavorites.push({ fav, oldFavKey })
       const entry = favMeta[oldFavKey]
-      if (entry) {
-        targetAddedAt = Math.max(targetAddedAt, entry.addedAt || 0)
+      if (entry) targetAddedAt = Math.max(targetAddedAt, entry.addedAt || 0)
+    }
+    if (onlineMatchedFavorites.length && localFavoriteCount === 0) {
+      for (const { oldFavKey } of onlineMatchedFavorites) {
         if (oldFavKey !== newFavKey) delete favMeta[oldFavKey]
       }
       if (!seenFavKeys.has(newFavKey)) {
         seenFavKeys.add(newFavKey)
-        alignedFavorites.push(canonicalTarget)
+        if (firstOnlinePos >= 0 && firstOnlinePos <= alignedFavorites.length) {
+          alignedFavorites.splice(firstOnlinePos, 0, canonicalTarget)
+        } else {
+          alignedFavorites.push(canonicalTarget)
+        }
       }
-    }
-    if (matchedFavorite) {
       if (targetAddedAt > 0) favMeta[newFavKey] = { addedAt: targetAddedAt, track: targetSnapshot }
       else if (existingNewMeta) favMeta[newFavKey] = { ...existingNewMeta, track: targetSnapshot }
+    } else if (onlineMatchedFavorites.length && localFavoriteCount > 0) {
+      // 本地条目已存在：旧在线条目合并进本地收藏（写移除墓碑，防止其它端自愈复活成两条）
+      for (const { fav, oldFavKey } of onlineMatchedFavorites) {
+        const entry = favMeta[oldFavKey]
+        const snap = favoriteTrackSnapshot(fav)
+        favMeta[oldFavKey] = {
+          addedAt: entry?.addedAt || targetAddedAt || 0,
+          removedAt: now,
+          track: snap
+        }
+      }
+      if (favMeta[newFavKey] && newFavKey !== favoriteKey(alignedFavorites.find((f) => f.source === 'local') || canonicalTarget)) {
+        const entry = favMeta[newFavKey]
+        if (!entry.removedAt || entry.removedAt < now) {
+          favMeta[newFavKey] = {
+            addedAt: entry.addedAt || targetAddedAt || 0,
+            removedAt: now,
+            track: targetSnapshot
+          }
+        }
+      }
     }
 
     // 歌单：同一首歌的条目也统一切到选定音源并去重，播放队列/歌单跨端始终一致
@@ -560,9 +603,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const newPics = new Set<string>()
       const mapped = (p.tracks || []).map((t) => {
         if (!sameSong(t)) return t
-        changed = true
         addAlias(favoriteKey(t))
         addAlias(songIdentityKey(t))
+        if (t.source === 'local') {
+          const updated = t.overrideKey === key ? t : { ...t, overrideKey: key }
+          if (updated !== t) changed = true
+          return updated
+        }
+        changed = true
         if (t.pic) oldPics.add(t.pic)
         if (canonicalTarget.pic) newPics.add(canonicalTarget.pic)
         return canonicalTarget
@@ -590,21 +638,34 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         historyChanged = true
         addAlias(favoriteKey(entry.track))
         addAlias(songIdentityKey(entry.track))
-        nextEntry = { ...entry, track: canonicalTarget }
+        nextEntry = {
+          ...entry,
+          track:
+            entry.track.source === 'local'
+              ? entry.track.overrideKey === key
+                ? entry.track
+                : { ...entry.track, overrideKey: key }
+              : canonicalTarget
+        }
       }
       const logical = logicalSongKey(nextEntry.track, nextOverrides) || songIdentityKey(nextEntry.track) || nextEntry.id
       const existing = historyByKey.get(logical)
       if (!existing) {
         historyByKey.set(logical, nextEntry)
         historyOrder.push(logical)
-      } else if (nextEntry.playedAt > existing.playedAt) {
-        historyByKey.set(logical, {
-          ...nextEntry,
-          playCount: Math.max(existing.playCount || 1, nextEntry.playCount || 1)
-        })
       } else {
+        // 本地文件播放记录优先保留本地文件曲目；时间/次数取较新记录
+        const newer = nextEntry.playedAt > existing.playedAt ? nextEntry : existing
+        const older = newer === nextEntry ? existing : nextEntry
+        const track =
+          newer.track.source === 'local'
+            ? newer.track
+            : older.track.source === 'local'
+              ? older.track
+              : newer.track
         historyByKey.set(logical, {
-          ...existing,
+          ...newer,
+          track,
           playCount: Math.max(existing.playCount || 1, nextEntry.playCount || 1)
         })
       }
@@ -958,6 +1019,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ...(old.metaVerified ? { name: old.name, artist: old.artist, album: old.album } : {}),
         pic: t.pic || oldLocalPic || old.pic || old.online?.pic || null,
         online: old.online || t.online,
+        downloadSource: old.downloadSource || t.downloadSource,
         overrideKey: old.overrideKey || t.overrideKey,
         metaVerified: t.metaVerified || old.metaVerified
       }
@@ -1080,6 +1142,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ...normalized,
         pic: normalized.pic || old.pic || null,
         online: old.online || normalized.online,
+        downloadSource: old.downloadSource || normalized.downloadSource,
         overrideKey: old.overrideKey || normalized.overrideKey,
         metaVerified: old.metaVerified || normalized.metaVerified
       }
@@ -1220,7 +1283,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (oldTrack.source !== 'local') return
     const key = localSyncId(oldTrack)
     const same = (t: Track) => t.source === 'local' && localSyncId(t) === key
-    const apply = (t: Track) => (same(t) ? { ...t, ...patch, overrideKey: t.overrideKey || patch.overrideKey } : t)
+    const apply = (t: Track) => (same(t) ? { ...t, ...patch, overrideKey: t.overrideKey || patch.overrideKey, downloadSource: t.downloadSource || patch.downloadSource } : t)
     const state = get()
     const now = Date.now()
     const updatedTrack = { ...oldTrack, ...patch }
@@ -1338,7 +1401,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const state = get()
     const now = Date.now()
     const logicalKey = logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack)
-    const replacement: Track = logicalKey ? { ...newTrack, overrideKey: logicalKey } : newTrack
+    const replacement: Track = {
+      ...newTrack,
+      ...(logicalKey ? { overrideKey: logicalKey } : {}),
+      ...(newTrack.downloadSource
+        ? { downloadSource: { ...newTrack.downloadSource } }
+        : oldTrack.downloadSource
+          ? { downloadSource: { ...oldTrack.downloadSource } }
+          : {})
+    }
     const favorites = state.favorites.map((t) => (sameLocal(t) ? replacement : t))
     const playlists = state.playlists.map((p) => {
       let changed = false
@@ -1368,6 +1439,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
   replaceTrack: (oldTrack, newTrack) => {
     if (!oldTrack || !newTrack) return false
+    // 本地文件/本地收藏绑定的是本机实际音频，不能因为一次在线播放回退或临时换源被批量替换成在线条目
+    if (oldTrack.source === 'local' && newTrack.source !== 'local') return false
     if (oldTrack.source === newTrack.source && oldTrack.id === newTrack.id) return false
     const same = (t: Track) =>
       t.source === oldTrack.source && (t.id === oldTrack.id || Boolean(oldTrack.url_id && t.url_id === oldTrack.url_id))
@@ -1442,14 +1515,29 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             (oldId && t.id === oldId) ||
             (oldSync && localSyncId(t) === oldSync))
       )
-    const merged = (t: Track): Track => ({
-      ...newTrack,
-      pic: newTrack.pic || t.pic || null,
-      online: t.online || newTrack.online
-    })
+    const merged = (t: Track): Track => {
+      const newSourceRef =
+        newTrack.downloadSource ||
+        (newTrack.online && newTrack.online.source !== 'local' ? newTrack.online : undefined)
+      return {
+        ...newTrack,
+        overrideKey: newTrack.overrideKey || t.overrideKey,
+        pic: newTrack.pic || t.pic || null,
+        // 新下载文件的实际来源优先；旧值只在新任务没有来源信息时兜底
+        online: newSourceRef || newTrack.online || t.online,
+        ...(newSourceRef
+          ? { downloadSource: { ...newSourceRef } }
+          : t.downloadSource
+            ? { downloadSource: t.downloadSource }
+            : {})
+      }
+    }
     const nextFavorites = state.favorites.map((t) => (matches(t) ? merged(t) : t))
     const favorites = dedupeSameTracksStrict(nextFavorites)
     const now = Date.now()
+    const newSourceRef =
+      newTrack.downloadSource ||
+      (newTrack.online && newTrack.online.source !== 'local' ? newTrack.online : undefined)
     const playlists = state.playlists.map((p) => {
       let changed = false
       const tracks = p.tracks.map((t) => {
@@ -1466,15 +1554,30 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const localTracks = state.localTracks.filter(
       (t) => !(t.source === 'local' && t.filePath && t.filePath === oldPath)
     )
-    if (newTrack.filePath && !localTracks.some((t) => t.filePath === newTrack.filePath)) {
-      localTracks.push(newTrack)
+    const reboundLocal: Track =
+      newSourceRef && !newTrack.downloadSource ? { ...newTrack, downloadSource: { ...newSourceRef } } : newTrack
+    if (reboundLocal.filePath && !localTracks.some((t) => t.filePath === reboundLocal.filePath)) {
+      localTracks.push(reboundLocal)
     }
     const syncMeta = state.syncMeta || {}
+    const oldLogical =
+      newTrack.overrideKey ||
+      (oldTrack ? logicalSongKey(oldTrack, state.sourceOverrides) || songIdentityKey(oldTrack) : '') ||
+      songIdentityKey(newTrack)
+    const onlineTarget = oldLogical ? trackFromSourceRef(newTrack, newSourceRef, oldLogical) : null
     set({
       localTracks,
       favorites,
       playlists,
       history,
+      ...(onlineTarget
+        ? {
+            sourceOverrides: {
+              ...(state.sourceOverrides || {}),
+              [oldLogical]: { track: onlineTarget, updatedAt: now }
+            }
+          }
+        : {}),
       syncMeta: { ...syncMeta, favoriteMeta: reconcileFavoriteMeta(favorites, syncMeta.favoriteMeta) }
     })
     schedulePersist()

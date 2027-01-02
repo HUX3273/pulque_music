@@ -4,6 +4,7 @@ import type {
   LyricOffsetOverride,
   SourceOverride,
   Track,
+  TrackSourceRef,
   UserPlaylist
 } from './types'
 import { effectiveCoverOverride, songIdentityKey } from './cover'
@@ -71,16 +72,95 @@ export function sameSourceTrackRef(a: Track | null | undefined, b: Track | null 
   return true
 }
 
-/** 本地文件下载来源（online 引用）是否就是某个在线音源曲目：不依赖本地标签被改写 */
-export function localOriginMatchesTrack(localTrack: Track | null | undefined, target: Track | null | undefined): boolean {
-  if (!localTrack || !target || localTrack.source !== 'local') return false
-  const o = localTrack.online
-  if (!o || !o.source || o.source === 'local' || !o.id) return false
-  if (o.source !== target.source || String(o.id) !== String(target.id)) return false
-  if (o.source === 'musicfree' && o.mfPlatform && target.mfPlatform && String(o.mfPlatform) !== String(target.mfPlatform)) {
+/** 下载来源引用（或 online 引用）与在线曲目是否是同一来源 */
+export function sourceRefMatchesTrack(ref: TrackSourceRef | null | undefined, target: Track | null | undefined): boolean {
+  if (!ref || !target) return false
+  if (!ref.source || ref.source === 'local' || !ref.id) return false
+  if (ref.source !== target.source || String(ref.id) !== String(target.id)) return false
+  if (ref.source === 'musicfree' && ref.mfPlatform && target.mfPlatform && String(ref.mfPlatform) !== String(target.mfPlatform)) {
     return false
   }
   return true
+}
+
+/** 本地文件下载来源（优先 downloadSource，兼容旧数据的 online 引用）是否就是某个在线音源曲目：不依赖本地标签被改写 */
+export function localOriginMatchesTrack(localTrack: Track | null | undefined, target: Track | null | undefined): boolean {
+  if (!localTrack || !target || localTrack.source !== 'local') return false
+  if (sourceRefMatchesTrack(localTrack.downloadSource, target)) return true
+  return sourceRefMatchesTrack(localTrack.online, target)
+}
+
+/** 是否是把本地下载音频解析成在线条目后保留下来的“实际下载来源钉住”曲目 */
+export function isPinnedDownloadSource(track: Track | null | undefined): boolean {
+  if (!track || track.source === 'local') return false
+  const ds = track.downloadSource
+  return Boolean(ds && sourceRefMatchesTrack(ds, track))
+}
+
+/** 从本地曲目携带的来源引用构造可播放的在线曲目；不复制本地文件路径等设备私有字段 */
+export function trackFromSourceRef(
+  base: Track,
+  ref: TrackSourceRef | null | undefined,
+  overrideKey?: string
+): Track | null {
+  if (!ref || !ref.source || ref.source === 'local' || !ref.id) return null
+  const out: Track = {
+    source: ref.source,
+    id: String(ref.id),
+    name: base.name,
+    artist: [...(base.artist || [])],
+    album: base.album || '',
+    duration: base.duration || 0,
+    pic: ref.pic || base.pic || null,
+    ...(base.manualCoverUrl ? { manualCoverUrl: base.manualCoverUrl } : {}),
+    ...(ref.lyric_id ? { lyric_id: ref.lyric_id } : {}),
+    ...(ref.url_id ? { url_id: ref.url_id } : {}),
+    ...(ref.flacTime !== undefined ? { flacTime: ref.flacTime } : {}),
+    ...(ref.flacSign ? { flacSign: ref.flacSign } : {}),
+    ...(ref.flacPlatform ? { flacPlatform: ref.flacPlatform } : {}),
+    ...(ref.flacSize !== undefined ? { flacSize: ref.flacSize } : {}),
+    ...(ref.mfPlatform ? { mfPlatform: ref.mfPlatform } : {}),
+    ...(ref.mfId ? { mfId: ref.mfId } : {}),
+    ...(overrideKey ? { overrideKey } : {})
+  }
+  return out
+}
+
+/**
+ * 无本地文件的本地收藏占位曲目解析为在线播放源：
+ * 1. 实际下载来源 downloadSource（真实写入音频文件的来源，最高优先级；即使与全局换源目标不同也以实际文件为准）；
+ * 2. 用户选定的云端音源 sourceOverrides（兼容旧数据/没有下载来源记录的占位）；
+ * 3. 旧数据的 online 来源引用；
+ * 4. 都没有返回 null，由调用方做自动匹配。
+ */
+export function resolveLocalPlaceholderTrack(
+  track: Track,
+  sourceOverrides?: Record<string, SourceOverride>
+): Track | null {
+  if (!track || track.source !== 'local' || track.filePath) return null
+  const logical = logicalSongKey(track, sourceOverrides) || songIdentityKey(track)
+  const hasExplicitOverride = Boolean(
+    (logical && sourceOverrides?.[logical]?.track) ||
+      (track.overrideKey && sourceOverrides?.[track.overrideKey]?.track)
+  )
+  const overrideKey = track.overrideKey || (hasExplicitOverride ? logical : undefined)
+  const cloudTarget = logical ? sourceOverrides?.[logical]?.track : undefined
+  if (track.downloadSource && sourceRefMatchesTrack(track.downloadSource, cloudTarget || undefined)) {
+    // 实际下载来源恰好与云端选定音源一致时，采用元数据更完整的云端目标曲目
+    return { ...cloudTarget!, overrideKey: logical }
+  }
+  if (track.downloadSource) {
+    const byDownload = trackFromSourceRef(track, track.downloadSource, overrideKey)
+    if (byDownload) return byDownload
+  }
+  if (cloudTarget && cloudTarget.source !== 'local') {
+    return { ...cloudTarget, overrideKey: logical }
+  }
+  if (track.online) {
+    const byOnline = trackFromSourceRef(track, track.online, overrideKey)
+    if (byOnline) return byOnline
+  }
+  return null
 }
 
 export function trackMatchesSourceTarget(track: Track, target: Track): boolean {
@@ -170,9 +250,10 @@ export function applySourceOverride(track: Track, overrides: Record<string, Sour
 }
 
 /**
- * 曲库（收藏/歌单/历史）解析专用：在线条目按手动音源覆盖切换；
- * 本地文件条目保留本地来源（本机仍播放本地文件），但补上/保留逻辑 overrideKey 与下载来源 online 引用，
- * 供其它端在没有本地文件时还原到下载该文件时的音源，绝不误指到手动换源前的旧音源。
+ * 曲库（收藏/歌单/历史）解析专用：
+ * - 在线条目按手动音源覆盖切换；但从本地下载来源解析出来并钉住 downloadSource 的在线条目保持实际下载来源；
+ * - 本地文件条目保留本地来源（本机仍播放本地文件），补上/保留逻辑 overrideKey 与下载来源，
+ *   供其它端在没有本地文件时还原到下载该文件时的音源。
  */
 export function applyLibrarySourceOverride(track: Track, overrides: Record<string, SourceOverride> | undefined): Track {
   if (!track || !overrides) return track
@@ -181,6 +262,12 @@ export function applyLibrarySourceOverride(track: Track, overrides: Record<strin
     if (logical && logical !== songIdentityKey(track) && overrides[logical]?.track && track.overrideKey !== logical) {
       return { ...track, overrideKey: logical }
     }
+    return track
+  }
+  if (isPinnedDownloadSource(track)) {
+    if (track.overrideKey) return track
+    const logical = logicalSongKey(track, overrides)
+    if (logical && overrides[logical]?.track) return { ...track, overrideKey: logical }
     return track
   }
   return applySourceOverrideInternal(track, overrides, false)
@@ -193,6 +280,12 @@ function applySourceOverrideInternal(
 ): Track {
   if (!track || !overrides) return track
   if (track.source === 'local' && !allowLocal) return track
+  if (isPinnedDownloadSource(track)) {
+    if (track.overrideKey) return track
+    const logical = logicalSongKey(track, overrides)
+    if (logical && overrides[logical]?.track) return { ...track, overrideKey: logical }
+    return track
+  }
   const stored = String((track as Track & { overrideKey?: string }).overrideKey || '').trim()
   const direct = songIdentityKey(track)
   let key = stored || direct

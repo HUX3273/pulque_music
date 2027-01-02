@@ -44,7 +44,7 @@ import {
 } from '@/lib/localSync'
 import { normalizeText } from '@/lib/utils'
 import { songIdentityKey } from '@shared/cover'
-import { applyLibrarySourceOverride, collectTracksFromSyncData, logicalSongKey, trackMatchesSourceTarget } from '@shared/songOverrides'
+import { applyLibrarySourceOverride, collectTracksFromSyncData, isSameLogicalSong, logicalSongKey, sourceRefMatchesTrack, trackMatchesSourceTarget } from '@shared/songOverrides'
 import { canonicalizeLyricOverrides, isUsableLyricOverrideRecord } from '@/lib/lyricOverrides'
 
 const pickSettings = pickSyncSettings
@@ -610,6 +610,32 @@ export function mergePayloads(
     favMap.set(key, chosen)
   }
 
+  // 本地收藏与同一首歌的在线解析条目等价折叠：任一端存在本地绑定（含下载来源/逻辑键）时，
+  // 合并结果只保留本地条目，避免新端点击播放本地收藏后云端同时出现 local 占位与 online 两份。
+  const localFavoriteEquivalent = (localFav: Track, other: Track): boolean => {
+    if (localFav.source !== 'local' || other.source === 'local') return false
+    if (localFav.downloadSource && sourceRefMatchesTrack(localFav.downloadSource, other)) return true
+    if (localFav.online && sourceRefMatchesTrack(localFav.online, other)) return true
+    const lk = logicalSongKey(localFav, sourceOverrides)
+    if (lk) {
+      if (other.overrideKey && other.overrideKey === lk) return true
+      const target = sourceOverrides[lk]?.track
+      if (target && trackMatchesSourceTarget(other, target)) return true
+    }
+    return isSameLogicalSong(localFav, other)
+  }
+  const localFavKeys = [...favMap.keys()].filter((k) => favMap.get(k)?.source === 'local').sort()
+  const droppedFavKeys = new Set<string>()
+  for (const localKey of localFavKeys) {
+    const localFav = favMap.get(localKey)!
+    const otherKeys = [...favMap.keys()].filter((k) => k !== localKey && favMap.get(k)?.source !== 'local').sort()
+    for (const otherKey of otherKeys) {
+      if (droppedFavKeys.has(otherKey)) continue
+      if (localFavoriteEquivalent(localFav, favMap.get(otherKey)!)) droppedFavKeys.add(otherKey)
+    }
+  }
+  for (const key of droppedFavKeys) favMap.delete(key)
+
   const mergedFavoriteMeta: Record<string, FavoriteMetaEntry> = { ...favoriteMeta }
   const metaIndex = buildFavoriteMetaIndex(mergedFavoriteMeta)
 
@@ -653,7 +679,18 @@ export function mergePayloads(
     .sort(([, a], [, b]) => (a.addedAt || 0) - (b.addedAt || 0))
   const activeRemovals = Object.entries(mergedFavoriteMeta).filter(([, m]) => m && isFavoriteRemovalActive(m) && m.track)
   for (const [key, entry] of activeAddEvents) {
+    if (droppedFavKeys.has(key)) continue
     const track = entry.track as Track
+    const canonicalEventTrack = canonicalTrack(track)
+    // 云端可能保留旧在线收藏的“收藏事件”，但同曲本地收藏已存在时（尤其本地条目元数据写法不同），
+    // 不能再从快照自愈出一条在线重复项。
+    if (
+      [...favMap.values()].some(
+        (fav) => fav.source === 'local' && localFavoriteEquivalent(fav, canonicalEventTrack)
+      )
+    ) {
+      continue
+    }
     if (looseFavoriteKeys(track, key).some((k) => favMap.has(k)) || favMap.has(key)) continue
     const addedAt = entry.addedAt || 0
     const newerRemoval = activeRemovals.some(
@@ -1328,8 +1365,23 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         const localNow = buildLocalPayload(status)
         const localFp = fingerprint(localNow)
         const localDirty = !lastSyncedHash || localFp !== lastSyncedHash
+        // 本地收藏携带本地文件/下载来源绑定、或已解析为钉住下载来源的在线条目时，
+        // 不能走“云端没变直接上传本地/本地没变直接采用云端”的快路径，否则会把另一端的本地文件收藏覆盖成在线条目或相反；
+        // 这类收藏必须经过 mergePayloads 的本地↔在线等价折叠，保证两端收敛到同一条本地绑定收藏。
+        const hasBindingSensitiveFavorite = (p: SyncPayload) =>
+          (p.data.favorites || []).some((t) => t.source === 'local' || Boolean(t.downloadSource))
+        const localHasPinnedOnlineFavorite = (localNow.data.favorites || []).some(
+          (t) => t.source !== 'local' && Boolean(t.downloadSource)
+        )
 
-        if (attempt === 0 && remoteMeta && remoteMeta.exists && lastRemoteVersion && remoteMeta.version === lastRemoteVersion) {
+        if (
+          attempt === 0 &&
+          remoteMeta &&
+          remoteMeta.exists &&
+          lastRemoteVersion &&
+          remoteMeta.version === lastRemoteVersion &&
+          !localHasPinnedOnlineFavorite
+        ) {
           if (!localDirty) {
             await window.pulque.sync.setLastSync(Date.now())
             await get().loadStatus()
@@ -1387,7 +1439,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         }
         const remotePayload = validatedRemotePayload(remote.payload)
         const localUnchanged = Boolean(lastSyncedHash && fingerprint(local) === lastSyncedHash)
-        if (localUnchanged) {
+        const bindingSensitive = hasBindingSensitiveFavorite(local) || hasBindingSensitiveFavorite(remotePayload)
+        if (localUnchanged && !bindingSensitive) {
           // 本地自上次同步后没有任何改动，云端变化来自其他设备：
           // 直接采用云端数据并落盘，不再把本地旧顺序/元数据差异合并后回传。
           snapshotBeforeApply()
