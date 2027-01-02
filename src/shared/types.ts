@@ -24,6 +24,8 @@ export interface TrackSourceRef {
   /** MusicFree 聚合音源平台标识：云端同步的本地收藏在新端还原下载来源时需要 */
   mfPlatform?: string;
   mfId?: string;
+  /** MusicFree 插件解析直链所需的原始曲目字段精简快照 */
+  sourceRaw?: Record<string, unknown>;
 }
 
 export interface Track {

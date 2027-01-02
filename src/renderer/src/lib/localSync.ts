@@ -194,7 +194,8 @@ function mergeLocalMatch(track: Track, match: Track): Track {
     ...match,
     pic: localPic || cachedPic || match.pic || track.pic || track.online?.pic || null,
     online: track.online || match.online,
-    downloadSource: track.downloadSource || match.downloadSource
+    downloadSource: track.downloadSource || match.downloadSource,
+    manualCoverUrl: track.manualCoverUrl || match.manualCoverUrl
   }
   // 云端条目与本地文件标签写法不完全一致（例如本地元数据被修正/未补全）时，
   // 保留云端的逻辑身份 overrideKey，让手动封面/歌词/偏移仍能按原歌找到。
@@ -647,6 +648,8 @@ export async function matchOnlineTrack(localTrack: Track): Promise<Track | null>
 }
 
 export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
+  const sourceRaw =
+    track.source === 'musicfree' && track.mfRaw ? compactSourceRaw(track.mfRaw) : undefined
   return {
     source: track.source,
     id: track.id,
@@ -658,8 +661,92 @@ export function onlineRefFromTrack(track: Track): NonNullable<Track['online']> {
     flacPlatform: track.flacPlatform,
     flacSize: track.flacSize,
     ...(track.mfPlatform ? { mfPlatform: track.mfPlatform } : {}),
-    ...(track.mfId ? { mfId: track.mfId } : {})
+    ...(track.mfId ? { mfId: track.mfId } : {}),
+    ...(sourceRaw ? { sourceRaw } : {})
   }
+}
+
+/** 下载来源引用保留 MusicFree 插件原始曲目字段的精简 JSON 快照（限制深度/长度，避免同步载荷膨胀） */
+export function compactSourceRaw(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const seen = new Set<unknown>()
+  const compactValue = (value: unknown, depth: number): unknown => {
+    if (value === null) return null
+    if (typeof value === 'string') return value.length <= 1024 && !/^data:/i.test(value) ? value : undefined
+    if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+    if (typeof value === 'boolean') return value
+    if (depth <= 0 || typeof value !== 'object' || seen.has(value)) return undefined
+    seen.add(value)
+    if (Array.isArray(value)) {
+      const arr = value
+        .slice(0, 24)
+        .map((item) => compactValue(item, depth - 1))
+        .filter((item) => item !== undefined)
+      return arr
+    }
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 48)) {
+      const next = compactValue(item, depth - 1)
+      if (next !== undefined) out[key] = next
+    }
+    return out
+  }
+  const result = compactValue(raw, 3)
+  return result && typeof result === 'object' && !Array.isArray(result)
+    ? (result as Record<string, unknown>)
+    : undefined
+}
+
+/** 合并本地文件与来源元数据时，保留本地曲目字段，同时补齐缺失的逻辑键/下载来源/在线关联/手动封面 */
+export function inheritMissingSourceMeta(localTrack: Track, source: Track | null | undefined): Track {
+  if (!localTrack || !source) return localTrack
+  let changed = false
+  const out: Track = { ...localTrack }
+  if (!out.overrideKey && source.overrideKey) {
+    out.overrideKey = source.overrideKey
+    changed = true
+  }
+  if (!out.downloadSource && source.downloadSource) {
+    out.downloadSource = { ...source.downloadSource }
+    changed = true
+  }
+  if (!out.online && source.online) {
+    out.online = { ...source.online }
+    changed = true
+  }
+  if (!out.manualCoverUrl && source.manualCoverUrl) {
+    out.manualCoverUrl = source.manualCoverUrl
+    changed = true
+  }
+  return changed ? out : localTrack
+}
+
+/** 本地文件是否已有其它来源的同曲文件：用于下载弹窗提示下载新来源并替换 */
+export function findOtherSourceLocalTrack(
+  target: Track | null | undefined,
+  localTracks: Track[]
+): Track | null {
+  if (!target || target.source === 'local') return null
+  if (findLocalTrackByDownloadSource(target, localTracks)) return null
+  const metadata = findLocalTrackForOnline(target, localTracks)
+  if (metadata?.filePath && localTrackSourceRelation(metadata, target) === 'different') return metadata
+  return null
+}
+
+/** 跨端合并时本地文件绑定的优先级：本地文件 > 本地占位 > 钉住下载来源的在线条目 > 普通在线条目 */
+export function localBindingPriority(track: Track | null | undefined): number {
+  if (!track) return 0
+  if (track.source === 'local') return track.filePath ? 3 : 2
+  if (track.downloadSource) return 1
+  return 0
+}
+
+/** 先按本地绑定优先级，再按稳定序列化确定性决胜，保持合并交换律 */
+export function preferLocalBindingTrack(a: Track, b: Track, stableKey: (track: Track) => string): Track {
+  const pa = localBindingPriority(a)
+  const pb = localBindingPriority(b)
+  if (pa !== pb) return pa > pb ? a : b
+  return stableKey(a) > stableKey(b) ? a : b
 }
 
 /** 本地文件歌名/歌手被写反时，仍然判定为同一首歌（需两项交叉匹配且时长接近） */

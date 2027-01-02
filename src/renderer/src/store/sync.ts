@@ -37,7 +37,9 @@ import {
   isFavoriteRemovalActive,
   isSameFavoriteLoose,
   isSameTrack,
+  localBindingPriority,
   localSyncId,
+  preferLocalBindingTrack,
   toSyncHistory,
   toSyncLocalTrack,
   toSyncPlaylist
@@ -257,7 +259,12 @@ function mergePlaylistRecord(
     const key = keyOf(candidate)
     if (!key) return
     const existing = tracksByKey.get(key)
-    if (!existing || stableSerialized(candidate) > stableSerialized(existing)) tracksByKey.set(key, candidate)
+    if (!existing) {
+      tracksByKey.set(key, candidate)
+      return
+    }
+    // 同一首歌同时存在本地绑定条目与在线条目时，优先保留本地文件绑定，再按稳定序列化决胜
+    tracksByKey.set(key, preferLocalBindingTrack(candidate, existing, stableSerialized))
   }
   for (const t of orderSource.tracks || []) addCandidate(t)
   for (const t of base.tracks || []) addCandidate(t)
@@ -624,8 +631,40 @@ export function mergePayloads(
     }
     return isSameLogicalSong(localFav, other)
   }
-  const localFavKeys = [...favMap.keys()].filter((k) => favMap.get(k)?.source === 'local').sort()
+  const sameRef = (a: Track['downloadSource'] | undefined, b: Track['downloadSource'] | undefined): boolean => {
+    if (!a || !b) return false
+    if (a.source !== b.source) return false
+    if (String(a.id) !== String(b.id)) return false
+    if (a.source === 'musicfree' && a.mfPlatform && b.mfPlatform && a.mfPlatform !== b.mfPlatform) return false
+    return true
+  }
+  const localDupEquivalent = (a: Track, b: Track): boolean => {
+    if (sameRef(a.downloadSource, b.downloadSource)) return true
+    if (a.overrideKey && b.overrideKey && a.overrideKey === b.overrideKey) return true
+    return isSameLogicalSong(a, b)
+  }
   const droppedFavKeys = new Set<string>()
+  // 本地 ↔ 本地同曲重复键折叠：元数据修正/占位解析导致 localSyncId 变化时，旧端与云端可能残留两个本地键，
+  // 保留来源字段更完整/下载来源更明确的一条，删掉旧键并禁止其收藏事件再自愈。
+  const localKeysForDedup = [...favMap.keys()].filter((k) => favMap.get(k)?.source === 'local').sort()
+  for (let i = 0; i < localKeysForDedup.length; i++) {
+    const ka = localKeysForDedup[i]
+    if (!favMap.has(ka)) continue
+    for (let j = i + 1; j < localKeysForDedup.length; j++) {
+      const kb = localKeysForDedup[j]
+      if (ka === kb || !favMap.has(kb)) continue
+      const a = favMap.get(ka)!
+      const b = favMap.get(kb)!
+      if (!localDupEquivalent(a, b)) continue
+      const preferred = preferLocalBindingTrack(a, b, stableSerialized)
+      const droppedKey = preferred === a ? kb : ka
+      favMap.delete(droppedKey)
+      droppedFavKeys.add(droppedKey)
+      if (droppedKey === ka) break
+    }
+  }
+
+  const localFavKeys = [...favMap.keys()].filter((k) => favMap.get(k)?.source === 'local').sort()
   for (const localKey of localFavKeys) {
     const localFav = favMap.get(localKey)!
     const otherKeys = [...favMap.keys()].filter((k) => k !== localKey && favMap.get(k)?.source !== 'local').sort()
@@ -682,11 +721,16 @@ export function mergePayloads(
     if (droppedFavKeys.has(key)) continue
     const track = entry.track as Track
     const canonicalEventTrack = canonicalTrack(track)
-    // 云端可能保留旧在线收藏的“收藏事件”，但同曲本地收藏已存在时（尤其本地条目元数据写法不同），
-    // 不能再从快照自愈出一条在线重复项。
+    // 云端可能保留旧收藏的“收藏事件”，但同曲收藏已存在时（尤其本地/在线元数据写法不同或下载来源相同），
+    // 不能再从快照自愈出一条重复项。
     if (
       [...favMap.values()].some(
-        (fav) => fav.source === 'local' && localFavoriteEquivalent(fav, canonicalEventTrack)
+        (fav) =>
+          (fav.source === 'local' && localFavoriteEquivalent(fav, canonicalEventTrack)) ||
+          isSameLogicalSong(fav, canonicalEventTrack) ||
+          (fav.downloadSource && sourceRefMatchesTrack(fav.downloadSource, canonicalEventTrack)) ||
+          (canonicalEventTrack.downloadSource && sourceRefMatchesTrack(canonicalEventTrack.downloadSource, fav)) ||
+          Boolean(fav.overrideKey && canonicalEventTrack.overrideKey && fav.overrideKey === canonicalEventTrack.overrideKey)
       )
     ) {
       continue
@@ -798,8 +842,21 @@ export function mergePayloads(
           : stableSerialized(mapped.track) > stableSerialized(existing.track)
             ? mapped
             : existing
+    const pm = localBindingPriority(mapped.track)
+    const pe = localBindingPriority(existing.track)
+    const chosenTrack =
+      pm !== pe
+        ? pm > pe
+          ? mapped.track
+          : existing.track
+        : mapped.playedAt !== existing.playedAt
+          ? mapped.playedAt > existing.playedAt
+            ? mapped.track
+            : existing.track
+          : preferLocalBindingTrack(mapped.track, existing.track, stableSerialized)
     histMap.set(logicalKey, {
       ...newer,
+      track: chosenTrack,
       id: mapped.playedAt === existing.playedAt ? (existing.id <= mapped.id ? existing.id : mapped.id) : newer.id,
       playedAt: Math.max(existing.playedAt, mapped.playedAt),
       playCount: Math.max(existing.playCount || 1, mapped.playCount || 1)
@@ -1365,12 +1422,16 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         const localNow = buildLocalPayload(status)
         const localFp = fingerprint(localNow)
         const localDirty = !lastSyncedHash || localFp !== lastSyncedHash
-        // 本地收藏携带本地文件/下载来源绑定、或已解析为钉住下载来源的在线条目时，
-        // 不能走“云端没变直接上传本地/本地没变直接采用云端”的快路径，否则会把另一端的本地文件收藏覆盖成在线条目或相反；
-        // 这类收藏必须经过 mergePayloads 的本地↔在线等价折叠，保证两端收敛到同一条本地绑定收藏。
+        // 本地收藏/歌单/历史携带本地文件或下载来源绑定时，不能走“云端没变直接上传本地/本地没变直接采用云端”的快路径，
+        // 否则会把另一端的本地文件收藏或播放列表/历史覆盖成在线条目或相反；必须走 mergePayloads 的等价折叠。
+        const bindingTracksOf = (p: SyncPayload): Track[] => [
+          ...(p.data.favorites || []),
+          ...(p.data.playlists || []).flatMap((pl) => pl.tracks || []),
+          ...(p.data.history || []).map((e) => e.track).filter(Boolean)
+        ]
         const hasBindingSensitiveFavorite = (p: SyncPayload) =>
-          (p.data.favorites || []).some((t) => t.source === 'local' || Boolean(t.downloadSource))
-        const localHasPinnedOnlineFavorite = (localNow.data.favorites || []).some(
+          bindingTracksOf(p).some((t) => t.source === 'local' || Boolean(t.downloadSource))
+        const localHasPinnedOnlineFavorite = bindingTracksOf(localNow).some(
           (t) => t.source !== 'local' && Boolean(t.downloadSource)
         )
 

@@ -1,5 +1,23 @@
 import type { DownloadTask, Track } from '@shared/types'
+import { sourceRefMatchesTrack } from '@shared/songOverrides'
 import { findLocalTrackByDownloadSource, findLocalTrackForOnline, localTrackSourceRelation } from '@/lib/localSync'
+
+/** 下载任务实际落盘的来源：解析回退后的 resolvedTrack 优先，旧任务没有 resolvedTrack 时才用原始请求曲目 */
+export function effectiveDownloadTaskTrack(
+  task: Pick<DownloadTask, 'track' | 'resolvedTrack'> | null | undefined
+): Track | null {
+  if (!task) return null
+  return task.resolvedTrack || task.track || null
+}
+
+/** 下载任务是否实际下载的是目标来源（严格按实际来源 source/id/mfPlatform 匹配，不做歌名/歌手模糊匹配） */
+export function downloadTaskMatchesSource(
+  task: Pick<DownloadTask, 'track' | 'resolvedTrack'> | null | undefined,
+  target: Track | null | undefined
+): boolean {
+  const actual = effectiveDownloadTaskTrack(task)
+  return Boolean(actual && target && sourceRefMatchesTrack(actual, target))
+}
 
 export interface DownloadedTrackInfo {
   name: string
@@ -42,14 +60,8 @@ export function getDownloadedTrackInfo(
       : null)
   const completedDownload = downloadTasks.find((task) => {
     if (task.status !== 'completed') return false
-    if (task.track.source === track.source && task.track.id === track.id) return true
-    if (
-      task.resolvedTrack &&
-      task.resolvedTrack.source === track.source &&
-      task.resolvedTrack.id === track.id
-    ) {
-      return true
-    }
+    // 必须用实际下载来源（resolvedTrack || track）匹配：任务请求 D 但实际回退下载 F 时，不能再把 D 当作已完成
+    if (downloadTaskMatchesSource(task, track)) return true
     if (
       track.source === 'local' &&
       task.fileName &&

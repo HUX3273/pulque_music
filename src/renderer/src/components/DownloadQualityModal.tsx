@@ -8,62 +8,46 @@ import { useDownloadsStore } from '@/store/downloads'
 import { useLibraryStore } from '@/store/library'
 import { toast } from '@/store/toast'
 import { cn, safeError } from '@/lib/utils'
-import { findLocalTrackByDownloadSource, findLocalTrackForOnline, localTrackSourceRelation } from '@/lib/localSync'
+import { findLocalTrackByDownloadSource, findLocalTrackForOnline, findOtherSourceLocalTrack, localTrackSourceRelation } from '@/lib/localSync'
 import { Modal } from './Modal'
 import { Cover } from './Cover'
 
 const BUSY_STATUSES = new Set(['queued', 'resolving', 'downloading', 'processing'])
 
-function normName(value: string): string {
-  return (value || '').trim().toLowerCase()
-}
-
-function normArtists(value: string[] | undefined): string[] {
-  return (value || []).map((s) => normName(s)).filter(Boolean)
-}
-
-function artistOverlaps(a: string[], b: string[]): boolean {
-  if (!a.length || !b.length) return true
-  return a.some((x) => b.some((y) => x === y || x.includes(y) || y.includes(x)))
-}
-
 interface TaskLookup {
   exact: Set<string>
-  byName: Map<string, string[][]>
+}
+
+function sourceTaskKey(track: Track): string {
+  const source = track.source || ''
+  const id = track.id === undefined || track.id === null ? '' : String(track.id)
+  const mf = source === 'musicfree' ? String(track.mfPlatform || '') : ''
+  return `${source}\u0000${id}\u0000${mf}`
 }
 
 function addToLookup(lookup: TaskLookup, track: Track): void {
-  if (!track) return
-  if (track.id) lookup.exact.add(`${track.source || ''}\u0000${track.id}`)
-  const name = normName(track.name)
-  if (!name) return
-  const list = lookup.byName.get(name)
-  const artists = normArtists(track.artist)
-  if (list) list.push(artists)
-  else lookup.byName.set(name, [artists])
+  if (!track || !track.id) return
+  lookup.exact.add(sourceTaskKey(track))
 }
 
 function lookupHas(lookup: TaskLookup, track: Track): boolean {
-  if (track.id && lookup.exact.has(`${track.source || ''}\u0000${track.id}`)) return true
-  const name = normName(track.name)
-  if (!name) return false
-  const list = lookup.byName.get(name)
-  if (!list) return false
-  const artists = normArtists(track.artist)
-  for (const other of list) {
-    if (artistOverlaps(artists, other)) return true
-  }
-  return false
+  return Boolean(track && track.id && lookup.exact.has(sourceTaskKey(track)))
 }
 
-function buildTaskLookups(downloadTasks: { status: string; track: Track }[]) {
-  const completed: TaskLookup = { exact: new Set(), byName: new Map() }
-  const active: TaskLookup = { exact: new Set(), byName: new Map() }
-  const resumable: TaskLookup = { exact: new Set(), byName: new Map() }
+/**
+ * 下载任务判断严格按“实际来源”匹配：解析回退后的 resolvedTrack 优先；
+ * 不再用歌名/歌手模糊匹配，避免同曲不同来源互相误判为已完成/正在下载而跳过。
+ */
+function buildTaskLookups(downloadTasks: { status: string; track: Track; resolvedTrack?: Track }[]) {
+  const completed: TaskLookup = { exact: new Set() }
+  const active: TaskLookup = { exact: new Set() }
+  const resumable: TaskLookup = { exact: new Set() }
   for (const task of downloadTasks) {
-    if (task.status === 'completed') addToLookup(completed, task.track)
-    else if (BUSY_STATUSES.has(task.status)) addToLookup(active, task.track)
-    else if (task.status === 'paused' || task.status === 'error') addToLookup(resumable, task.track)
+    const actual = task.resolvedTrack || task.track
+    if (!actual) continue
+    if (task.status === 'completed') addToLookup(completed, actual)
+    else if (BUSY_STATUSES.has(task.status)) addToLookup(active, actual)
+    else if (task.status === 'paused' || task.status === 'error') addToLookup(resumable, actual)
   }
   return { completed, active, resumable }
 }
@@ -137,12 +121,12 @@ export function DownloadQualityModal() {
   // 同曲已有其它下载来源的本地文件时，不静默跳过也不默默新增重复文件：提示用户确认下载新来源并替换旧文件
   const otherSourceLocal = useMemo(() => {
     if (replaceMode || multiple || tracks.length !== 1) return null
-    const target = tracks[0]
-    if (findLocalTrackByDownloadSource(target, localTracks)) return null
-    const metadata = findLocalTrackForOnline(target, localTracks)
-    if (metadata?.filePath && localTrackSourceRelation(metadata, target) === 'different') return metadata
-    return null
+    return findOtherSourceLocalTrack(tracks[0], localTracks)
   }, [replaceMode, multiple, tracks, localTracks])
+  const otherSourceCount = useMemo(() => {
+    if (replaceMode) return 0
+    return tracks.reduce((count, track) => count + (findOtherSourceLocalTrack(track, localTracks) ? 1 : 0), 0)
+  }, [replaceMode, tracks, localTracks])
 
   const confirm = async () => {
     if (!tracks.length || busy) return
@@ -177,6 +161,23 @@ export function DownloadQualityModal() {
         } else {
           toast.success('已加入下载队列', `${tracks[0].name} · ${QUALITY_OPTIONS.find((q) => q.value === quality)?.short}`)
         }
+      } else if (otherSourceCount > 0) {
+        // 批量下载中部分歌曲已有同曲其它来源本地文件：逐条传替换参数，下载新来源并替换旧本地文件
+        let added = 0
+        for (const target of tracks) {
+          const other = findOtherSourceLocalTrack(target, localTracks)
+          const task = await useDownloadsStore.getState().add(
+            target,
+            quality,
+            other?.filePath ? { replaceLocalPath: other.filePath, replaceLocalTrackId: other.id } : undefined
+          )
+          if (task && task.status !== 'completed') added++
+        }
+        if (added > 0) {
+          toast.success(`已加入 ${added} 首歌曲`, `${otherSourceCount} 首将下载新来源并替换旧本地文件`)
+        } else {
+          toast.info('所选歌曲均已在下载队列中')
+        }
       } else {
         const count = await useDownloadsStore.getState().addMany(tracks, quality)
         if (count > 0) {
@@ -202,7 +203,7 @@ export function DownloadQualityModal() {
         replaceMode || otherSourceLocal
           ? `当前已有本地文件「${dialog?.replaceLocalName || otherSourceLocal?.name || allTracks[0]?.name || ''}」，选择新来源下载音质`
           : multiple
-            ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''} · 选择下载音质`
+            ? `共 ${allTracks.length} 首歌曲${skipped ? ` · 已有 ${skipped} 首将跳过` : ''}${otherSourceCount > 0 ? ` · ${otherSourceCount} 首将替换旧来源` : ''} · 选择下载音质`
             : '选择下载音质'
       }
       width={560}
@@ -214,7 +215,13 @@ export function DownloadQualityModal() {
           {tracks.length > 0 && (
             <button type="button" className="btn btn-primary" onClick={confirm} disabled={busy}>
               {busy ? <Loader2 size={16} className="spin" /> : <Download size={16} />}
-              {replaceMode || otherSourceLocal ? '下载新来源并替换' : multiple ? `下载其余 ${tracks.length} 首歌` : '开始下载'}
+              {replaceMode || otherSourceLocal
+                ? '下载新来源并替换'
+                : otherSourceCount > 0
+                  ? `下载并替换 ${tracks.length} 首`
+                  : multiple
+                    ? `下载其余 ${tracks.length} 首歌`
+                    : '开始下载'}
             </button>
           )}
         </>
@@ -229,13 +236,15 @@ export function DownloadQualityModal() {
           </span>
         </div>
       )}
-      {(replaceMode || otherSourceLocal) && (
+      {(replaceMode || otherSourceLocal || otherSourceCount > 0) && (
         <div className="dialog-note download-replace-note">
           <Download size={14} />
           <span>
             {otherSourceLocal
               ? `本地已有同一首歌的其它来源文件「${otherSourceLocal.fileName || otherSourceLocal.name}」。确认后将按所选音质下载当前新来源并替换旧本地文件；取消或下载失败时旧文件完整保留。`
-              : '将按所选音质下载当前新音源资源；下载并写入封面/歌词完成后，自动删除旧本地文件并用新文件替换。若取消或下载失败，旧文件会完整保留。'}
+              : !replaceMode && otherSourceCount > 0
+                ? `本地已有 ${otherSourceCount} 首同曲其它来源文件。确认后将下载当前新来源并替换对应旧本地文件；取消或下载失败时旧文件完整保留；其余 ${Math.max(0, tracks.length - otherSourceCount)} 首按普通下载处理。`
+                : '将按所选音质下载当前新音源资源；下载并写入封面/歌词完成后，自动删除旧本地文件并用新文件替换。若取消或下载失败，旧文件会完整保留。'}
           </span>
         </div>
       )}

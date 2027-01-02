@@ -2,8 +2,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadTask, SourceOverride, SyncPayload, Track } from '@shared/types'
 import { songIdentityKey } from '@shared/cover'
 import { applyLibrarySourceOverride, applySourceOverride, resolveLocalPlaceholderTrack } from '@shared/songOverrides'
-import { dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, localSyncId, localTrackSourceRelation, toSyncLocalTrack } from '@/lib/localSync'
-import { getDownloadedTrackInfo } from '@/lib/downloadStatus'
+import { dedupeSameTracksStrict, favoriteKey, favoriteTrackSnapshot, findOtherSourceLocalTrack, localSyncId, localTrackSourceRelation, toSyncLocalTrack } from '@/lib/localSync'
+import { downloadTaskMatchesSource, effectiveDownloadTaskTrack, getDownloadedTrackInfo } from '@/lib/downloadStatus'
 import { localTrackFromCompletedTask } from '@/lib/localTrackFromDownload'
 
 let useLibraryStore: typeof import('@/store/library').useLibraryStore
@@ -401,5 +401,182 @@ describe('P0/P1 来源绑定回归（修复前应先失败）', () => {
     expect(localTrackSourceRelation(local, D1)).toBe('same')
     expect(localTrackSourceRelation(local, D2)).toBe('different')
     expect(localTrackSourceRelation(localDownload({ downloadSource: undefined, online: undefined }), D1)).toBe('unknown')
+  })
+
+  it('1.9.4-1 resolveLocalPlaceholder 继承云端占位的 downloadSource/online/manualCoverUrl/overrideKey', () => {
+    const cloudSource: Track = localDownload({
+      downloadSource: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic },
+      online: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic },
+      manualCoverUrl: 'https://img.example/manual-scan.jpg'
+    })
+    const cloudPlaceholder = toSyncLocalTrack(cloudSource)
+    const scannedLocal: Track = {
+      ...localDownload(),
+      id: 'local:scanned-without-source',
+      filePath: '/storage/emulated/0/Music/scan/夜に駆ける.mp3',
+      fileName: '夜に駆ける.mp3',
+      overrideKey: undefined,
+      downloadSource: undefined,
+      online: undefined,
+      manualCoverUrl: undefined
+    }
+    useLibraryStore.setState({
+      localTracks: [scannedLocal],
+      favorites: [cloudPlaceholder],
+      syncMeta: {
+        favoriteMeta: { [favoriteKey(cloudPlaceholder)]: { addedAt: 1234, track: favoriteTrackSnapshot(cloudPlaceholder) } }
+      } as any
+    })
+    const ok = useLibraryStore.getState().resolveLocalPlaceholder(cloudPlaceholder, scannedLocal)
+    expect(ok).toBe(true)
+    const fav = useLibraryStore.getState().favorites[0]
+    expect(fav.source).toBe('local')
+    expect(fav.filePath).toBe(scannedLocal.filePath)
+    expect(fav.overrideKey).toBe(KEY)
+    expect(fav.downloadSource?.id).toBe('f1')
+    expect(fav.online?.id).toBe('f1')
+    expect(fav.manualCoverUrl).toBe('https://img.example/manual-scan.jpg')
+  })
+
+  it('1.9.4-2 歌单/历史跨端合并优先保留本地绑定，不被在线解析条目覆盖', () => {
+    const localPlaceholder = toSyncLocalTrack(localDownload({
+      downloadSource: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic },
+      online: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic }
+    }))
+    const pinnedOnline: Track = {
+      ...F,
+      overrideKey: KEY,
+      downloadSource: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic }
+    }
+    const playlistBase = {
+      id: 'pl-src',
+      name: '来源测试',
+      description: '',
+      cover: null,
+      createdAt: 1000,
+      updatedAt: 2000,
+      metaUpdatedAt: 2000,
+      order: 0,
+      orderUpdatedAt: 2000,
+      trackMeta: { [KEY]: { addedAt: 1000 } }
+    }
+    const merged = mergePayloads(
+      payload({
+        data: {
+          playlists: [{ ...playlistBase, tracks: [pinnedOnline] }],
+          history: [{ id: 'h-local', track: pinnedOnline, playedAt: 2000, playCount: 2 }]
+        }
+      }),
+      payload({
+        deviceId: 'device-b',
+        data: {
+          playlists: [{ ...playlistBase, tracks: [localPlaceholder] }],
+          history: [{ id: 'h-remote', track: localPlaceholder, playedAt: 2000, playCount: 2 }]
+        }
+      })
+    )
+    const pl = merged.payload.data.playlists[0]
+    expect(pl.tracks).toHaveLength(1)
+    expect(pl.tracks[0].source).toBe('local')
+    expect(pl.tracks[0].downloadSource?.id).toBe('f1')
+    const hist = merged.payload.data.history
+    expect(hist).toHaveLength(1)
+    expect(hist[0].track.source).toBe('local')
+    expect(hist[0].track.downloadSource?.id).toBe('f1')
+  })
+
+  it('1.9.4-3 下载任务状态/完成判断按实际下载来源（fallback resolvedTrack 优先）', () => {
+    const task: DownloadTask = {
+      id: 'download:fallback-194',
+      track: { ...D1, overrideKey: KEY },
+      resolvedTrack: F,
+      quality: 320,
+      actualBr: 320,
+      status: 'completed',
+      progress: 100,
+      receivedBytes: 10_000_000,
+      totalBytes: 10_000_000,
+      speed: 0,
+      filePath: '/storage/emulated/0/Music/PQ音乐/fallback.mp3',
+      fileName: 'fallback.mp3',
+      createdAt: 1000,
+      completedAt: 2000
+    }
+    expect(effectiveDownloadTaskTrack(task)?.id).toBe('f1')
+    expect(downloadTaskMatchesSource(task, F)).toBe(true)
+    expect(downloadTaskMatchesSource(task, D1)).toBe(false)
+    expect(getDownloadedTrackInfo({ ...D1 }, [task], [])).toBeNull()
+    expect(getDownloadedTrackInfo({ ...F }, [task], [])).toBeTruthy()
+  })
+
+  it('1.9.4-3/6 同曲不同来源本地文件：识别其它来源并用于批量替换提示', () => {
+    const local = localDownload({ name: D2.name, album: D2.album, duration: D2.duration })
+    expect(findOtherSourceLocalTrack(D2, [local])?.id).toBe(local.id)
+    expect(findOtherSourceLocalTrack(D1, [local])).toBeNull()
+    const unknownLocal = localDownload({ name: D2.name, album: D2.album, duration: D2.duration, downloadSource: undefined, online: undefined })
+    expect(findOtherSourceLocalTrack(D2, [unknownLocal])).toBeNull()
+  })
+
+  it('1.9.4-4 两个本地键（元数据修正前后）跨端合并折叠为一条本地收藏', () => {
+    const current = toSyncLocalTrack(localDownload({
+      name: 'Lemon 本地文件名',
+      overrideKey: KEY,
+      downloadSource: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic },
+      online: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic }
+    }))
+    const oldMeta = toSyncLocalTrack(localDownload({
+      name: 'Lemon 旧标签',
+      overrideKey: KEY,
+      downloadSource: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic },
+      online: { source: F.source, id: F.id, mfPlatform: F.mfPlatform, mfId: F.mfId, pic: F.pic }
+    }))
+    expect(favoriteKey(current)).not.toBe(favoriteKey(oldMeta))
+    const merged = mergePayloads(
+      payload({ data: { favorites: [current] } }),
+      payload({
+        deviceId: 'device-b',
+        data: { favorites: [oldMeta] },
+        tombstones: {
+          deletedPlaylists: {},
+          favoriteMeta: { [favoriteKey(oldMeta)]: { addedAt: 500, track: favoriteTrackSnapshot(oldMeta) } }
+        }
+      })
+    )
+    expect(merged.payload.data.favorites).toHaveLength(1)
+    expect(merged.payload.data.favorites[0].source).toBe('local')
+    expect(merged.payload.data.favorites[0].downloadSource?.id).toBe('f1')
+    expect(merged.payload.data.favorites[0].overrideKey).toBe(KEY)
+  })
+
+  it('1.9.4-5 MusicFree 下载来源快照保留 mfRaw 必要字段供新端解析直链', () => {
+    const raw = { songmid: 'mid-abc', hash: 'hash-xyz', pay: { price: 1, vip: true }, huge: 'x'.repeat(2000), dataUrl: 'data:image/png;base64,AAAA' }
+    const task: DownloadTask = {
+      id: 'download:mf-raw',
+      track: { ...F, overrideKey: KEY },
+      resolvedTrack: { ...F, mfRaw: raw },
+      quality: 320,
+      actualBr: 320,
+      status: 'completed',
+      progress: 100,
+      receivedBytes: 10_000_000,
+      totalBytes: 10_000_000,
+      speed: 0,
+      filePath: '/storage/emulated/0/Music/PQ音乐/f-raw.mp3',
+      fileName: 'f-raw.mp3',
+      createdAt: 1000,
+      completedAt: 2000
+    }
+    const local = localTrackFromCompletedTask(task)!
+    expect(local.downloadSource?.sourceRaw?.songmid).toBe('mid-abc')
+    expect((local.downloadSource?.sourceRaw as any)?.pay?.vip).toBe(true)
+    expect((local.downloadSource?.sourceRaw as any)?.huge).toBeUndefined()
+    expect((local.downloadSource?.sourceRaw as any)?.dataUrl).toBeUndefined()
+    const cloud = toSyncLocalTrack(local)
+    expect((cloud.downloadSource?.sourceRaw as any)?.hash).toBe('hash-xyz')
+    const resolved = resolveLocalPlaceholderTrack(cloud, { [KEY]: { track: { ...D2, overrideKey: KEY }, updatedAt: 9000 } })!
+    // downloadSource 为实际下载来源 F，优先于 sourceOverrides 的 D2，并带回 mfRaw 供插件解析
+    expect(resolved.source).toBe('musicfree')
+    expect(resolved.id).toBe('f1')
+    expect((resolved.mfRaw as any)?.songmid).toBe('mid-abc')
   })
 })

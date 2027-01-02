@@ -402,3 +402,28 @@ import { dampFullPageDrag, getFullPageDragVisual, swipeCommitDirection } from '@
 
 ### 回归测试（`tests/unit/source-binding-regressions.test.ts`）
 - 新增 16 个回归用例：P0-1 换源保留本地收藏/重复在线项折叠、P0-2 替换本地文件新来源/更新 sourceOverrides、P0-3 downloadSource 记录回退真实来源/解析优先级/钉住来源不被全局换源改写/播放回退不改写收藏/替换条目保留来源、P0-4 本地↔在线同步折叠/旧数据折叠/自愈抑制/手机端同步仍解析本地文件/新端解析保留 downloadSource、P1-5 快照与去重保留 overrideKey/downloadSource/manualCoverUrl、P1-6 来源关系与下载状态判断。
+
+## 15. 1.9.4 来源绑定链路遗留问题修复
+
+### 本地占位解析继承来源（`lib/localSync.ts`、`store/library.ts`）
+- 新增 `inheritMissingSourceMeta(localTrack, source)`：本地曲目字段优先，缺失时继承 `overrideKey`、`downloadSource`、`online`、`manualCoverUrl`。
+- `resolveLocalPlaceholder` 改用该函数并同步更新迁移后的 `favoriteMeta` 快照；`mergeLocalMatch` 同时补齐 `manualCoverUrl`。
+
+### 歌单/历史合并本地优先与同步快路径扩展（`store/sync.ts`）
+- 新增 `localBindingPriority` / `preferLocalBindingTrack`：本地文件(3) > 本地占位(2) > 钉住 downloadSource 的在线条目(1) > 普通在线(0)，同优先级按稳定序列化决胜。
+- `mergePlaylistRecord.addCandidate` 用本地绑定优先选择同逻辑曲目候选；历史合并 `addHistory` 在曲目轨道选择上也采用绑定优先级（时间/次数仍取较新），保持交换律/幂等属性测试通过。
+- 收藏合并增加本地↔本地同曲重复键折叠（downloadSource 相同、overrideKey 相同或 `isSameLogicalSong`），保留 `preferLocalBindingTrack` 胜者并把旧键加入 `droppedFavKeys`；活跃收藏事件自愈进一步按逻辑同曲/downloadSource/overrideKey 抑制重复项。
+- `syncNow` 的 `bindingTracksOf` 覆盖 favorites + playlists.tracks + history.track；`hasBindingSensitiveFavorite` 与 `localHasPinnedOnlineFavorite` 都改为遍历全部集合，绑定敏感时强制走 mergePayloads。
+
+### 下载来源化与批量替换（`lib/downloadStatus.ts`、`components/DownloadQualityModal.tsx`、`lib/favoriteAutoDownload.ts`）
+- 新增 `effectiveDownloadTaskTrack` / `downloadTaskMatchesSource`：任务实际落盘来源按 `resolvedTrack || track` 匹配；`getDownloadedTrackInfo` 完成任务改用实际来源精确匹配。
+- 下载弹窗 `TaskLookup` 移除歌名/歌手模糊匹配，改为按实际来源 (`source + id + mfPlatform`) 精确匹配；`buildTaskLookups` 使用 `task.resolvedTrack || task.track`。
+- 新增 `findOtherSourceLocalTrack`：单曲与批量 pending 曲目统一检测“同曲不同来源本地文件”；批量确认时逐条带 `replaceLocalPath/replaceLocalTrackId` 下载新来源并替换旧文件，弹窗展示将被替换的数量与说明。
+- `favoriteAutoDownload.buildPresenceChecker` 的任务键使用实际下载来源，本地存在判断改为按 downloadSource/来源关系精确判断，同曲异源不阻止自动下载。
+
+### MusicFree 来源原始字段（`shared/types.ts`、`shared/songOverrides.ts`、`lib/localSync.ts`）
+- `TrackSourceRef` 新增 `sourceRaw`；`compactSourceRaw` 对 `mfRaw` 做深度/长度/键数裁剪（过滤超长字符串与 data URL），`onlineRefFromTrack` 仅在 MusicFree 源写入，`trackFromSourceRef` 重建曲目时还原为 `mfRaw`。
+- 同步协议继续通过 `sanitizeTrack` 保留并校验 `downloadSource` 及其 `sourceRaw`。
+
+### 回归测试（`tests/unit/source-binding-regressions.test.ts` 新增 6 例）
+- 覆盖：resolveLocalPlaceholder 继承 downloadSource/online/manualCoverUrl/overrideKey；歌单/历史合并本地优先；下载任务实际来源（fallback resolvedTrack）判断；同曲异源本地文件识别（单曲/批量 helper）；两个本地键折叠；MusicFree sourceRaw/mfRaw 保留与筛选。

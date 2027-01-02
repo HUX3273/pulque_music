@@ -166,3 +166,23 @@
 - P0-4：本地占位与在线解析条目（含旧数据无 downloadSource）合并折叠为 1 条本地收藏；云端旧在线活跃收藏事件不会自愈出重复项；手机端 `applySyncData` 仍将云端本地收藏解析为本机实际文件并保留下载来源/逻辑键。
 - P1-5：收藏快照保留 `overrideKey/downloadSource/manualCoverUrl`；同曲去重高优先级本地文件缺字段时从另一条继承。
 - P1-6：`localTrackSourceRelation` 同来源/不同来源/未知来源判定；`getDownloadedTrackInfo` 对同曲不同来源本地文件返回未下载、同来源（即使文件名被改写）返回已下载；下载弹窗对同曲不同来源显示“下载新来源并替换”并带替换参数。
+
+## 15. 1.9.4 来源绑定链路遗留问题修复验收
+
+### 环境与自动化
+- Android 16 模拟器 `emulator-5554`，`com.qiyin.music` **1.9.4 versionCode 65**；APK 7,644,988 bytes，sha256 `0e6e19227c59f084dd45cddf30781e374c4b24841e3989dd1ff357539f2d2c2d`。
+- `npm run typecheck`、`npm run check:static`、`npm run version:check` 通过；`npm test` **43 文件 / 285 用例全部通过**（`source-binding-regressions.test.ts` 22 例，含随机多端合并交换律/幂等属性测试）。
+
+### 收藏/歌单/历史本地绑定跨端同步 E2E（模拟器真实运行）
+- 构造云端数据（`D:\AndroidDev\make-qa-194-payload.mjs` → 本地 QA WebDAV）：`sourceOverrides["lemon|米津玄師"]` 指向 `joox:good-joox`；收藏、歌单「来源绑定歌单」、最近播放历史均包含本地占位曲目（`source:'local'`、`downloadSource/online` 指向实际下载来源 `musicfree:mf-fallback-194`、`overrideKey: lemon|米津玄師`）。
+- 模拟器新客户端（`pm clear`，1.9.4）同步后：`qiyin_cache_library` 中收藏、歌单曲目、历史曲目均为本地占位并携带 `downloadSource: mf-fallback-194`。
+- 进入「我的 → 收藏」点击该本地收藏：播放队列解析为 `musicfree:mf-fallback-194`（`拾光·酷我音乐`），优先于 `sourceOverrides` 的 `joox:good-joox`；点击后本地解析替换会临时变为在线条目。
+- 等待自动同步（覆盖扩展后的 playlists/history + favorites 绑定敏感快路径保护）后：本地 `qiyin_cache_library` 的收藏、歌单曲目、历史全部收敛为 **本地占位**（无本地+在线各一份），均保留 `downloadSource: mf-fallback-194`；QA WebDAV 云端解包结果同样为 `favorites: local`、`history: local`、`playlists[0].tracks: local（1 首）`。验收截图 `D:\AndroidDev\v194-source-sync-collections.png`（另存 `docs/screenshots/1.9.4-source-sync-collections.png`）。
+
+### 其余修复自动化覆盖
+- `resolveLocalPlaceholder`：云端占位带 `downloadSource/online/manualCoverUrl/overrideKey`，本机扫描文件无这些字段，解析后全部继承且收藏键更新。
+- 歌单/历史合并：在线 pinned 条目 vs 本地占位同逻辑键，合并后均选择本地条目（source local、downloadSource=实际来源）。
+- 下载任务状态：completed 任务 `track=D1`、`resolvedTrack=F` 时，`effectiveDownloadTaskTrack` 为 F、`downloadTaskMatchesSource` 对 F 为 true/对 D1 为 false；`getDownloadedTrackInfo(D1)` 为 null、`getDownloadedTrackInfo(F)` 有结果（下载弹窗任务 lookup 已改为相同的实际来源精确键）。
+- 同曲异源：`findOtherSourceLocalTrack(D2, [local D1])` 命中并用于单曲/批量下载替换；同来源 D1 返回 null；来源未知的旧本地文件保留原同曲跳过行为。
+- 本地键折叠：同一首歌元数据修正前后两个 localSyncId 的本地收藏跨端合并为 1 条，保留 downloadSource/overrideKey，旧键活跃收藏事件不再自愈。
+- MusicFree 原始字段：下载任务 `resolvedTrack.mfRaw`（含 songmid/hash/pay/超长字符串/data URL）生成的本地曲目 `downloadSource.sourceRaw` 保留必要字段并过滤超长/data 字段；同步后占位解析重建曲目仍携带 `mfRaw.songmid`。

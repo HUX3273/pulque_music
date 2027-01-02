@@ -9,7 +9,7 @@ import { requestCloudAutoSync } from '@/lib/autoSync'
 import { notifyTracksRemoved } from '@/lib/trackRemoval'
 import { setManualCover } from '@/lib/coverCache'
 import { markFavoriteAction } from '@/lib/favoriteGuard'
-import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
+import { buildFavoriteMetaIndex, createTrackMatchIndex, dedupeSameTracksStrict, duplicateKeepPriority, favoriteKey, favoriteTrackSnapshot, findFavoriteMatch, inheritMissingSourceMeta, isSameTrack, localSyncId, normalizeLocalTrackMeta, reconcileFavoriteMeta, repairSwappedLocalTrackOrientations, resolveHistoryLocal, resolveLocalFavorites, resolvePlaylistsLocal, supersedeFavoriteTombstones } from '@/lib/localSync'
 import { SYNC_SETTING_KEYS } from '@shared/syncProtocol'
 const SYNC_SETTING_KEY_SET = new Set<string>(SYNC_SETTING_KEYS as string[])
 
@@ -1346,9 +1346,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       t.source === 'local' && !t.filePath && localSyncId(t) === oldKey
     const state = get()
     const now = Date.now()
-    // 云端占位曲目可能带逻辑身份 overrideKey（本地标签写法与云端元数据不同），替换成本地文件后继续保留
-    const replacement: Track =
-      oldTrack.overrideKey && !localTrack.overrideKey ? { ...localTrack, overrideKey: oldTrack.overrideKey } : localTrack
+    // 云端占位曲目可能带逻辑身份 overrideKey、实际下载来源 downloadSource、online 关联或手动封面；
+    // 替换成本地文件后必须继承这些缺失字段，不能因为本机扫描文件没有来源信息而丢失下载来源。
+    const replacement: Track = inheritMissingSourceMeta(localTrack, oldTrack)
     let changed = false
     const favorites = state.favorites.map((t) => {
       if (!same(t)) return t

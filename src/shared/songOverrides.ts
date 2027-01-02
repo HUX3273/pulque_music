@@ -121,6 +121,7 @@ export function trackFromSourceRef(
     ...(ref.flacSize !== undefined ? { flacSize: ref.flacSize } : {}),
     ...(ref.mfPlatform ? { mfPlatform: ref.mfPlatform } : {}),
     ...(ref.mfId ? { mfId: ref.mfId } : {}),
+    ...(ref.sourceRaw ? { mfRaw: ref.sourceRaw } : {}),
     ...(overrideKey ? { overrideKey } : {})
   }
   return out

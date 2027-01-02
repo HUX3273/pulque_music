@@ -5,7 +5,7 @@ import { useLibraryStore } from '@/store/library'
 import { useDownloadsStore } from '@/store/downloads'
 import { useSettingsStore } from '@/store/settings'
 import { toast } from '@/store/toast'
-import { createTrackMatchIndex, favoriteKey } from '@/lib/localSync'
+import { createTrackMatchIndex, favoriteKey, findLocalTrackByDownloadSource, findLocalTrackForOnline, localTrackSourceRelation } from '@/lib/localSync'
 import { isMobileApp } from '@/lib/platform'
 
 const PENDING_PREF_KEY = 'qiyin_favorite_auto_download_pending_v1'
@@ -82,16 +82,21 @@ function buildPresenceChecker(): (track: Track) => boolean {
   for (const task of tasks) {
     if (!task) continue
     if (!active.has(task.status) && task.status !== 'completed') continue
-    if (task.track) taskKeys.add(trackIdKey(task.track))
-    if (task.resolvedTrack) taskKeys.add(trackIdKey(task.resolvedTrack))
+    // 任务实际下载来源：解析回退后的 resolvedTrack 优先；不能用请求曲目误代表实际已下载/下载中的来源
+    const actual = task.resolvedTrack || task.track
+    if (actual) taskKeys.add(trackIdKey(actual))
   }
-  const localIndex = createTrackMatchIndex(localTracks)
   return (track: Track) => {
     if (!track) return true
     if (taskKeys.has(trackIdKey(track))) return true
     const online = (track as any).online
     if (online && online.id != null && taskKeys.has(`${online.source || ''}:${String(online.id)}`)) return true
-    if (localTracks.length && localIndex.has(track)) return true
+    // 本地已有精确同来源文件（downloadSource/旧 online 引用）才视为已存在；同曲不同来源不能阻止自动下载
+    if (localTracks.length) {
+      if (findLocalTrackByDownloadSource(track, localTracks)) return true
+      const metadataMatch = findLocalTrackForOnline(track, localTracks)
+      if (metadataMatch && localTrackSourceRelation(metadataMatch, track) !== 'different') return true
+    }
     return false
   }
 }
